@@ -117,6 +117,17 @@ def _tv_app(value: str, ctx: _Context):
     return None if app is None else ({'app': app.open_target}, app.display)
 
 
+def _tv_title(value: str, _ctx: _Context):
+    """A show or film title to type into the TV's search, as spoken."""
+    title = value.strip()
+    return ({'text': title}, title) if title else None
+
+
+def _tv_title_expression(_data: dict) -> str:
+    from ..devices.roku import MAX_TEXT_CHARS
+    return rf'.{{1,{MAX_TEXT_CHARS}}}?'
+
+
 def _home_target(value: str, ctx: _Context):
     """One smart home device by the exact-then-unique rule of ``smarthome.model``; the device's own capabilities
     (``window_target``) must allow the rule's action. Several candidates, none, or a device that cannot do it
@@ -338,6 +349,7 @@ SLOTS: dict[str, _Slot] = {
     'keys': _Slot(lambda _data: r'.{1,60}?', _keys),
     'device': _Slot(lambda _data: r'.{1,60}?', _device),
     'tv_app': _Slot(_free_text, _tv_app),
+    'tv_title': _Slot(_tv_title_expression, _tv_title),
     'page_number': _Slot(_page_number_expression, _page_number),
     'routine': _Slot(_free_text, _routine),
     'home_target': _Slot(_free_text, _home_target),

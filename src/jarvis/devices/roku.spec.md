@@ -12,7 +12,10 @@ Jarvis controls a Roku TV (including Roku TV models such as onn) on the home net
 
 ## Client
 
-`RokuClient` wraps one TV: `device_info`, `apps`, `active_app` (GET) and `key`, `launch`, `type_text` (POST).
+`RokuClient` wraps one TV: `device_info`, `apps`, `active_app`, `media_player` (GET) and `key`, `launch`, `type_text` (POST).
+
+- **Launching a title.** `launch` takes an optional `content_id` and `media_type` and sends them as the ECP deep-link parameters (`/launch/<app>?contentId=…&mediaType=…`). A content id is 1 to 128 characters of letters, digits, `_`, `-`, `.` and `:`; the media type is one of Roku's deep-link types (`MEDIA_TYPES`: movie, episode, season, series, shortFormVideo, special, live). Anything else sends nothing. An HTTP success only means the TV accepted the request, never that the title is playing.
+- **Player state.** `media_player` reads `/query/media-player`: the state (play, pause, buffer, close, none and so on) and the id of the app whose player it is. It never says which title is playing. Some apps report nothing useful (Netflix has been reported to answer `none` while playing), so a state that is not `play` means "not confirmed", never "failed".
 
 - **Keys** are a validated list (`KEYS`: Home, Back, Select, the arrows, Play, Rev, Fwd, InstantReplay, Info, Search, Enter, Backspace, ChannelUp/Down, VolumeUp/Down/Mute, PowerOn/Off, InputTuner, InputHDMI1 to 4, InputAV1), matched case-insensitively. An unknown key sends nothing. `repeat` presses a key several times, capped at `MAX_REPEAT` (10). The protocol has only toggles for play/pause and mute, so `Play` and `VolumeMute` are toggles and results say so.
 - **Text** is sent one character at a time as `Lit_<percent-encoded character>` keypresses, at most 100 plain characters. The text is never logged and never echoed in results.
@@ -35,6 +38,27 @@ One tool with an `action` enum, so the router's catalogue grows by one entry.
 | `launch` | Resolves `app` against the TV's list and launches the single match. Ambiguity fails with the candidates; no match fails listing installed apps |
 | `type` | Types `text` into the focused on-screen keyboard |
 | `status` | Device name and model, power mode, active app and installed apps (GET only) |
+| `play` | Opens the video or title of a `link` in its app on the TV (see Links). Without `link`, the PC clipboard is used if it holds a supported link |
+| `search` | Opens the TV's own search and types `text` into it (Home, Search, then the text). Nothing is selected or played: the user picks the result |
+
+### Links
+
+`parse_link` turns a web link into the app's name and the deep-link parameters, locally, with no network use. Only these forms are read; anything else is refused and nothing is sent:
+
+| Service | Link forms | Sent to the TV | Source |
+|---------|-----------|----------------|--------|
+| YouTube | `youtube.com/watch?v=<id>`, `youtu.be/<id>`, `youtube.com/shorts/<id>`, `/embed/<id>`, `/live/<id>`, `/v/<id>` (www, m, music and no subdomain), 11-character video id | `contentId=<id>&mediaType=live` | The form Home Assistant documents for YouTube |
+| Netflix | `netflix.com/title/<digits>`, `netflix.com/watch/<digits>`, with an optional country segment | `contentId=<digits>&mediaType=movie` | Community reports; Netflix may stop on the profile picker or the title page |
+
+- The app is found by the service's own name in the TV's app list with the same rules as `launch`; ids are never hardcoded. If the app is not installed the result says so.
+- The player is read once before the launch, then about once a second for up to `PLAY_CONFIRM_SEC` after it. A `play` state from that app's player gives "playing", except that when the same app was already playing (or the first read failed), its player must first be seen leaving `play`, so the item that was on before is never taken for the new one; anything else gives "opened, playback not confirmed", with a hint for Netflix that it may be asking who is watching. The tool never presses keys to get past a screen.
+- The clipboard is read only for `play` without a link, only through the Windows clipboard layer, and only when it is available. Its text is never logged, recorded or put in a result; only the parsed content id reaches the TV, and if the clipboard holds no supported link the result says to copy one.
+- Like every action, `play` and `search` run again once if the TV stops answering and is found at a new address (see Device object), so a launch whose reply was lost can be sent twice.
+- The link, the content id and the search text never appear in logs, results or the desktop referent record. Results name only the service.
+
+### Search
+
+`search` presses Home, waits `SEARCH_HOME_PAUSE_SEC`, presses Search, waits `SEARCH_OPEN_PAUSE_SEC` for the keyboard, then types `text` with the same limits as `type`. It only fills in the TV's search box; choosing a result is left to the user, so a wrong guess is never played. What the TV does with the search is the TV's own behaviour.
 
 - The description starts with the TV and names `systemVolume` and `mediaControl` as the tools for the computer, so "turn the TV volume down" and "turn the volume down" route differently.
 - Every action is routine and `SAFE`, power off included: no confirmation. Central safety, retries and redaction apply as for every tool.
@@ -47,7 +71,7 @@ One tool with an `action` enum, so the router's catalogue grows by one entry.
 
 ## Fast path
 
-Locale phrases in `fastpath/phrases/<language>.json` (family `tv`) route whole utterances that name the TV: turn the TV on or off, TV volume up or down (several steps per phrase, `repeat` in the rule), mute or unmute the TV (one toggle), pause, play or resume the TV (one toggle), TV home, and "put on {tv_app}", "open {tv_app} on the TV" and the like. Phrases without "TV" keep going to `systemVolume`, `mediaControl` and `appControl`. The `tv_app` slot resolves against the cached app list (`tv_apps`), with the same similarity rules as application names; a name that is not cached, or is ambiguous, falls through to the model path. The route exists only while `tvControl` is registered.
+Locale phrases in `fastpath/phrases/<language>.json` (family `tv`) route whole utterances that name the TV: turn the TV on or off, TV volume up or down (several steps per phrase, `repeat` in the rule), mute or unmute the TV (one toggle), pause, play or resume the TV (one toggle), TV home, and "put on {tv_app}", "open {tv_app} on the TV" and the like. Phrases without "TV" keep going to `systemVolume`, `mediaControl` and `appControl`. "Search for {tv_title} on the TV", "find {tv_title} on the TV" and the like run `search`; the `tv_title` slot takes the spoken title as written, up to the typing limit. "Play this on the TV" and "play the link on the TV" run `play` with no link, so the copied link is used. The `tv_app` slot resolves against the cached app list (`tv_apps`), with the same similarity rules as application names; a name that is not cached, or is ambiguous, falls through to the model path. The route exists only while `tvControl` is registered.
 
 ## Testing
 

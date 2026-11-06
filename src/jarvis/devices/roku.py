@@ -14,7 +14,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Callable, Optional, TypeVar
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from xml.parsers import expat
 
 import requests
@@ -29,6 +29,16 @@ MAX_TEXT_CHARS = 100
 REPEAT_PAUSE_SEC = 0.05
 SSDP_TARGET = ("239.255.255.250", 1900)
 SEARCH_INTERVAL_SEC = 60.0
+# Opening the TV's search: the home screen, then the search screen and its keyboard, need a moment to load.
+SEARCH_HOME_PAUSE_SEC = 1.5
+SEARCH_OPEN_PAUSE_SEC = 2.0
+# After a deep link, how long the player is watched for playback to start, and how often it is read.
+PLAY_CONFIRM_SEC = 6.0
+PLAY_POLL_SEC = 1.0
+
+# Roku's deep-link media types.
+MEDIA_TYPES = ("movie", "episode", "season", "series", "shortFormVideo", "special", "live")
+_CONTENT_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 
 # RFC 1918, IPv4 link-local and IPv6 link-local. Anything else is not a device on this network.
 ALLOWED_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
@@ -88,6 +98,59 @@ class DeviceInfo:
 class Discovered:
     host: str
     serial: str
+
+
+@dataclass(frozen=True)
+class PlayerState:
+    state: str
+    app_id: Optional[str]
+
+
+@dataclass(frozen=True)
+class ContentLink:
+    """A web link read as a deep link: the app's name on the TV and the parameters it takes."""
+    service: str
+    content_id: str
+    media_type: str
+
+
+_YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+_YOUTUBE_PATH = re.compile(r"^/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})/?$")
+_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_NETFLIX_HOSTS = {"netflix.com", "www.netflix.com"}
+_NETFLIX_PATH = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/(?:title|watch)/(\d{1,12})/?$", re.IGNORECASE)
+
+
+def parse_link(text) -> Optional[ContentLink]:
+    """The deep link for a supported YouTube or Netflix web link, or ``None``. Reads the text only."""
+    if not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if not raw or any(char.isspace() for char in raw) or len(raw) > 2048:
+        return None
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        url = urlparse(raw)
+    except ValueError:
+        return None
+    if url.scheme not in ("http", "https"):
+        return None
+    host = (url.hostname or "").casefold().rstrip(".")
+    if host == "youtu.be":
+        video = url.path.strip("/")
+        return ContentLink("YouTube", video, "live") if _YOUTUBE_ID.match(video) else None
+    if host in _YOUTUBE_HOSTS:
+        if url.path in ("/watch", "/watch/"):
+            values = parse_qs(url.query).get("v", [])
+            video = values[0] if len(values) == 1 else ""
+            return ContentLink("YouTube", video, "live") if _YOUTUBE_ID.match(video) else None
+        match = _YOUTUBE_PATH.match(url.path)
+        return ContentLink("YouTube", match.group(1), "live") if match else None
+    if host in _NETFLIX_HOSTS:
+        match = _NETFLIX_PATH.match(url.path)
+        return ContentLink("Netflix", match.group(1), "movie") if match else None
+    return None
 
 
 def validate_host(value) -> str:
@@ -178,6 +241,13 @@ def _app_from(node: ET.Element) -> Optional[App]:
     return App(id=app_id, name=name, kind=node.get("type", "")) if name else None
 
 
+def _check_text(text) -> None:
+    if not isinstance(text, str) or not text:
+        raise RokuRequestFailed("There is no text to type.")
+    if len(text) > MAX_TEXT_CHARS or any(ord(char) < 32 for char in text):
+        raise RokuRequestFailed(f"Text must be plain and at most {MAX_TEXT_CHARS} characters.")
+
+
 class RokuClient:
     def __init__(self, host: str):
         self.host = validate_host(host)
@@ -252,6 +322,37 @@ class RokuClient:
         node = _parse(self._get("/query/active-app")).find("app")
         return _app_from(node) if node is not None else None
 
+    def media_player(self) -> PlayerState:
+        """The player's state and the app it belongs to. It never says which title is playing."""
+        root = _parse(self._get("/query/media-player"))
+        plugin = root.find("plugin")
+        app_id = plugin.get("id") if plugin is not None else None
+        if app_id is not None and not _APP_ID.match(app_id):
+            app_id = None
+        return PlayerState(state=(root.get("state") or "none").strip().casefold(), app_id=app_id)
+
+    def wait_for_playback(self, app_id: str, was_playing: bool = False) -> bool:
+        """True once ``app_id``'s player reports playing, read every ``PLAY_POLL_SEC`` for ``PLAY_CONFIRM_SEC``.
+
+        ``was_playing`` means that app was already playing before the launch: then its player must first
+        leave the play state, so the earlier item playing on is never taken for the new one."""
+        deadline = time.monotonic() + PLAY_CONFIRM_SEC
+        changed = not was_playing
+        while True:
+            try:
+                player = self.media_player()
+                playing = player.state == "play" and player.app_id == app_id
+                if playing and changed:
+                    debug_log("Roku playback confirmed.", "tv")
+                    return True
+                changed = changed or not playing
+            except RokuError as exc:
+                debug_log(f"Roku player read failed ({type(exc).__name__}).", "tv")
+            if time.monotonic() + PLAY_POLL_SEC > deadline:
+                debug_log("Roku playback not confirmed.", "tv")
+                return False
+            time.sleep(PLAY_POLL_SEC)
+
     # -- commands -----------------------------------------------------------------------------------
 
     def key(self, name, repeat: int = 1) -> None:
@@ -268,17 +369,31 @@ class RokuClient:
             self._post(f"/keypress/{canonical}")
         debug_log(f"Roku key {canonical} x{count}.", "tv")
 
-    def launch(self, app_id) -> None:
+    def launch(self, app_id, content_id=None, media_type=None) -> None:
+        """Open an app, or with ``content_id`` and ``media_type`` a title inside it (ECP deep link)."""
         if not isinstance(app_id, str) or not _APP_ID.match(app_id):
             raise RokuRequestFailed("That is not a valid app id.")
-        self._post(f"/launch/{app_id}")
-        debug_log("Roku launch sent.", "tv")
+        query = ""
+        if content_id is not None or media_type is not None:
+            if not isinstance(content_id, str) or not _CONTENT_ID.match(content_id):
+                raise RokuRequestFailed("That is not a valid content id.")
+            if media_type not in MEDIA_TYPES:
+                raise RokuRequestFailed("That is not a media type the TV accepts.")
+            query = "?" + urlencode({"contentId": content_id, "mediaType": media_type})
+        self._post(f"/launch/{app_id}{query}")
+        debug_log(f"Roku launch sent{' with content' if query else ''}.", "tv")
+
+    def open_search(self, text) -> None:
+        """Open the TV's own search and type ``text`` into it. Nothing is selected."""
+        _check_text(text)
+        self.key("Home")
+        time.sleep(SEARCH_HOME_PAUSE_SEC)
+        self.key("Search")
+        time.sleep(SEARCH_OPEN_PAUSE_SEC)
+        self.type_text(text)
 
     def type_text(self, text) -> None:
-        if not isinstance(text, str) or not text:
-            raise RokuRequestFailed("There is no text to type.")
-        if len(text) > MAX_TEXT_CHARS or any(ord(char) < 32 for char in text):
-            raise RokuRequestFailed(f"Text must be plain and at most {MAX_TEXT_CHARS} characters.")
+        _check_text(text)
         for char in text:
             self._post(f"/keypress/Lit_{quote(char, safe='')}")
         debug_log(f"Roku text sent ({len(text)} characters).", "tv")

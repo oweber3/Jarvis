@@ -28,6 +28,11 @@ CASES = [
     ('Go back on the TV', 'tvControl', {'action': 'key', 'key': 'Back'}),
     ("Type The Office into the TV's search box", 'tvControl', {'action': 'type', 'text': 'the office'}),
     ('What is on the TV right now?', 'tvControl', {'action': 'status'}),
+    ('Play this YouTube video on the TV', 'tvControl', {'action': 'play'}),
+    ('Play https://youtu.be/dQw4w9WgXcQ on the TV', 'tvControl',
+     {'action': 'play', 'link': 'https://youtu.be/dQw4w9WgXcQ'}),
+    ('Search the TV for Breaking Bad', 'tvControl', {'action': 'search', 'text': 'breaking bad'}),
+    ('Find Dune on the TV so I can watch it', 'tvControl', {'action': 'search', 'text': 'dune'}),
     ('Open Word', 'appControl', None),
 ]
 

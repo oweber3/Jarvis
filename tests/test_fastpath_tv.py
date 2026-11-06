@@ -66,6 +66,36 @@ def test_tv_app_phrases_resolve_against_the_apps_the_tv_reported(text, app):
     assert result.slots['tv_app'] == app
 
 
+@pytest.mark.parametrize('text,title', [
+    ('Search for Dune on the TV', 'dune'), ('search the tv for breaking bad', 'breaking bad'),
+    ('Find The Mandalorian on the TV', 'the mandalorian'), ('look up dune part two on my tv', 'dune part two'),
+])
+def test_tv_search_phrases_type_the_spoken_title(text, title):
+    result = route(text)
+    assert result is not None, text
+    assert result.tool_name == 'tvControl' and result.args['action'] == 'search'
+    assert result.args['text'].casefold() == title
+
+
+def test_a_tv_search_title_longer_than_the_tv_types_falls_through():
+    from jarvis.devices.roku import MAX_TEXT_CHARS
+    assert route('search for ' + 'very long title ' * (MAX_TEXT_CHARS // 10) + 'on the tv') is None
+
+
+@pytest.mark.parametrize('text', ['Play this on the TV', 'play this video on the tv', 'Play the link on my TV',
+                                  'put this video on the tv'])
+def test_play_this_on_the_tv_plays_the_copied_link(text):
+    result = route(text)
+    assert result is not None, text
+    assert (result.tool_name, result.args) == ('tvControl', {'action': 'play'})
+
+
+@pytest.mark.parametrize('text', ['search for dune', 'play this', 'find my keys'])
+def test_search_and_play_phrases_need_the_tv(text):
+    result = route(text)
+    assert result is None or result.tool_name != 'tvControl'
+
+
 def test_an_app_the_tv_does_not_have_falls_through():
     assert route('Put on Crunchyroll') is None
     assert route('Open Crunchyroll on the TV') is None

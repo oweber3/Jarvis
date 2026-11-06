@@ -1931,6 +1931,48 @@
       ]
     },
     {
+      "id": "tv.search",
+      "family": "tv",
+      "tool": "tvControl",
+      "args": {
+        "action": "search"
+      },
+      "reply": null,
+      "phrases": [
+        "search for {tv_title} on the tv",
+        "search the tv for {tv_title}",
+        "find {tv_title} on the tv",
+        "look up {tv_title} on the tv",
+        "search for {tv_title} on my tv",
+        "search my tv for {tv_title}",
+        "find {tv_title} on my tv",
+        "look up {tv_title} on my tv"
+      ]
+    },
+    {
+      "id": "tv.play_link",
+      "family": "tv",
+      "tool": "tvControl",
+      "args": {
+        "action": "play"
+      },
+      "reply": null,
+      "phrases": [
+        "play this on the tv",
+        "play this video on the tv",
+        "play the link on the tv",
+        "play this link on the tv",
+        "put this on the tv",
+        "put this video on the tv",
+        "play this on my tv",
+        "play this video on my tv",
+        "play the link on my tv",
+        "play this link on my tv",
+        "put this on my tv",
+        "put this video on my tv"
+      ]
+    },
+    {
       "id": "timer.set",
       "family": "timers",
       "tool": "scheduleControl",

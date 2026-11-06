@@ -204,7 +204,7 @@ def test_schema_enums_come_from_the_client_vocabulary():
     props = TvControlTool().inputSchema["properties"]
     assert props["key"]["enum"] == list(KEYS)
     assert props["repeat"]["maximum"] == MAX_REPEAT
-    assert props["action"]["enum"] == ["key", "launch", "type", "status"]
+    assert props["action"]["enum"] == ["key", "launch", "type", "status", "play", "search"]
 
 
 # --- registration ----------------------------------------------------------------------------------

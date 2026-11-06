@@ -11,7 +11,20 @@ from ...devices import roku
 from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
 
-_ACTIONS = ["key", "launch", "type", "status"]
+_ACTIONS = ["key", "launch", "type", "status", "play", "search"]
+_NO_LINK = ("There is no YouTube or Netflix link to play. Copy the video's or title's link (or say it), then ask "
+            "again.")
+_UNCONFIRMED_HINT = {"Netflix": " Netflix may be asking who is watching, or showing the title's page."}
+
+
+def _copied_text() -> str:
+    """The PC clipboard's text for ``play`` without a link, or empty where there is no clipboard layer."""
+    try:
+        from ...platform.windows.input_control import read_clipboard
+        return str(read_clipboard().get("text") or "")
+    except Exception as exc:  # noqa: BLE001 - no clipboard simply means no copied link
+        debug_log(f"tv clipboard not read ({type(exc).__name__})", "tv")
+        return ""
 
 
 def _remember_tv(last_action: str) -> None:
@@ -49,10 +62,10 @@ class TvControlTool(Tool):
     def description(self) -> str:
         # The router reads only the first 120 characters, so the TV-versus-PC pointer comes first.
         return (
-            "Control the TV (Roku), NOT the PC: TV volume, mute, power, play/pause, open Netflix and other TV apps, "
-            "type, status. Press remote keys (home, back, arrows, select, inputs), launch a TV app or input, type "
-            "into an on-screen search box, or check what is on. For the computer's volume or music use "
-            "systemVolume or mediaControl."
+            "Control the TV (Roku), NOT the PC: TV volume, mute, power, play/pause, open Netflix and TV apps, play "
+            "links, search, type, status. Press remote keys (home, back, arrows, select, inputs), launch a TV app or input, type "
+            "into an on-screen search box, check what is on, play a YouTube or Netflix link on the TV, or search "
+            "the TV for a show or film. For the computer's volume or music use systemVolume or mediaControl."
         )
 
     @property
@@ -63,7 +76,10 @@ class TvControlTool(Tool):
                 "action": {"type": "string", "enum": _ACTIONS,
                            "description": "key presses a remote key; launch opens a TV app or input by name; type "
                                           "enters text, such as a show title to search for, into the on-screen "
-                                          "keyboard; status reports power, active app and installed apps."},
+                                          "keyboard; status reports power, active app and installed apps; play "
+                                          "opens a YouTube or Netflix link's video or title on the TV (without "
+                                          "link, the copied link is used); search opens the TV's search with "
+                                          "text, a show or film title, typed in, for the user to pick."},
                 "key": {"type": "string", "enum": list(roku.KEYS),
                         "description": "For key: the remote button. Play toggles play and pause; VolumeMute "
                                        "toggles mute."},
@@ -71,7 +87,10 @@ class TvControlTool(Tool):
                            "description": "OPTIONAL. Presses of the key in a row, for example volume steps."},
                 "app": {"type": "string",
                         "description": "For launch: the app or input name as spoken, such as Netflix or HDMI 1."},
-                "text": {"type": "string", "description": "For type: the text to enter."},
+                "text": {"type": "string", "description": "For type: the text to enter. For search: the title."},
+                "link": {"type": "string",
+                         "description": "OPTIONAL, for play: the YouTube or Netflix web link. Leave out to use the "
+                                        "link the user copied."},
             },
             "required": ["action"],
         }
@@ -105,6 +124,10 @@ class TvControlTool(Tool):
                 result = self._type(device, args, context)
             elif action == "status":
                 result = self._status(device, context)
+            elif action == "play":
+                result = self._play(device, args, context)
+            elif action == "search":
+                result = self._search(device, args, context)
             else:
                 return _fail(f"Unknown action '{action}'. Use one of: {', '.join(_ACTIONS)}.")
         except roku.RokuForbidden:
@@ -163,6 +186,43 @@ class TvControlTool(Tool):
         device.call(lambda client: client.type_text(text))
         context.user_print(f"⌨️ Typed {len(text)} characters on the TV")
         return ToolExecutionResult(True, f"Typed {len(text)} characters on the TV.")
+
+    def _play(self, device, args, context) -> ToolExecutionResult:
+        given = args.get("link")
+        link = roku.parse_link(given if given else _copied_text())
+        if link is None:
+            return _fail(_NO_LINK)
+
+        def operation(client):
+            apps = client.apps()
+            device.remember_apps(apps)
+            app, _candidates = roku.resolve_app(link.service, apps)
+            if app is None:
+                return None, False
+            try:
+                before = client.media_player()
+                was_playing = before.state == "play" and before.app_id == app.id
+            except roku.RokuError:
+                was_playing = True  # unknown: only a change after the launch confirms
+            client.launch(app.id, content_id=link.content_id, media_type=link.media_type)
+            return app, client.wait_for_playback(app.id, was_playing)
+
+        app, playing = device.call(operation)
+        if app is None:
+            return _fail(f"The TV does not have the {link.service} app installed.")
+        if playing:
+            context.user_print(f"▶️ Playing in {app.name} on the TV")
+            return ToolExecutionResult(True, f"Opened it in {app.name} on the TV and it is playing.")
+        context.user_print(f"📺 Opened in {app.name} on the TV (playback not confirmed)")
+        hint = _UNCONFIRMED_HINT.get(link.service, "")
+        return ToolExecutionResult(True, f"Opened it in {app.name} on the TV; playback is not confirmed.{hint}")
+
+    def _search(self, device, args, context) -> ToolExecutionResult:
+        text = args.get("text")
+        device.call(lambda client: client.open_search(text))
+        context.user_print("🔎 Opened the TV's search")
+        return ToolExecutionResult(True, "Opened the TV's search and typed the title. The user picks the result "
+                                         "with the remote; nothing was played.")
 
     def _status(self, device, context) -> ToolExecutionResult:
         def operation(client):

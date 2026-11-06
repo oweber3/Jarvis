@@ -7,6 +7,8 @@ to do. Nothing here ever contacts a real device. ``mode`` switches the behaviour
 - ``limited``: queries answer, keypress and launch return 403 (Settings > System > Advanced system
   settings > Control by mobile apps set to Limited or Disabled).
 - ``standby``: device-info reports a standby power mode, otherwise as ``ok``.
+
+``player`` sets what ``/query/media-player`` reports.
 """
 from __future__ import annotations
 
@@ -46,6 +48,10 @@ class FakeRoku:
         self.apps = list(DEFAULT_APPS if apps is None else apps)
         self.mode = mode
         self.active = active
+        # ``/query/media-player``: (state, id of the app whose player it is, or "" for none).
+        self.player = ("none", "")
+        # What the player reports from the next launch on, as a real TV starting the title would; None keeps it.
+        self.player_after_launch = None
         self.requests: list[tuple[str, str]] = []
         self._lock = threading.Lock()
         outer = self
@@ -75,6 +81,11 @@ class FakeRoku:
                     self._send(200, f"<apps>{items}</apps>".encode())
                 elif self.path == "/query/active-app":
                     self._send(200, f"<active-app><app>{outer.active}</app></active-app>".encode())
+                elif self.path == "/query/media-player":
+                    state, plugin = outer.player
+                    inner = f'<plugin bandwidth="100 bps" id="{plugin}" name="Some App"/>' if plugin else ""
+                    self._send(200, f'<player error="false" state="{state}">{inner}'
+                                    f'<position>1000 ms</position></player>'.encode())
                 else:
                     self._send(404)
 
@@ -84,6 +95,8 @@ class FakeRoku:
                     self._send(403, b"Forbidden")
                     return
                 if self.path.startswith("/keypress/") or self.path.startswith("/launch/"):
+                    if self.path.startswith("/launch/") and outer.player_after_launch is not None:
+                        outer.player = outer.player_after_launch
                     self._send(200)
                 else:
                     self._send(404)
