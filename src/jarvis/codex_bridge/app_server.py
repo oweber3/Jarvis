@@ -102,10 +102,15 @@ def resolve_executable(executable: str) -> Optional[str]:
     base = os.environ.get("LOCALAPPDATA")
     if not base:
         return None
-    candidates = list((Path(base) / "OpenAI" / "Codex" / "bin").glob("*/codex.exe"))
-    if not candidates:
+    dated = []
+    for candidate in (Path(base) / "OpenAI" / "Codex" / "bin").glob("*/codex.exe"):
+        try:
+            dated.append((candidate.stat().st_mtime, candidate))
+        except OSError:
+            continue  # removed by a Codex update after the listing
+    if not dated:
         return None
-    return str(max(candidates, key=lambda p: p.stat().st_mtime))
+    return str(max(dated, key=lambda item: item[0])[1])
 
 
 _FS_ROOT = Path("/")
@@ -158,8 +163,12 @@ class AppServerClient:
         client_version: str = "1",
         start_timeout_sec: float = 15.0,
         max_message_bytes: int = MAX_MESSAGE_BYTES,
+        locate: Optional[Callable[[], Optional[str]]] = None,
     ):
+        # ``locate`` finds the installed build for every start; ``executable`` is used when it finds none.
         self._executable = executable
+        self._locate = locate
+        self._launched: Optional[str] = None
         self._cwd = Path(cwd) if cwd else None
         self._overrides = tuple(config_overrides)
         self._factory = process_factory
@@ -186,6 +195,19 @@ class AppServerClient:
         with self._lock:
             return not self._closed and self._proc is not None and self._proc.poll() is None
 
+    def _installed(self) -> str:
+        return (self._locate() if self._locate else None) or self._executable
+
+    @property
+    def outdated(self) -> bool:
+        """Whether the running child was started from another build than the one installed now. The
+        Codex desktop app installs each update as a new build and removes parts of the old one, so an
+        outdated child can fail its tool calls. No build found (mid-update) keeps the running child."""
+        if self._locate is None or not self.alive:
+            return False
+        located = self._locate()
+        return located is not None and located != self._launched
+
     def start(self) -> Dict[str, Any]:
         """Start and initialise the child unless it is already running."""
         with self._lock:
@@ -208,7 +230,8 @@ class AppServerClient:
         return result
 
     def _launch(self) -> None:
-        args: List[str] = [self._executable, "app-server", "--listen", "stdio://"]
+        executable = self._installed()
+        args: List[str] = [executable, "app-server", "--listen", "stdio://"]
         for override in self._overrides:
             args += ["-c", override]
         env = dict(os.environ, RUST_LOG="warn", NO_COLOR="1")
@@ -224,6 +247,7 @@ class AppServerClient:
             raise AppServerError("start_failed", type(exc).__name__) from None
         self._generation += 1
         self._proc = proc
+        self._launched = executable
         self._closed = False
         generation = self._generation
         threading.Thread(target=self._read_stdout, args=(proc, generation), daemon=True,

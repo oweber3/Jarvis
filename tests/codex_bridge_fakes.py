@@ -102,12 +102,18 @@ class FakeAppServer:
         self._waiters: Dict[Any, threading.Event] = {}
         self._alive = False
         self._lock = threading.Lock()
+        # A newer Codex build was installed while the child ran; the next start launches it.
+        self.newer_build = False
 
     # -- AppServerClient surface ---------------------------------------------------------
 
     @property
     def alive(self) -> bool:
         return self._alive
+
+    @property
+    def outdated(self) -> bool:
+        return self._alive and self.newer_build
 
     def start(self) -> Dict[str, Any]:
         if self._alive:
@@ -117,6 +123,7 @@ class FakeAppServer:
         self.generation += 1
         self.starts += 1
         self._alive = True
+        self.newer_build = False
         return {"userAgent": "fake"}
 
     def request(self, method: str, params: Dict[str, Any], timeout_sec: float) -> Dict[str, Any]:

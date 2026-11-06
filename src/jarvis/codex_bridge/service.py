@@ -363,6 +363,12 @@ class BridgeService:
     def _ensure_ready(self) -> Optional[str]:
         """Start and preflight the child when needed. Returns a failure reason or None."""
         client = self._client
+        if client.outdated:
+            # The Codex app installed an update and removed parts of the build this child runs from.
+            debug_log(f"app-server generation {client.generation} is on a replaced Codex build; restarting",
+                      "codex")
+            self._discard_spare()
+            client.close()
         if client.alive and self._ready_generation == client.generation:
             return None
         try:

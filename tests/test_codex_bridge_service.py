@@ -391,6 +391,30 @@ class TestProcessFailure:
         run(service)
         assert server.methods().count("account/read") == 2
 
+    def test_a_codex_update_moves_the_next_request_to_the_new_build(self):
+        # The Codex app installs a new build and removes parts of the old one while the child runs.
+        service, server, _, _ = build(scripted(("answer", "completed", "ok")))
+        assert run(service).text == "ok"
+        server.newer_build = True
+        assert run(service, text="what time is it").text == "ok"
+        assert (server.starts, server.closes) == (2, 1)
+        assert server.methods().count("account/read") == 2
+
+    def test_a_current_build_keeps_its_process(self):
+        service, server, _, _ = build(scripted(("answer", "completed", "ok")))
+        run(service)
+        run(service, text="what time is it")
+        assert (server.starts, server.closes) == (1, 0)
+
+    def test_a_spare_thread_on_the_old_build_is_not_used(self):
+        service, server, _, _ = build(scripted(("answer", "completed", "ok")))
+        service.prepare()
+        assert wait_for(lambda: len(server.threads) == 1)
+        stale = next(iter(server.threads))
+        server.newer_build = True
+        assert run(service).text == "ok"
+        assert _turn_threads(server)[0] != stale and server.starts == 2
+
     @pytest.mark.parametrize("kwargs,reason", [
         ({"start_error": "not_found"}, "not_found"),
         ({"start_error": "start_failed"}, "start_failed"),

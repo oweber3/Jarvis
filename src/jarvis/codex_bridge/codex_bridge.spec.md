@@ -41,6 +41,7 @@ Configuration version 5 migrates the earlier visible-chat mode: `reply_mode = co
 - Jarvis's own dialogue and its desktop records are the only continuity. A fresh thread per request means that with both off nothing from earlier requests reaches the model; with only desktop records on, a request learns which windows Jarvis recently acted on (so "move it" can name the exact window) but nothing that was said. Threads are never resumed or forked.
 - After a completion, confirmation handoff, failure, cancellation or deadline, an unfinished turn is interrupted (`turn/interrupt`) and the thread is closed with `thread/unsubscribe`. Server requests left over from an earlier session are refused before the next session starts. Ephemeral threads write no rollout; remote retention is OpenAI's and is not promised either way.
 - When the process ends (`closed` event) the request fails with `process_exited`. Nothing is resubmitted or replayed; the next request starts a new process generation.
+- Before each request (and each readiness check) the service asks the client whether Codex has installed another build since the child started (`outdated`, `app_server.spec.md`). If so it closes the spare thread and the child, then starts and preflights a new generation on the installed build before the request runs. A request already running is never interrupted for this.
 
 ## Tool calls and delivery
 

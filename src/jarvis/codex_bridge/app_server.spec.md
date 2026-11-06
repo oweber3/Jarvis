@@ -6,6 +6,7 @@
 
 - Tested against `codex-cli 0.159.0-alpha.12.1`, the copy bundled with the Codex desktop app (`OpenAI.Codex` 26.930.x). The app-server protocol, `dynamicTools` and the `item/tool/call` request are marked experimental by Codex; the client opts in with `capabilities.experimentalApi` and fails explicitly when a call it needs is rejected.
 - Executable: `codex_executable` (default `codex`). A bare name is looked up on `PATH`; when it is the default name and not on `PATH`, a standard install location is used. On Windows that is the copy the Codex desktop app installs for the current user (`%LOCALAPPDATA%\OpenAI\Codex\bin\<build>\codex.exe`, newest first). On macOS, where apps started from the Dock or Finder get a short `PATH`, it is the first executable `codex` in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` or `~/.npm-global/bin`, then the copy bundled in `ChatGPT.app` or `Codex.app` (in `/Applications`, then `~/Applications`) directly under `Contents/Resources/`, in one subfolder of it, or in a subfolder's `bin` folder (ChatGPT.app ships `Contents/Resources/codex-cli/bin/codex`). An explicit path is used as given. Nothing is downloaded or upgraded. A missing executable is reported as `not_found`.
+- Installed build: the executable is resolved again for every start, and `outdated` is true while the running child was started from another executable than the one resolved now. The Codex desktop app installs each update as a new `<build>` folder and removes the old build's helper programs (among them the code-mode host every tool call runs in) while leaving the running `codex.exe`, so a child on the old build stays up but every tool call fails.
 - Authentication is Codex's own: the child uses the user's existing Codex sign-in from its normal home directory. Jarvis never reads, copies or prints credential files or tokens and never passes an API key.
 
 ## Process
@@ -52,6 +53,6 @@ Measured on the tested runtime: an ephemeral thread reports `ephemeral: true` an
 
 ## Verification
 
-- Subprocess-fixture tests (`tests/test_codex_app_server.py`) cover initialise ordering, interleaved responses and events, fragmented and coalesced messages, server requests and responses, stderr volume, error responses, timeouts, oversized and malformed output, unexpected exit, bounded close, a missing executable, executable resolution and the isolation configuration.
+- Subprocess-fixture tests (`tests/test_codex_app_server.py`) cover initialise ordering, interleaved responses and events, fragmented and coalesced messages, server requests and responses, stderr volume, error responses, timeouts, oversized and malformed output, unexpected exit, bounded close, a missing executable, executable resolution, following a newly installed build and the isolation configuration.
 - A live, no-inference probe (`JARVIS_CODEX_LIVE=1`) starts the installed runtime with the overrides and checks the handshake, the effective feature flags, an ephemeral thread with no path and no instruction sources, and that no MCP server starts.
 - The model-visible tool surface needs inference and is checked by the live background evals.

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,6 +82,87 @@ class TestHandshake:
         with pytest.raises(AppServerError) as err:
             c.start()
         assert err.value.reason == "not_found"
+
+
+@pytest.mark.unit
+class TestInstalledBuild:
+    """The Codex app replaces its build while Jarvis's child runs (and removes the old build's helpers)."""
+
+    def _client(self, tmp_path, located, record):
+        return AppServerClient("codex", cwd=tmp_path, process_factory=fixture_factory(record=record),
+                               start_timeout_sec=10.0, locate=lambda: located[0])
+
+    def test_child_starts_from_the_located_build(self, tmp_path):
+        record, located = [], ["C:/codex/bin/old/codex.exe"]
+        c = self._client(tmp_path, located, record)
+        try:
+            c.start()
+            assert record[0][0][0] == "C:/codex/bin/old/codex.exe"
+            assert not c.outdated
+        finally:
+            c.close()
+
+    def test_a_newer_build_makes_the_running_child_outdated_and_the_next_start_uses_it(self, tmp_path):
+        record, located = [], ["C:/codex/bin/old/codex.exe"]
+        c = self._client(tmp_path, located, record)
+        try:
+            c.start()
+            located[0] = "C:/codex/bin/new/codex.exe"
+            assert c.outdated
+            c.close()
+            assert not c.outdated
+            c.start()
+            assert record[1][0][0] == "C:/codex/bin/new/codex.exe"
+            assert not c.outdated
+        finally:
+            c.close()
+
+    def test_a_build_briefly_missing_mid_update_keeps_the_running_child(self, tmp_path):
+        record, located = [], ["C:/codex/bin/old/codex.exe"]
+        c = self._client(tmp_path, located, record)
+        try:
+            c.start()
+            located[0] = None
+            assert not c.outdated
+        finally:
+            c.close()
+
+    def test_a_build_that_cannot_be_located_keeps_the_configured_executable(self, tmp_path):
+        record, located = [], [None]
+        c = self._client(tmp_path, located, record)
+        try:
+            c.start()
+            assert record[0][0][0] == "codex"
+            assert not c.outdated
+        finally:
+            c.close()
+
+
+@pytest.mark.unit
+class TestBuildClient:
+    def test_the_bridge_client_follows_the_newest_desktop_app_build(self, monkeypatch, tmp_path):
+        from jarvis.codex_bridge.lifecycle import build_client
+
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        monkeypatch.setattr("jarvis.codex_bridge.app_server.sys.platform", "win32")
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        bins = tmp_path / "OpenAI" / "Codex" / "bin"
+        old = bins / "aaa" / "codex.exe"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"")
+        record = []
+        client = build_client(SimpleNamespace(codex_executable="codex"), tmp_path)
+        client._factory = fixture_factory(record=record)
+        try:
+            client.start()
+            assert record[0][0][0] == str(old)
+            new = bins / "bbb" / "codex.exe"
+            new.parent.mkdir(parents=True)
+            new.write_bytes(b"")
+            os.utime(old, (1, 1))
+            assert client.outdated
+        finally:
+            client.close()
 
 
 @pytest.mark.unit
@@ -230,6 +312,18 @@ class TestExecutableResolution:
     def test_bare_name_is_found_on_path(self, monkeypatch, tmp_path):
         monkeypatch.setattr("shutil.which", lambda name: str(tmp_path / "found.exe") if name == "codex" else None)
         assert resolve_executable("codex") == str(tmp_path / "found.exe")
+
+    def test_a_build_removed_while_resolving_is_skipped(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        kept = tmp_path / "OpenAI" / "Codex" / "bin" / "aaa" / "codex.exe"
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(b"")
+        gone = tmp_path / "OpenAI" / "Codex" / "bin" / "bbb" / "codex.exe"
+        real_glob = Path.glob
+        # The Codex app deletes an old build between the folder listing and the date check.
+        monkeypatch.setattr(Path, "glob", lambda self, pattern: [*real_glob(self, pattern), gone])
+        assert resolve_executable("codex") == str(kept)
 
     def test_default_name_falls_back_to_the_desktop_app_copy(self, monkeypatch, tmp_path):
         monkeypatch.setattr("shutil.which", lambda name: None)

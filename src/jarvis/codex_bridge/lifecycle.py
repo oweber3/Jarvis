@@ -15,11 +15,11 @@ def runtime_dir() -> Path:
 
 
 def build_client(cfg: Any, workdir: Path) -> Any:
-    """The app-server client for the configured executable."""
+    """The app-server client for the configured executable, resolved again for every start."""
     from .app_server import AppServerClient, resolve_executable
 
     configured = str(getattr(cfg, "codex_executable", "") or "codex")
-    return AppServerClient(resolve_executable(configured) or configured, cwd=workdir)
+    return AppServerClient(configured, cwd=workdir, locate=lambda: resolve_executable(configured))
 
 
 _CHECK_TIMEOUT_SEC = 15.0
