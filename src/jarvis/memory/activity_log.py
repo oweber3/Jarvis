@@ -125,6 +125,16 @@ def private_sources(sources: Iterable[str] = ()) -> FrozenSet[str]:
     return names or frozenset({UNKNOWN_SOURCE})
 
 
+# Private sources whose replies may still be printed to the console log: a home command's reply ("bedroom
+# light dimmed") is what the user just asked for, so it stays out of the diary and the cloud but not the console.
+CONSOLE_VISIBLE_SOURCES: FrozenSet[str] = frozenset({"homeControl"})
+
+
+def withheld_from_console(sources: Iterable[str]) -> bool:
+    """Whether a turn that quoted ``sources`` must be kept out of the console log."""
+    return bool(frozenset(sources) - CONSOLE_VISIBLE_SOURCES)
+
+
 def mark_turn_private(*sources: str) -> None:
     """Mark this thread's turn private because it quoted ``sources`` (unknown when none is named)."""
     _turn.sources = getattr(_turn, "sources", frozenset()) | private_sources(sources)

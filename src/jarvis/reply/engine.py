@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Optional, TYPE_CHECKING
 
 from ..utils.redact import redact
-from ..memory.activity_log import consume_turn_private, is_turn_private, mark_turn_private
+from ..memory.activity_log import (consume_turn_private, is_turn_private, mark_turn_private,
+                                   withheld_from_console)
 from .. import personality
 from ..system_prompt import build_system_prompt
 from .attachments import request_images, request_note
@@ -990,7 +991,8 @@ def _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet, *,
     try:
         if not quiet:
             icon = '⚠️' if error else '🤖'
-            shown = "🔒 Reply withheld from the log (it quotes private data)." if private else safe_reply
+            shown = ("🔒 Reply withheld from the log (it quotes private data)."
+                     if withheld_from_console(private) else safe_reply)
             print(f"\n{icon} Jarvis\n  {_indent_text(shown)}\n", flush=True)
     except Exception as exc:
         debug_log(f'reply formatting failed: {exc}', 'planning')

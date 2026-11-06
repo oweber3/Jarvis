@@ -22,7 +22,7 @@ Four layers, each knowing nothing of the layers above it:
 - **Secrets in Credential Manager only.** The Home Assistant long-lived access token and the MQTT password are stored with `jarvis.credentials` (`smarthome.ha_token`, `smarthome.mqtt_password`). They never appear in `config.json`, logs, tool results, issue reports or the web chat.
 - **The user decides what Jarvis sees.** From Home Assistant, Jarvis uses only entities the user has exposed to voice assistants in Home Assistant (Settings > Voice assistants > Expose). From MQTT, every discovered device is visible unless listed in `smarthome_mqtt_hidden`. Hidden or unexposed devices are never listed, named or controlled.
 - **No telemetry.** Jarvis sends commands and reads states. It never uploads device lists or history anywhere.
-- **Home turns are private.** Every `homeControl` call marks the turn private (the `activity_log.spec.md` mechanism, as calendar, email and document search do): device names, rooms and states stay out of the diary, the graph and the console log.
+- **Home turns are private.** Every `homeControl` call marks the turn private (the `activity_log.spec.md` mechanism, as calendar, email and document search do): device names, rooms and states stay out of the diary and the graph. The reply itself ("bedroom light dimmed") is still printed to the console log, since it only repeats what the user asked for; a turn that also quoted another private source is withheld as usual (`activity_log.CONSOLE_VISIBLE_SOURCES`).
 - **Bounded.** Every request has a timeout (5 seconds for a command, 10 for the initial device list). At most 2,000 devices are kept. Names are trimmed to 100 characters. Reconnects back off from 2 seconds to 5 minutes.
 
 ## Device model

@@ -992,7 +992,8 @@ def set_result_handler(handler: Optional[_ResultHandler], origin: str = ORIGIN_V
 
 def withheld_text(reply: str, private_sources: FrozenSet[str]) -> str:
     """What the console shows for an outcome: never the text of one that quoted private data."""
-    return "🔒 Result withheld from the log (it quotes private data)." if private_sources else reply
+    from ..memory.activity_log import withheld_from_console
+    return "🔒 Result withheld from the log (it quotes private data)." if withheld_from_console(private_sources) else reply
 
 
 def deliver_result(reply: str, success: bool, origin: str = ORIGIN_VOICE,

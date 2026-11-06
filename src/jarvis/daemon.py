@@ -822,8 +822,9 @@ def deliver_announcement(text: str, *, private_sources: Iterable[str] = ()) -> N
         return
     private = frozenset(private_sources)
     print(f"{TURN_LINE_PREFIX}announcement", flush=True)
-    print("⏰ 🔒 Announcement withheld from the log (it quotes private data)." if private else f"⏰ {safe}",
-          flush=True)
+    from .memory.activity_log import withheld_from_console
+    print("⏰ 🔒 Announcement withheld from the log (it quotes private data)."
+          if withheld_from_console(private) else f"⏰ {safe}", flush=True)
     dm = _global_dialogue_memory
     if dm is not None:
         try:

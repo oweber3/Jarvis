@@ -251,7 +251,8 @@ class HomeControlTool(Tool):
         if home is None:
             return _fail(_NOT_RUNNING)
         # Device names, rooms and states describe the user's home: the turn stays out of the diary and the
-        # console log, like calendar and email turns (memory/activity_log.spec.md mechanism).
+        # cloud, like calendar and email turns, though its reply is still shown in the console log
+        # (memory/activity_log.spec.md mechanism).
         from ...memory.activity_log import mark_turn_private
         mark_turn_private(self.name)
         if action not in ACTIONS:
