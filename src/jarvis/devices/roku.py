@@ -23,17 +23,16 @@ from ..debug import debug_log
 
 ECP_PORT = 8060
 TIMEOUT_SEC = 2.0
+# A launch is answered only once the app has started, which takes a few seconds for a cold app.
+LAUNCH_TIMEOUT_SEC = 10.0
 MAX_BODY_BYTES = 256 * 1024
 MAX_REPEAT = 10
 MAX_TEXT_CHARS = 100
 REPEAT_PAUSE_SEC = 0.05
 SSDP_TARGET = ("239.255.255.250", 1900)
 SEARCH_INTERVAL_SEC = 60.0
-# Opening the TV's search: the home screen, then the search screen and its keyboard, need a moment to load.
-SEARCH_HOME_PAUSE_SEC = 1.5
-SEARCH_OPEN_PAUSE_SEC = 2.0
 # After a deep link, how long the player is watched for playback to start, and how often it is read.
-PLAY_CONFIRM_SEC = 6.0
+PLAY_CONFIRM_SEC = 15.0
 PLAY_POLL_SEC = 1.0
 
 # Roku's deep-link media types.
@@ -267,12 +266,13 @@ class RokuClient:
 
     # -- transport ----------------------------------------------------------------------------------
 
-    def _send(self, method: str, path: str, *, read_body: bool) -> bytes:
+    def _send(self, method: str, path: str, *, read_body: bool, timeout: Optional[float] = None) -> bytes:
         if _SEND_GUARD is not None:
             _SEND_GUARD(method, self.host)
-        deadline = time.monotonic() + TIMEOUT_SEC
+        timeout = TIMEOUT_SEC if timeout is None else timeout
+        deadline = time.monotonic() + timeout
         try:
-            response = self._session.request(method, self._base + path, timeout=TIMEOUT_SEC,
+            response = self._session.request(method, self._base + path, timeout=timeout,
                                              allow_redirects=False, stream=True)
         except requests.exceptions.RequestException as exc:
             debug_log(f"Roku {method} failed ({type(exc).__name__}).", "tv")
@@ -302,8 +302,8 @@ class RokuClient:
     def _get(self, path: str) -> bytes:
         return self._send("GET", path, read_body=True)
 
-    def _post(self, path: str) -> None:
-        self._send("POST", path, read_body=False)
+    def _post(self, path: str, timeout: Optional[float] = None) -> None:
+        self._send("POST", path, read_body=False, timeout=timeout)
 
     # -- queries ------------------------------------------------------------------------------------
 
@@ -380,17 +380,14 @@ class RokuClient:
             if media_type not in MEDIA_TYPES:
                 raise RokuRequestFailed("That is not a media type the TV accepts.")
             query = "?" + urlencode({"contentId": content_id, "mediaType": media_type})
-        self._post(f"/launch/{app_id}{query}")
+        self._post(f"/launch/{app_id}{query}", timeout=LAUNCH_TIMEOUT_SEC)
         debug_log(f"Roku launch sent{' with content' if query else ''}.", "tv")
 
     def open_search(self, text) -> None:
-        """Open the TV's own search and type ``text`` into it. Nothing is selected."""
+        """Open the TV's own search showing results for ``text`` (``/search/browse``). Nothing is selected."""
         _check_text(text)
-        self.key("Home")
-        time.sleep(SEARCH_HOME_PAUSE_SEC)
-        self.key("Search")
-        time.sleep(SEARCH_OPEN_PAUSE_SEC)
-        self.type_text(text)
+        self._post("/search/browse?" + urlencode({"keyword": text}), timeout=LAUNCH_TIMEOUT_SEC)
+        debug_log(f"Roku search opened ({len(text)} characters).", "tv")
 
     def type_text(self, text) -> None:
         _check_text(text)

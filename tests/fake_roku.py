@@ -13,6 +13,7 @@ to do. Nothing here ever contacts a real device. ``mode`` switches the behaviour
 from __future__ import annotations
 
 import threading
+import time
 from xml.sax.saxutils import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
@@ -52,6 +53,8 @@ class FakeRoku:
         self.player = ("none", "")
         # What the player reports from the next launch on, as a real TV starting the title would; None keeps it.
         self.player_after_launch = None
+        # Seconds a launch takes to answer: a real TV replies only once the app has started.
+        self.launch_delay = 0.0
         self.requests: list[tuple[str, str]] = []
         self._lock = threading.Lock()
         outer = self
@@ -95,8 +98,12 @@ class FakeRoku:
                     self._send(403, b"Forbidden")
                     return
                 if self.path.startswith("/keypress/") or self.path.startswith("/launch/"):
-                    if self.path.startswith("/launch/") and outer.player_after_launch is not None:
-                        outer.player = outer.player_after_launch
+                    if self.path.startswith("/launch/"):
+                        time.sleep(outer.launch_delay)
+                        if outer.player_after_launch is not None:
+                            outer.player = outer.player_after_launch
+                    self._send(200)
+                elif self.path.startswith("/search/browse?"):
                     self._send(200)
                 else:
                     self._send(404)

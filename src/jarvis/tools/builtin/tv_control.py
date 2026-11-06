@@ -79,7 +79,7 @@ class TvControlTool(Tool):
                                           "keyboard; status reports power, active app and installed apps; play "
                                           "opens a YouTube or Netflix link's video or title on the TV (without "
                                           "link, the copied link is used); search opens the TV's search with "
-                                          "text, a show or film title, typed in, for the user to pick."},
+                                          "results for text, a show or film title, for the user to pick."},
                 "key": {"type": "string", "enum": list(roku.KEYS),
                         "description": "For key: the remote button. Play toggles play and pause; VolumeMute "
                                        "toggles mute."},
@@ -221,8 +221,8 @@ class TvControlTool(Tool):
         text = args.get("text")
         device.call(lambda client: client.open_search(text))
         context.user_print("🔎 Opened the TV's search")
-        return ToolExecutionResult(True, "Opened the TV's search and typed the title. The user picks the result "
-                                         "with the remote; nothing was played.")
+        return ToolExecutionResult(True, "Opened the TV's search for the title. The user picks the result with "
+                                         "the remote; nothing was played.")
 
     def _status(self, device, context) -> ToolExecutionResult:
         def operation(client):

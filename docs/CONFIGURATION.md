@@ -287,7 +287,7 @@ A workspace is a named desk set-up that Jarvis opens in one go: "open my study w
 - Reserve the TV's address in your router. If it changes anyway, Jarvis finds the same TV again by its serial number (an SSDP search on your network) and asks you to update `roku_host`. `python -m jarvis.devices.roku --discover` lists the Rokus it can see and never presses a button.
 - Actions: `key` (remote keys, with `repeat`), `launch` (an app or input by name, resolved against the apps the TV reports), `type` (text for on-screen keyboards), `status`, `play` and `search`. Power off needs no confirmation.
 - `play` opens a YouTube or Netflix link's video or title in that app on the TV. Copy the link on the PC and say "play this on the TV". The link is read on the PC and only the video or title number goes to the TV. Jarvis then watches the TV's player for a few seconds and says whether playback started or is not confirmed (Netflix may stop at "Who's watching?"). Other services are not supported yet.
-- `search` opens the TV's own search with the title typed in ("search for Dune on the TV"); you pick the result with the remote, so nothing wrong is ever played.
+- `search` opens the TV's own search with results for the title ("search for Dune on the TV"); you pick the result with the remote, so nothing wrong is ever played.
 - Fast phrases (English): "turn on/off the TV", "TV volume up/down", "mute the TV", "pause the TV", "TV home", "put on Netflix", "open Hulu on the TV", "search for Dune on the TV", "play this on the TV". They always say "TV"; without it the PC's volume and media tools answer.
 
 Spec: `src/jarvis/devices/roku.spec.md`.

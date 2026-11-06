@@ -7,7 +7,7 @@ Jarvis controls a Roku TV (including Roku TV models such as onn) on the home net
 - **Local network only, no cloud.** The only traffic is HTTP to the configured TV and, for discovery, one SSDP search on the local network. Nothing is sent to any other host and nothing depends on a vendor service.
 - **The address is configuration.** `roku_host` (default empty) is the TV's IP address. No address appears in code, defaults, tests, logs or tool results. Empty means the tool is not registered, the fast-path TV phrases are unavailable and the router never sees it.
 - **Private addresses only.** `validate_host` accepts an IP literal inside `ALLOWED_NETWORKS`: RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), IPv4 link-local (`169.254/16`) and IPv6 link-local (`fe80::/10`). Hostnames, ports, URLs, zone identifiers, loopback, multicast, public and IPv4-mapped addresses are rejected. The client re-validates in its constructor, so the tool can never be pointed at the internet. A configured value that fails validation is ignored at start-up with a console warning and the tool is not registered.
-- **Hardened transport.** Redirects are never followed, system proxy settings are ignored, every request has a 2 second timeout and an overall read deadline, responses are capped at 256 KB, and XML containing a DOCTYPE or entity declaration is refused in any encoding (expat reads the bytes, UTF-8 or UTF-16, and stops at the first declaration before a tree is built or an entity expanded). App ids are validated before they reach a URL path.
+- **Hardened transport.** Redirects are never followed, system proxy settings are ignored, every request has a 2 second timeout and an overall read deadline (a launch has `LAUNCH_TIMEOUT_SEC`, 10 seconds, because the TV answers it only once the app has started, about 3 seconds for a cold app on a real TV), responses are capped at 256 KB, and XML containing a DOCTYPE or entity declaration is refused in any encoding (expat reads the bytes, UTF-8 or UTF-16, and stops at the first declaration before a tree is built or an entity expanded). App ids are validated before they reach a URL path.
 - `windows_tools_enabled` does not affect the TV: the module has no OS dependency and works on any platform.
 
 ## Client
@@ -39,7 +39,7 @@ One tool with an `action` enum, so the router's catalogue grows by one entry.
 | `type` | Types `text` into the focused on-screen keyboard |
 | `status` | Device name and model, power mode, active app and installed apps (GET only) |
 | `play` | Opens the video or title of a `link` in its app on the TV (see Links). Without `link`, the PC clipboard is used if it holds a supported link |
-| `search` | Opens the TV's own search and types `text` into it (Home, Search, then the text). Nothing is selected or played: the user picks the result |
+| `search` | Opens the TV's own search showing results for `text`. Nothing is selected or played: the user picks the result |
 
 ### Links
 
@@ -58,7 +58,7 @@ One tool with an `action` enum, so the router's catalogue grows by one entry.
 
 ### Search
 
-`search` presses Home, waits `SEARCH_HOME_PAUSE_SEC`, presses Search, waits `SEARCH_OPEN_PAUSE_SEC` for the keyboard, then types `text` with the same limits as `type`. It only fills in the TV's search box; choosing a result is left to the user, so a wrong guess is never played. What the TV does with the search is the TV's own behaviour.
+`search` sends one ECP request, `POST /search/browse?keyword=<text>`, with `text` under the same limits as `type` and URL-encoded as a single parameter. The TV opens its own search screen with the results. Pressing Search and typing is not used: the Search key does nothing on Roku TVs whose remote has no search button (onn). Roku documents this request as deprecated, so the TV may ignore it after a software update; the TV answers success either way, so the result says the search was sent, not that results are on screen. Choosing a result is left to the user, so a wrong guess is never played. What the TV does with the search is the TV's own behaviour.
 
 - The description starts with the TV and names `systemVolume` and `mediaControl` as the tools for the computer, so "turn the TV volume down" and "turn the volume down" route differently.
 - Every action is routine and `SAFE`, power off included: no confirmation. Central safety, retries and redaction apply as for every tool.

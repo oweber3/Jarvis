@@ -290,8 +290,6 @@ def fake_tv(monkeypatch):
     monkeypatch.setattr(roku, "ECP_PORT", device.port)
     monkeypatch.setattr(roku, "ALLOWED_NETWORKS", roku.ALLOWED_NETWORKS + (ipaddress.ip_network("127.0.0.0/8"),))
     monkeypatch.setattr(roku, "REPEAT_PAUSE_SEC", 0)
-    monkeypatch.setattr(roku, "SEARCH_HOME_PAUSE_SEC", 0)
-    monkeypatch.setattr(roku, "SEARCH_OPEN_PAUSE_SEC", 0)
     monkeypatch.setattr(roku, "PLAY_CONFIRM_SEC", 0.3)
     monkeypatch.setattr(roku, "PLAY_POLL_SEC", 0.05)
     roku.reset_devices()

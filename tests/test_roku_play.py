@@ -119,6 +119,24 @@ def test_bad_content_sends_nothing(tv, content_id, media_type):
     assert tv.posts() == []
 
 
+def test_a_launch_may_take_longer_to_answer_than_other_commands(tv, monkeypatch):
+    from jarvis.devices import roku
+    monkeypatch.setattr(roku, "TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(roku, "LAUNCH_TIMEOUT_SEC", 3.0)
+    tv.launch_delay = 0.6  # the TV answers once the app has started
+    client().launch("837", content_id=YOUTUBE_ID, media_type="live")
+    client().launch("12")
+    assert len(tv.posts()) == 2
+
+
+def test_a_launch_that_never_answers_still_times_out(tv, monkeypatch):
+    from jarvis.devices import roku
+    monkeypatch.setattr(roku, "LAUNCH_TIMEOUT_SEC", 0.2)
+    tv.launch_delay = 0.6
+    with pytest.raises(roku.RokuUnreachable):
+        client().launch("12")
+
+
 def test_media_player_reports_state_and_the_players_app(tv):
     tv.player = ("play", "837")
     state = client().media_player()
@@ -234,12 +252,18 @@ def test_play_and_search_record_the_tv_but_not_the_link_or_title(tv, mock_config
 
 # --- search ----------------------------------------------------------------------------------------
 
-def test_search_opens_the_tvs_search_and_types_the_title_without_choosing(tv, mock_config):
-    result = run(mock_config, action="search", text="Dune")
+def test_search_opens_the_tvs_search_with_the_title_without_choosing(tv, mock_config):
+    result = run(mock_config, action="search", text="Dune Part Two")
     assert result.success
-    assert tv.keys() == ["Home", "Search", "Lit_D", "Lit_u", "Lit_n", "Lit_e"]
-    assert not any(path.startswith("/launch/") for path in tv.posts())
-    assert "Select" not in tv.keys()
+    assert tv.posts() == ["/search/browse?keyword=Dune+Part+Two"]
+    assert tv.keys() == []
+
+
+def test_search_text_cannot_add_parameters(tv, mock_config):
+    assert run(mock_config, action="search", text="dune&launch=12").success
+    from urllib.parse import parse_qs, urlparse
+    (path,) = [p for m, p in tv.requests if m == "POST"]
+    assert parse_qs(urlparse(path).query) == {"keyword": ["dune&launch=12"]}
 
 
 def test_search_never_echoes_the_title(tv, mock_config):
