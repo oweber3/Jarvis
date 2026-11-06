@@ -755,8 +755,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       "extras", "list", shown_when=phone)
     f("remote_access_tls_cert", "HTTPS Certificate File",
       "Needed for talking to Jarvis from the phone (browsers allow the microphone only over HTTPS). "
-      "Leave the three HTTPS settings to the command: python -m jarvis.remote cert gets a certificate "
-      "from your local Tailscale and fills them in.",
+      "Leave the three HTTPS settings to a command: python -m jarvis.remote cert --local makes a "
+      "certificate on this PC for phones on your home network, and python -m jarvis.remote cert gets one "
+      "from your local Tailscale. Both fill them in.",
       "extras", "str", advanced=True, shown_when=phone)
     f("remote_access_tls_key", "HTTPS Key File",
       "The private key of the certificate above. Keep it on this PC.",

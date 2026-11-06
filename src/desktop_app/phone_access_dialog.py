@@ -108,8 +108,9 @@ class PhoneAccessDialog(QDialog):
         links_layout.addWidget(self.links_label)
         links_layout.addWidget(_plain("The phone must be on your home network or your VPN (such as Tailscale).",
                                       muted=True))
-        self.https_hint = _plain("Talking to Jarvis from the phone needs HTTPS. In a terminal on this PC run: "
-                                 "python -m jarvis.remote cert", muted=True, selectable=True)
+        self.https_hint = _plain("Talking to Jarvis from the phone needs HTTPS. In a terminal on this PC run "
+                                 "python -m jarvis.remote cert --local (home Wi-Fi) or "
+                                 "python -m jarvis.remote cert (Tailscale).", muted=True, selectable=True)
         links_layout.addWidget(self.https_hint)
         layout.addWidget(links)
 

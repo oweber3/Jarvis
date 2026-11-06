@@ -47,6 +47,8 @@ psutil>=5.9.0
 # Native Windows control: system volume (Core Audio) and media sessions (SMTC)
 pycaw>=20260927; sys_platform == "win32"
 comtypes>=1.4.0; sys_platform == "win32"
+# Home-network HTTPS certificate for phone access (python -m jarvis.remote cert --local)
+cryptography>=42
 # System controls: virtual desktops, clipboard, and the Windows Search index (OLE DB)
 pyvda==0.6.0; sys_platform == "win32"
 pywin32>=306; sys_platform == "win32"

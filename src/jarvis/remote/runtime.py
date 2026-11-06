@@ -89,7 +89,8 @@ def start(cfg, *, backend=None, chat_backend=None) -> Optional[RemoteServer]:
     for link in phone_links(cfg, server.port):
         print(f"   🔗 {link}", flush=True)
     if tls is None:
-        print("   🎙️ Talking to Jarvis from the phone needs HTTPS: python -m jarvis.remote cert", flush=True)
+        print("   🎙️ Talking to Jarvis from the phone needs HTTPS: python -m jarvis.remote cert --local (home Wi-Fi) "
+              "or python -m jarvis.remote cert (Tailscale)", flush=True)
     print("   🔑 Pair a phone from the tray: Phone Access", flush=True)
     return server
 
