@@ -105,6 +105,21 @@ def test_a_given_file_is_used_even_without_a_viewer(cfg, monkeypatch, book):
     assert fake.shown == [(None, 'Garden.pdf', 2, len(PAGES))]
 
 
+def test_a_file_path_copied_from_a_redacted_result_still_reaches_the_book(cfg, monkeypatch, tmp_path):
+    from jarvis.utils import pdf_document
+    from jarvis.utils.redact import redact
+    pdf_document.clear_cache()
+    coded = make_pdf(tmp_path / 'Garden’s guide -- f47b7c548c9e381b100e4b5da364dc40.pdf', PAGES, OUTLINE)
+    fake = FakeViewer(monkeypatch, coded)
+    monkeypatch.setattr(pv, 'find_viewer', lambda window='': None)
+    shown = redact(str(coded)).replace('’', "'")
+    assert 'f47b7c' not in shown
+    result = _run(cfg, {'action': 'goto', 'page': 2, 'file': shown})
+    assert result.success, result.error_message
+    assert fake.shown == [(None, coded.name, 2, len(PAGES))]
+    pdf_document.clear_cache()
+
+
 def test_no_viewer_and_no_file_is_an_honest_failure(cfg, monkeypatch, book):
     FakeViewer(monkeypatch, book)
     monkeypatch.setattr(pv, 'find_viewer', lambda window='': None)

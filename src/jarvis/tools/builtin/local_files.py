@@ -17,6 +17,7 @@ from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
 from ...debug import debug_log
 from ...platform import file_find
+from ...platform.path_match import existing_variant
 from ...utils.path_safety import is_network_or_device_path
 
 KNOWN_FOLDERS = ('desktop', 'documents', 'downloads', 'pictures', 'music', 'videos')
@@ -55,20 +56,32 @@ def _home() -> Path:
 
 
 def resolve_path(raw: Any) -> Path:
-    """An absolute, ``~`` or home-relative path; a leading known folder name is the real folder."""
+    """An absolute, ``~`` or home-relative path; a leading known folder name is the real folder. A path
+    that does not exist as written but names one existing item once retyped punctuation and redaction
+    placeholders are allowed for (``platform/path_match.py``) is that item; anything else, such as a new
+    destination, is returned as written."""
     text = str(raw).strip()
     if is_network_or_device_path(text):
         # Refused from the text: resolving a network path would already connect to that computer.
         raise PermissionError(f'Network and device paths are not allowed: {text}')
     if text == '~' or text.startswith(('~/', '~\\')):
-        return Path(os.path.expanduser('~'), text[2:]).resolve()
-    path = Path(text)
-    if path.is_absolute() or path.drive:
-        return path.resolve()
-    parts = path.parts
-    if parts and parts[0].casefold() in KNOWN_FOLDERS:
-        return Path(known_folder(parts[0].casefold()), *parts[1:]).resolve()
-    return (_home() / path).resolve()
+        path = Path(os.path.expanduser('~'), text[2:])
+    else:
+        path = Path(text)
+        if not (path.is_absolute() or path.drive):
+            parts = path.parts
+            if parts and parts[0].casefold() in KNOWN_FOLDERS:
+                path = Path(known_folder(parts[0].casefold()), *parts[1:])
+            else:
+                path = _home() / path
+    path = path.resolve()
+    if not path.exists():
+        variant = existing_variant(path)
+        if variant is not None:
+            debug_log('localFiles path matched an existing item after allowing retyped punctuation or '
+                      'redaction.', 'files')
+            return variant.resolve()
+    return path
 
 
 def inside_home(path: Path) -> bool:

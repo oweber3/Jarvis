@@ -86,7 +86,7 @@ A separate tool rather than a `uiControl` action group: page and chapter request
 
 "Go to page {number}" and "page {number}" are also fast commands (`fastpath/fastpath.spec.md`), offered only while a PDF viewer is the window the user is working in (`pdf_viewer.foreground_viewer`), so no model is involved.
 
-`file` (optional) selects a PDF by path, for example one of several candidates the tool returned. It must be a path on this PC: a network (UNC) path is refused without being touched, because probing it would make Windows connect to that host with the user's credentials. Whether the file exists is checked on the bounded worker.
+`file` (optional) selects a PDF by path, for example one of several candidates the tool returned. It must be a path on this PC: a network (UNC) path is refused without being touched, because probing it would make Windows connect to that host with the user's credentials. Whether the file exists is checked on the bounded worker. A path that does not exist as written is matched to the one existing PDF it names after allowing for retyped punctuation and redaction placeholders, as `openPath` does (`apps_paths.spec.md`, Paths, Retyped and redacted paths).
 
 ### Which PDF
 

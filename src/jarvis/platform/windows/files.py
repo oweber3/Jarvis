@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from ...debug import debug_log
+from ..path_match import existing_variant
 from . import file_search
 
 
@@ -94,39 +95,6 @@ def _alias_key(name: str) -> str:
     return ' '.join(unicodedata.normalize('NFKC', name).casefold().split())
 
 
-# Typographic forms a model may retype as their plain equivalent, or the other way round.
-_PUNCTUATION_FOLD = str.maketrans({
-    '‘': "'", '’': "'", '‚': "'", '‛': "'", '′': "'", '`': "'", '´': "'",
-    '“': '"', '”': '"', '„': '"', '‟': '"', '″': '"',
-    '‐': '-', '‑': '-', '‒': '-', '–': '-', '—': '-', '―': '-', '−': '-',
-})
-
-
-def _fold(name: str) -> str:
-    """Only the punctuation forms change; ``lower`` stands in for Windows' case-insensitive names and,
-    unlike ``casefold`` or NFKC, never turns one letter or digit into another (``ß``, ``²``, ligatures)."""
-    return name.translate(_PUNCTUATION_FOLD).lower()
-
-
-def _punctuation_variant(path: Path):
-    """The one existing path that differs from ``path`` only in the form of its quotes, apostrophes and
-    dashes, or ``None``. Each missing component must match exactly one entry of its folder."""
-    if path.exists():
-        return path
-    parent = path.parent
-    if parent == path:
-        return None
-    parent = _punctuation_variant(parent)
-    if parent is None or not parent.is_dir():
-        return None
-    wanted = _fold(path.name)
-    try:
-        found = [entry for entry in parent.iterdir() if _fold(entry.name) == wanted]
-    except OSError:
-        return None
-    return found[0] if len(found) == 1 else None
-
-
 def resolve_path(target: str, searcher=None, aliases=None) -> tuple:
     """The existing file or folder ``target`` names: ``(path, kind, source)``. Nothing is opened.
 
@@ -152,10 +120,10 @@ def resolve_path(target: str, searcher=None, aliases=None) -> tuple:
             target, source = _search(target, searcher), 'search'
     path = Path(os.path.expandvars(target)).expanduser()
     if not path.exists():
-        variant = _punctuation_variant(path) if path.is_absolute() else None
+        variant = existing_variant(path)
         if variant is None:
             raise FileNotFoundError(f'Path not found: {target}')
-        debug_log('Path matched an existing item after folding quotes and dashes.', 'windows')
+        debug_log('Path matched an existing item after allowing retyped punctuation or redaction.', 'windows')
         path = variant
     path = path.resolve()
     if is_executable_file(path):

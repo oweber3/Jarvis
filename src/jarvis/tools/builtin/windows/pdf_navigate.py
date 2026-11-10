@@ -111,7 +111,8 @@ class PdfNavigateTool(Tool):
         from ....utils.pdf_document import open_document
         viewer = pv.find_viewer()
         if file:
-            path = Path(file)
+            from ....platform.path_match import existing_variant
+            path = existing_variant(file) or Path(file)
             if not path.is_file():
                 raise ValueError('That file is not an existing PDF on this PC.')
             if not pv.shows_file(viewer, path):
