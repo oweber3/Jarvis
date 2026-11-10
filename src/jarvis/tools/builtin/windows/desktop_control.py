@@ -577,6 +577,11 @@ class OpenPathTool(WindowsTool):
                           'full path; or just the name of a file or folder to look up, e.g. "thesis". Several '
                           'matches come back as candidates to choose from.')
 
+    def fast_targets(self, cfg):
+        """Offer the user's saved names for files and folders to deterministic routing; no file access."""
+        from ....fastpath.matcher import FastTarget
+        return tuple(FastTarget((name,), name, '', name) for name in getattr(cfg, 'windows_path_aliases', {}))
+
     def _operate(self, action, target, cfg, placement=None):
         from ....platform.windows import files
         aliases = cfg.windows_path_aliases

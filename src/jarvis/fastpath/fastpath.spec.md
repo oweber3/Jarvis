@@ -23,6 +23,7 @@ A locale phrase marks a variable part with `{name}`. Every slot a phrase may use
 |------|----------|---------|
 | `app`, `workspace` | An application or workspace name | `target`, resolved against the offered targets (see below) |
 | `folder` | A common folder name | `target`, from the locale `folders` table |
+| `saved_path` | A name the user saved for a file or folder | `target` (the saved name), resolved against the names `openPath` offers from `windows_path_aliases` (see below) |
 | `percent` | A number from 0 to 100 | `percent` |
 | `page` | A settings page name | `page` (a slug), from the locale `settings_pages` table |
 | `plan` | A power plan name | `name` (a language-neutral key such as `high_performance`), from the locale `power_plans` table |
@@ -89,7 +90,8 @@ uses `systemVolume` for get, set, up, down, mute and unmute. Media uses `mediaCo
 for explicit play/pause, next and previous, and `now_playing` to say what is playing.
 System queries use `systemInfo` for CPU, RAM, GPU and disk usage and the largest
 CPU/RAM consumers. Common folders use `openPath` for
-Downloads, Documents and Desktop. No arbitrary file operations are fast-routed.
+Downloads, Documents and Desktop. Saved file and folder names use `openPath` too
+(see below). No other file operations are fast-routed.
 
 System controls:
 
@@ -107,6 +109,8 @@ System controls:
 These routes need their tool to be registered and enabled, so `windows_tools_enabled: false` disables all of them. A tool may also gate its routes on live state with `fast_available(cfg, args)`, which the dispatcher calls after a match with the matched arguments; a false or failing check falls through.
 
 Configured workspaces use `workspaceControl open` (`platform/windows/workspaces.spec.md`). The workspace names and aliases are config data offered by the tool (`fast_targets`), resolved by the matcher's `{workspace}` slot with the same similarity score and margin as application names; the verb phrases are locale data. A workspace phrase always contains a workspace-specific verb phrase ("open my {workspace} workspace", "set up {workspace}"); a bare "open {workspace}" is not a template, so workspace names never compete with application names. The route is available only when the tool is registered and `windows_tools_enabled` is on.
+
+Saved names for files and folders use `openPath` with the saved name as `target` (`platform/windows/apps_paths.spec.md`, Paths, Saved names). The names are the keys of `windows_path_aliases`, offered by the tool (`fast_targets`, config only, no file access) and resolved by the `{saved_path}` slot with the same similarity score and margin as application names; the verb phrases ("open {saved_path}", "open my {saved_path}") are locale data. Saved names are offered in the second pass together with application, workspace and smart home names, so a saved name that is also an application's falls through. Only the whole name matches: part of a name, a name with a destination or a second request ("…and go to chapter 9") falls through to the model, which can still open the item by its saved name. The tool resolves the name to its path, so a stale entry fails honestly as "not found". The reply names the saved name, never the path. The route needs `windows_tools_enabled`.
 
 Reply modes use `replyMode set` with a fixed `mode` (`local`, `codex`, `claude`) for whole-utterance phrases such as "use Claude", "use ChatGPT" and "go local" (`bridge/bridge.spec.md`). The mode names are part of the locale phrases, not slots, and every phrase names the mode itself or says "mode", so "switch to Claude" stays an application focus request. The family is available only while `replyMode` is registered, which needs at least one cloud mode allowed in Settings; switching to a mode that is not allowed is refused by the tool. Because the fast path runs before any bridge, these phrases work in every reply mode and never reach the cloud.
 

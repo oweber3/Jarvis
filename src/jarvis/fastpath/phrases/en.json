@@ -482,6 +482,19 @@
       "slot": "folder"
     },
     {
+      "id": "saved_path.open",
+      "family": "files",
+      "tool": "openPath",
+      "args": {},
+      "phrases": [
+        "open {saved_path}",
+        "open my {saved_path}",
+        "open the {saved_path}"
+      ],
+      "reply": "Opening your {saved_path}.",
+      "slot": "saved_path"
+    },
+    {
       "id": "app.open",
       "family": "apps",
       "tool": "appControl",

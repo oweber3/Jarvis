@@ -50,11 +50,13 @@ def match_command(text, cfg, language=None, addressed=True, ambient=False):
                           if apps and 'workspaceControl' in available else ())
             home_devices, home_areas = (BUILTIN_TOOLS['homeControl'].fast_targets(cfg) if 'homeControl' in available
                                         else ((), ()))
-            # A routine may share its name with an application ("start chrome"): with every target offered,
-            # the single-match rule makes such an utterance fall through to the model.
+            saved_paths = (BUILTIN_TOOLS['openPath'].fast_targets(cfg)
+                           if apps and 'openPath' in available else ())
+            # A routine may share its name with an application ("start chrome"), and so may a saved file name:
+            # with every target offered, the single-match rule makes such an utterance fall through to the model.
             result = match(redact(text), lang, targets=targets, workspaces=workspaces, tv_apps=tv_apps,
                            routines=routines, home_devices=home_devices, home_areas=home_areas,
-                           available_tools=available)
+                           saved_paths=saved_paths, available_tools=available)
         if result is not None and result.needs_wake_word and not addressed:
             debug_log(f'Fast route {result.command_id} needs the wake word; using LLM_ROUTE.', 'routing')
             return None

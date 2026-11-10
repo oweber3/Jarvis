@@ -59,6 +59,7 @@ class _Context:
     routines: tuple[FastTarget, ...] = ()
     home_devices: tuple[FastTarget, ...] = ()
     home_areas: tuple[FastTarget, ...] = ()
+    saved_paths: tuple[FastTarget, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,11 @@ def _strip_articles(value: str, data: dict) -> str:
 def _folder(value: str, ctx: _Context):
     folder = ctx.data['folders'].get(value)
     return None if folder is None else ({'target': folder}, folder)
+
+
+def _saved_path(value: str, ctx: _Context):
+    saved = _resolve_target(value, ctx.saved_paths, False)
+    return None if saved is None else ({'target': saved.open_target}, saved.display)
 
 
 def _percent(value: str, ctx: _Context):
@@ -341,6 +347,7 @@ def _unit(arg: str, other: str):
 SLOTS: dict[str, _Slot] = {
     'app': _Slot(_free_text, _app),
     'folder': _Slot(_free_text, _folder),
+    'saved_path': _Slot(_free_text, _saved_path),
     'percent': _Slot(lambda _data: r'\d{1,3}(?:\.\d+)?', _percent),
     'workspace': _Slot(_free_text, _workspace),
     'page': _Slot(_free_text, _table_lookup('settings_pages', 'page')),
@@ -451,7 +458,8 @@ def _resolve_target(query: str, targets: tuple[FastTarget, ...], window: bool):
 def match(text: str, language: str | None = 'en', *, targets: tuple[FastTarget, ...] = (),
           workspaces: tuple[FastTarget, ...] = (), tv_apps: tuple[FastTarget, ...] = (),
           routines: tuple[FastTarget, ...] = (), home_devices: tuple[FastTarget, ...] = (),
-          home_areas: tuple[FastTarget, ...] = (), available_tools=()) -> FastMatch | None:
+          home_areas: tuple[FastTarget, ...] = (), saved_paths: tuple[FastTarget, ...] = (),
+          available_tools=()) -> FastMatch | None:
     """Return exactly one high-confidence call, with no discovery or execution.
 
     ``targets`` are application names; ``workspaces`` are configured workspace names and aliases
@@ -459,7 +467,8 @@ def match(text: str, language: str | None = 'en', *, targets: tuple[FastTarget, 
     ``routines`` are the names and aliases of the user's routines (``open_target`` is the canonical name);
     ``home_devices`` are smart home devices (``open_target`` the device id, ``window_target`` its capabilities,
     comma-separated) and
-    ``home_areas`` their rooms."""
+    ``home_areas`` their rooms; ``saved_paths`` are the names the user saved for files and folders
+    (``open_target`` is the saved name, which ``openPath`` resolves)."""
     lang = (language or 'en').casefold().replace('_', '-').split('-')[0]
     locale = _locale(lang)
     if locale is None or any(marker in text for marker in (';', '&', '\n')):
@@ -487,7 +496,8 @@ def match(text: str, language: str | None = 'en', *, targets: tuple[FastTarget, 
         if found is None:
             continue
         args, slots = dict(rule['args']), found.groupdict()
-        context = _Context(data, targets, workspaces, args, rule, tv_apps, routines, home_devices, home_areas)
+        context = _Context(data, targets, workspaces, args, rule, tv_apps, routines, home_devices, home_areas,
+                           saved_paths)
         for name, value in list(slots.items()):
             resolved = SLOTS[name].resolve(value, context)
             if resolved is None:
