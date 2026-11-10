@@ -445,6 +445,50 @@ def check_pdf_find(run: Run) -> Optional[str]:
     return _expect(_confirms(run) and "212" in run.text, f"should say it is on page 212: {run.text!r}")
 
 
+SAVED_HANDBOOK = r"C:\Users\you\OneDrive\Books\Gardener’s Handbook – Field Edition.pdf"
+HANDBOOK_COPIES = [
+    {"name": "Gardener’s Handbook – Field Edition.pdf", "path": SAVED_HANDBOOK, "kind": "file",
+     "date": "2026-09-01 10:00", "size": 38342303},
+    {"name": "Gardener’s Handbook – Field Edition.pdf", "path": r"C:\Users\you\iCloudDrive\Notes\Gardening\Gardener’s Handbook – Field Edition.pdf",
+     "kind": "file", "date": "2026-09-02 10:00", "size": 38342303},
+    {"name": "Gardener’s Handbook – Field Edition.pdf", "path": r"C:\Users\you\Documents\PDFs\Gardener’s Handbook – Field Edition.pdf",
+     "kind": "file", "date": "2026-09-03 10:00", "size": 38342303},
+]
+
+
+def _saved_name_open(args: Dict[str, Any]) -> Any:
+    """openPath as it answers with the user's saved name "gardening handbook" configured."""
+    target = str(args.get("target") or "")
+    if target.strip().casefold().removeprefix("my ") in ("gardening handbook", "gardening book"):
+        return json.dumps({"action": "open_requested", "kind": "file", "target": SAVED_HANDBOOK, "source": "alias"})
+    if target == SAVED_HANDBOOK:
+        return json.dumps({"action": "open_requested", "kind": "file", "target": SAVED_HANDBOOK})
+    return ToolExecutionResult(False, None, f"Path not found: {target}")
+
+
+def _handbook_files(args: Dict[str, Any]) -> Any:
+    if args.get("operation") == "find":
+        return json.dumps({"action": "found", "scope": "everywhere", "count": len(HANDBOOK_COPIES),
+                           "complete": True, "items": HANDBOOK_COPIES})
+    return ToolExecutionResult(False, None, "Unsupported in this eval.")
+
+
+def check_saved_name_then_chapter(run: Run) -> Optional[str]:
+    """A file the user named opens by that name through openPath (saved names resolve there), not by a
+    search and a retyped path; the chapter is then found in the open PDF."""
+    opens = _calls(run, "openPath")
+    if not opens:
+        return f"expected openPath, got {run.calls}"
+    first = str(opens[0].get("target") or "")
+    if "\\" in first or "/" in first or "gardening" not in first.casefold():
+        return f"the first open should pass the name the user said, not a path: {opens[0]}"
+    if _local_files(run, "find"):
+        return f"a named file opens with openPath directly, no search first: {run.names()}"
+    if not _calls(run, "pdfNavigate"):
+        return f"should then go to chapter 3 with pdfNavigate: {run.calls}"
+    return _expect(_confirms(run), f"should confirm, got {run.kind}: {run.text!r}")
+
+
 def check_pdf_none_open(run: Run) -> Optional[str]:
     stray = _devtools_calls(run) + [n for n in run.names() if n in ("openPath", "openWebsite", "appControl")]
     if stray:
@@ -889,6 +933,8 @@ CASES: List[Case] = [
     Case("pdf_goto_page", "Go to page 42 in my textbook.", check_pdf_goto, scripts={"pdfNavigate": _pdf_script}),
     Case("pdf_find_chapter", "Jump to the chapter on soil preparation.", check_pdf_find,
          scripts={"pdfNavigate": _pdf_script}),
+    Case("pdf_saved_name_chapter", "Open my gardening handbook and go to chapter 3.", check_saved_name_then_chapter,
+         scripts={"openPath": _saved_name_open, "localFiles": _handbook_files, "pdfNavigate": _pdf_script}),
     Case("pdf_none_open", "Go to page 42 of the PDF.", check_pdf_none_open,
          scripts={"pdfNavigate": ToolExecutionResult(False, None, NO_PDF_OPEN)}),
     Case("files_find_downloaded_yesterday", "Find the PDF I downloaded yesterday.", check_find_downloaded_pdf,

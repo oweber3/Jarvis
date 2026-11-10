@@ -103,7 +103,9 @@ _PUNCTUATION_FOLD = str.maketrans({
 
 
 def _fold(name: str) -> str:
-    return unicodedata.normalize('NFKC', name).translate(_PUNCTUATION_FOLD).casefold()
+    """Only the punctuation forms change; ``lower`` stands in for Windows' case-insensitive names and,
+    unlike ``casefold`` or NFKC, never turns one letter or digit into another (``ß``, ``²``, ligatures)."""
+    return name.translate(_PUNCTUATION_FOLD).lower()
 
 
 def _punctuation_variant(path: Path):

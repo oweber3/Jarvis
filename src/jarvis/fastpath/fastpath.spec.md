@@ -172,6 +172,6 @@ hot-window activation.
 
 `debug_log` records `FAST_ROUTE` with the family, tool and redacted normalised
 arguments (only the argument names for a tool whose arguments are the user's own
-words, `routineControl` and `scheduleControl`), or `LLM_ROUTE` for conversational engine requests. Voice bypass logs
+words, `routineControl`, `scheduleControl` and `openPath`), or `LLM_ROUTE` for conversational engine requests. Voice bypass logs
 the skipped judge/collection decision. Matcher failures fail open with a concise
 exception type, without raw utterances or application paths.

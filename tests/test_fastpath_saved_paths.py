@@ -100,3 +100,17 @@ def test_the_fast_route_opens_the_saved_file(mock_config, path_aliases, monkeypa
 
     assert opened == [str(path_aliases.resolve())]
     assert reply == 'Opening your Fluids Textbook.'
+
+
+def test_the_saved_name_never_reaches_the_debug_log(mock_config, path_aliases, monkeypatch):
+    from jarvis.fastpath import dispatcher
+    from jarvis.platform.windows import files
+    logged = []
+    monkeypatch.setattr(files, '_shell_open', lambda target: None)
+    monkeypatch.setattr(dispatcher, 'debug_log', lambda message, *a, **k: logged.append(message))
+
+    dispatcher.dispatch(dispatcher.match_command('Open my fluids textbook', mock_config, 'en'), None, mock_config,
+                        'Open my fluids textbook', 'en', quiet=True)
+
+    assert any('FAST_ROUTE' in line for line in logged)
+    assert not any('fluids' in line.casefold() or 'fox' in line.casefold() for line in logged)

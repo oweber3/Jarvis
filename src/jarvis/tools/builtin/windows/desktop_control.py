@@ -566,15 +566,19 @@ class OpenWebsiteTool(Tool):
 class OpenPathTool(WindowsTool):
     name = 'openPath'
     remembers_windows = True
+    # Targets are the user's own file names, saved names and paths: logs show argument names only.
+    log_arguments = False
     # No action argument: with monitor, zone or state the item's window is also placed.
     placement_actions = (None,)
-    description = ('Open a folder or file in its default app, or find a file or folder by name ("my thesis") '
-                   'and open it, optionally placed on a display and zone such as the left side. Opening '
-                   'only: NOT for searching by type or date, listing, reading, moving, renaming or deleting '
-                   'files (localFiles), websites (openWebsite) or installed apps and games (appControl).')
+    description = ('Open a folder or file in its default app, optionally placed on a display and zone such as the '
+                   'left side. To open something the user names ("my thesis", "my chemistry textbook"), pass that '
+                   'name as the target straight away, without searching first: the user\'s saved names resolve '
+                   'directly, anything else is looked up. Opening only: NOT for searching by type or date, '
+                   'listing, reading, moving, renaming or deleting files (localFiles), websites (openWebsite) or '
+                   'installed apps and games (appControl).')
     target_description = ('Downloads, Documents, Desktop, Pictures, Music or Videos for common folders (never '
-                          'guess their paths); a '
-                          'full path; or just the name of a file or folder to look up, e.g. "thesis". Several '
+                          'guess their paths); the name the user said for a file or folder, e.g. "thesis" or '
+                          '"chemistry textbook"; or a full path copied exactly from a tool result. Several '
                           'matches come back as candidates to choose from.')
 
     def fast_targets(self, cfg):

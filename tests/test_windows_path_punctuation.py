@@ -53,6 +53,19 @@ def test_a_name_that_differs_in_letters_is_still_not_found(tmp_path, files):
         files.resolve_path(str(tmp_path / "Owners' guides.txt"))
 
 
+@pytest.mark.parametrize('on_disk,asked', [
+    ('report².pdf', 'report2.pdf'),
+    ('Straße notes.txt', 'strasse notes.txt'),
+    ('ﬁnal plan.txt', 'final plan.txt'),
+    ('ｍemo.txt', 'memo.txt'),
+])
+def test_letters_and_digits_are_never_folded(tmp_path, files, on_disk, asked):
+    (tmp_path / on_disk).write_text('a', encoding='utf-8')
+
+    with pytest.raises(FileNotFoundError):
+        files.resolve_path(str(tmp_path / asked))
+
+
 def test_an_executable_reached_through_punctuation_folding_is_still_refused(tmp_path, files):
     (tmp_path / 'Bob’s tool.exe').write_bytes(b'MZ')
 
