@@ -5,7 +5,9 @@ Activity Log Evaluations (Live)
 ``activityLog`` tool runs over a scratch database holding sessions for yesterday morning, yesterday
 afternoon and today; the model has to choose the tool, turn "yesterday afternoon" into an ISO range
 using the date it is given, and answer from the returned aggregates alone. The reply must also stay
-out of the diary.
+out of the diary. Late yesterday afternoon the user read a lease in PDFgear, whose window title never
+names the file; a scratch Recent items folder holds the real shell link, so only the tool's ``files``
+action can say which file it was.
 
 Run: ./scripts/run_evals.sh test_activity_log
 """
@@ -36,6 +38,7 @@ def _seed(db_path: str) -> None:
         (-1, 13, 0, 15, 0, "MATLAB", "MATLAB R2025b", "budget_model.m - MATLAB"),
         (-1, 15, 0, 15, 40, "chrome", "Google Chrome", "ode45 - MATLAB Documentation"),
         (-1, 15, 40, 17, 0, "WINWORD", "Microsoft Word", "Budget report draft - Word"),
+        (-1, 17, 0, 17, 50, "PDFgear", "PDFgear", "PDFgear"),
         # Today: something else entirely.
         (0, 7, 0, 7, 20, "Code", "Visual Studio Code", "README.md - jarvis"),
     ]
@@ -44,8 +47,32 @@ def _seed(db_path: str) -> None:
     store.close()
 
 
+def _link_recent_file(tmp_path, monkeypatch) -> None:
+    """A Recent items folder whose one shell link says the lease was opened yesterday at 17:02."""
+    import os
+
+    import comtypes.client
+    from comtypes.persist import IPersistFile
+    from comtypes.shelllink import IShellLinkW, ShellLink
+
+    home, appdata = tmp_path / "home", tmp_path / "appdata"
+    recent = appdata / "Microsoft" / "Windows" / "Recent"
+    (home / "Downloads").mkdir(parents=True)
+    recent.mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    target = home / "Downloads" / "lease_agreement_2027.pdf"
+    target.write_bytes(b"%PDF-1.4")
+    link = recent / f"{target.name}.lnk"
+    shortcut = comtypes.client.CreateObject(ShellLink, interface=IShellLinkW)
+    shortcut.SetPath(str(target))
+    shortcut.QueryInterface(IPersistFile).Save(str(link), True)
+    del shortcut
+    os.utime(link, (_at(-1, 17, 2), _at(-1, 17, 2)))
+
+
 @pytest.fixture
-def activity_cfg(mock_config, tmp_path):
+def activity_cfg(mock_config, tmp_path, monkeypatch):
     from jarvis.tools import registry
 
     mock_config.db_path = str(tmp_path / "activity.db")
@@ -54,6 +81,7 @@ def activity_cfg(mock_config, tmp_path):
         setattr(mock_config, f"{mode}_share_activity_log", False)
     mock_config.location_enabled = False
     _seed(mock_config.db_path)
+    _link_recent_file(tmp_path, monkeypatch)
     original = dict(registry.BUILTIN_TOOLS)
     registry.configure_activity_log_tool(mock_config, platform="win32")
     try:
@@ -129,6 +157,23 @@ class TestActivityLogLive:
         assert not any(word in lowered for word in forbidden), f"reply mixes in another period: {reply!r}"
 
         # The answer quotes activity data, so the turn must not reach the diary.
+        assert eval_dialogue_memory.get_pending_chunks() == []
+
+    @pytest.mark.eval
+    @requires_judge_llm
+    def test_names_the_file_a_window_title_did_not(self, activity_cfg, eval_db, eval_dialogue_memory):
+        capture, reply = _run("What was that file I had open yesterday afternoon?", activity_cfg, eval_db,
+                              eval_dialogue_memory)
+
+        print(f"
+  Tools: {capture.tool_names() or 'none'}")
+        print(f"  Args: {json.dumps([c['args'] for c in capture.calls if c['name'] == 'activityLog'])}")
+        print(f"  Reply: {reply[:240]}")
+
+        calls = [c for c in capture.calls if c["name"] == "activityLog"]
+        assert any(c["args"].get("action") == "files" for c in calls), f"files was not asked for: {calls}"
+        assert "lease" in reply.lower(), f"reply does not name the file: {reply!r}"
+        assert "minecraft" not in reply.lower()
         assert eval_dialogue_memory.get_pending_chunks() == []
 
     @pytest.mark.eval

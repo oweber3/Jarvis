@@ -91,6 +91,27 @@ class TestCheckers:
 
 
 @pytest.mark.unit
+class TestRecallCheckers:
+    def iso(self, moment):
+        return moment.isoformat(timespec="seconds")
+
+    def test_the_file_question_needs_yesterday_afternoon_and_the_file(self):
+        check = case("recall_file_yesterday_afternoon").check
+        good = {"action": "files", "start": self.iso(dr._day_at(-1, 12)), "end": self.iso(dr._day_at(-1, 18))}
+        assert check(run(text="You had lease_agreement_2027.pdf open.", calls=[("activityLog", good)])) is None
+        wrong_day = {**good, "start": "2026-09-28T12:00:00", "end": "2026-09-28T18:00:00"}
+        assert check(run(text="You had the lease open.", calls=[("activityLog", wrong_day)])) is not None
+        assert check(run(text="You were in PDFgear.", calls=[("activityLog", good)])) is not None
+        assert check(run(text="The lease.", calls=[])) is not None
+
+    def test_the_scripted_log_answers_the_range_asked(self):
+        afternoon = {"start": self.iso(dr._day_at(-1, 12)), "end": self.iso(dr._day_at(-1, 18))}
+        files = dr._activity_script({"action": "files", **afternoon})
+        assert "lease_agreement_2027.pdf" in files and "scheduler.py" not in files
+        assert "Minecraft" not in dr._activity_script({"action": "summary", **afternoon})
+
+
+@pytest.mark.unit
 class TestInertTools:
     def test_destructive_calls_raise_a_confirmation_and_nothing_else(self):
         from jarvis.tools.confirmation import get_confirmation_store

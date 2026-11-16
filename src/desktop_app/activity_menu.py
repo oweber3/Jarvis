@@ -18,7 +18,8 @@ from desktop_app.themes import set_menu_icon
 from jarvis.debug import debug_log
 
 _DELETE_QUESTION = ("Delete all recorded activity history?\n\nThis removes every recorded application and "
-                    "window title from this computer. It cannot be undone.")
+                    "window title from this computer, and Jarvis stops recalling files opened before now. Windows' own "
+                    "recent files list is not changed. It cannot be undone.")
 
 
 def request_line(action: str) -> str:

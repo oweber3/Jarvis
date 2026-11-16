@@ -862,7 +862,7 @@ By default in `api` mode only accepted requests, allowed context, explicit attac
 
 ## Activity log
 
-An opt-in record of the foreground application, a redacted window title and idle time, so you can ask "what was I working on yesterday afternoon?". It is off by default and stays in the Jarvis database. Nothing is recorded, hooked or stored until you turn it on; restart Jarvis afterwards.
+An opt-in record of the foreground application, a redacted window title and idle time, so you can ask "what was I working on yesterday afternoon?" or "what was that file I had open?". It is off by default and stays in the Jarvis database. Nothing is recorded, hooked or stored until you turn it on; restart Jarvis afterwards.
 
 ```json
 {
@@ -876,8 +876,9 @@ An opt-in record of the foreground application, a redacted window title and idle
 }
 ```
 
-- `activity_log_excluded_processes` and `activity_log_private_title_markers` replace the built-in lists (password managers; Incognito, InPrivate and Private Browsing in many languages). An excluded application is not recorded at all, not even that it was used.
+- `activity_log_excluded_processes` and `activity_log_private_title_markers` replace the built-in lists (password managers; Incognito, InPrivate and Private Browsing in many languages). An excluded application is not recorded at all, not even that it was used, and files of a type it opens by default are not recalled.
 - `activity_log_paused` is set by the tray's **Pause Activity Log**.
+- Files are read from Windows' own recent items only when you ask, and only those opened while the log was recording: not before you turned it on, while paused, with an excluded window in front, or before you deleted the history. Windows' list itself is never changed. Turn on **Show recently opened items** in Windows' Start settings.
 - `<mode>_share_activity_log` (default `false`) decides whether this provider is offered the `activityLog` tool. The local model always has it while the log is on.
 - Delete the history under **Settings > Privacy > Activity log** (**Delete Activity History…**). Sessions older than `activity_log_retention_days` are pruned once a day.
 

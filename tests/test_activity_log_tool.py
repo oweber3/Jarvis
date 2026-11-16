@@ -79,7 +79,7 @@ class TestRegistration:
         configure_activity_log_tool(cfg, platform="win32")
         tool = BUILTIN_TOOLS["activityLog"]
         assert "NOT for" in tool.description
-        assert set(tool.inputSchema["properties"]["action"]["enum"]) == {"summary", "timeline"}
+        assert set(tool.inputSchema["properties"]["action"]["enum"]) == {"summary", "timeline", "files"}
         assert "action" in tool.inputSchema["required"]
 
 

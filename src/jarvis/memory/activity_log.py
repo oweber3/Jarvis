@@ -8,6 +8,7 @@ exclusion and redaction rules) and the read side (``summarise`` and ``timeline``
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional
 
 from ..debug import debug_log
 from ..utils.redact import redact
@@ -27,6 +28,12 @@ SUMMARY_MAX_APPS = 12
 SUMMARY_MAX_TITLES = 5
 TIMELINE_DEFAULT_LIMIT = 100
 TIMELINE_MAX_LIMIT = 300
+FILES_DEFAULT_LIMIT = 30
+FILES_MAX_LIMIT = 100
+PATH_MAX_CHARS = 300
+# A recently opened file is listed only when the log was recording this long either side of its opening.
+FILE_MARGIN_SEC = 10.0
+FILE_LAG_SEC = 5.0          # how old the newest observation of a running recorder can be
 
 _DEFAULTS_FILE = Path(__file__).with_name("activity_exclusions.json")
 
@@ -315,6 +322,7 @@ class ActivityRecorder:
         if self._store.update_end(self._open.session_id, max(now, self._open.start)):
             return True
         self._open = None
+        self._floor = now  # the history was deleted elsewhere: nothing before now comes back
         return False
 
     def observe(self, foreground: Optional[Observation], idle_sec: float, now: float) -> None:
@@ -339,6 +347,8 @@ class ActivityRecorder:
             if not self._recordable(foreground):
                 if self._open is not None:
                     self._end(now)
+                if foreground is not None:
+                    self._floor = now  # an excluded window: idle time never reaches back over it
                 return
             title = redact(foreground.title, max_len=TITLE_MAX_CHARS)
             key = (_process_key(foreground.process), title)
@@ -383,6 +393,7 @@ class ActivityRecorder:
         """Delete every stored session, including the one being recorded, and start clean."""
         with self._lock:
             self._open = None
+            self._floor = None
             return self._store.delete_all()
 
 
@@ -445,5 +456,69 @@ def timeline(store: ActivityStore, start: float, end: float, limit: int = TIMELI
         "sessions": entries[:limit],
         "truncated": len(entries) > limit,
         "total_sessions": len(entries),
+        "recording_since": _iso(earliest) if earliest is not None else None,
+    }
+
+
+def recorded_when(store: ActivityStore, start: float, end: float, now: float) -> Callable[[float], bool]:
+    """Whether the log was recording when something was opened in ``[start, end]``.
+
+    Sessions exist only while the log is on, not paused, with nothing excluded in front, and until they
+    are deleted or pruned, so this one test holds another record of the user's activity to the same
+    boundaries. Gaps no longer than a dropped flicker are ignored."""
+    spans: List[List[float]] = []
+    for s in store.sessions(start - FILE_MARGIN_SEC, end + FILE_MARGIN_SEC):
+        if spans and s.start - spans[-1][1] <= MIN_SESSION_SEC:
+            spans[-1][1] = max(spans[-1][1], s.end)
+        else:
+            spans.append([s.start, s.end])
+
+    def recorded(opened: float) -> bool:
+        first = opened - FILE_MARGIN_SEC
+        last = max(opened, min(opened + FILE_MARGIN_SEC, now - FILE_LAG_SEC))
+        return any(lo <= first and hi >= last for lo, hi in spans)
+
+    return recorded
+
+
+def file_allowed(path: str, handler: str, excluded_processes: Iterable[str],
+                 private_markers: Iterable[str]) -> bool:
+    """Whether a file may be named: not one an excluded application opens (``handler``, the executable
+    that opens its type), and no private-browsing marker anywhere in its path."""
+    if handler and _process_key(handler) in {_process_key(p) for p in excluded_processes if isinstance(p, str)}:
+        return False
+    folded = _fold(path)
+    return not any(_fold(m) in folded for m in private_markers if isinstance(m, str) and m.strip())
+
+
+def _home_relative(path: str, home: str) -> str:
+    """``path`` with the home folder written as ``~``, so the account name does not travel with it."""
+    norm_home = os.path.normcase(os.path.normpath(home)) if home else ""
+    norm = os.path.normcase(os.path.normpath(path))
+    if norm_home and (norm == norm_home or norm.startswith(norm_home.rstrip(os.sep) + os.sep)):
+        rest = os.path.normpath(path)[len(os.path.normpath(home).rstrip(os.sep)):].lstrip(os.sep)
+        return os.path.join("~", rest) if rest else "~"
+    return path
+
+
+def recent_files(items: Iterable[Any], total: int, start: float, end: float, home: str,
+                 limit: int = FILES_DEFAULT_LIMIT, earliest: Optional[float] = None) -> Dict[str, Any]:
+    """Files and folders last opened in ``[start, end]``, newest first: the shape the model receives.
+
+    ``items`` carry ``opened`` (epoch seconds), ``target`` (a path) and ``kind`` (file, folder, network
+    or missing), as ``platform.windows.recent_items`` reads them. Names and paths are redacted, and a path
+    inside ``home`` starts with ``~``."""
+    limit = max(1, min(int(limit), FILES_MAX_LIMIT))
+    entries = [{
+        "last_opened": _iso(item.opened),
+        "name": redact(os.path.basename(os.path.normpath(item.target)) or item.target, max_len=TITLE_MAX_CHARS),
+        "path": redact(_home_relative(item.target, home), max_len=PATH_MAX_CHARS),
+        "kind": item.kind,
+    } for item in items][:limit]
+    return {
+        "range": _range(start, end),
+        "files": entries,
+        "truncated": total > len(entries),
+        "total_files": total,
         "recording_since": _iso(earliest) if earliest is not None else None,
     }
