@@ -75,14 +75,14 @@ def configure_windows_tools(cfg, *, platform=None, start_index=True):
     from .builtin.windows.system_tools import SYSTEM_TOOL_CLASSES
     system_tools = [cls() for cls in SYSTEM_TOOL_CLASSES]
     for name in ('appControl', 'windowControl', 'openWebsite', 'openPath', 'workspaceControl', 'uiControl',
-                 'pdfNavigate', *(t.name for t in system_tools)):
+                 'pdfNavigate', 'browserTabs', *(t.name for t in system_tools)):
         BUILTIN_TOOLS.pop(name, None)
     if (platform or sys.platform) != 'win32' or not cfg.windows_tools_enabled:
         return
     from .builtin.windows import (AppControlTool, WindowControlTool, OpenWebsiteTool, OpenPathTool,
-                                  WorkspaceControlTool, UiControlTool, PdfNavigateTool)
+                                  WorkspaceControlTool, UiControlTool, PdfNavigateTool, BrowserTabsTool)
     for tool in (AppControlTool(), WindowControlTool(), OpenWebsiteTool(), OpenPathTool(), UiControlTool(),
-                 PdfNavigateTool(), *system_tools):
+                 PdfNavigateTool(), BrowserTabsTool(), *system_tools):
         BUILTIN_TOOLS[tool.name] = tool
     # Offered to routers only when the user has defined a workspace.
     if getattr(cfg, 'windows_workspaces', None):
@@ -213,10 +213,10 @@ def configure_apple_music_tool(cfg, *, platform=None):
 
 if sys.platform == 'win32':
     from .builtin.windows import (AppControlTool, WindowControlTool, OpenWebsiteTool, OpenPathTool, UiControlTool,
-                                  PdfNavigateTool)
+                                  PdfNavigateTool, BrowserTabsTool)
     from .builtin.windows.system_tools import SYSTEM_TOOL_CLASSES
     for _tool in (AppControlTool(), WindowControlTool(), OpenWebsiteTool(), OpenPathTool(), UiControlTool(),
-                  PdfNavigateTool(),
+                  PdfNavigateTool(), BrowserTabsTool(),
                   *(cls() for cls in SYSTEM_TOOL_CLASSES)):
         BUILTIN_TOOLS[_tool.name] = _tool
 
@@ -675,7 +675,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 store.set_pending(safety_req, execution_context=exec_ctx)
                 _step(name, STATUS_WAITING)
                 debug_log(f"Tool '{name}' requires voice confirmation; registered pending request.", "safety")
-                what = " ".join(part for part in (safety_req.action, safety_req.target) if part)
+                what = safety_req.read_back or " ".join(part for part in (safety_req.action, safety_req.target) if part)
                 reply = f"I need your confirmation to {what}. Say yes or no."
                 return ToolExecutionResult(success=False, reply_text=reply, error_message=None)
 

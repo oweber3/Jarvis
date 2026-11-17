@@ -53,6 +53,9 @@ class ConfirmationRequest:
     reason: Optional[str] = None
     # True when the action creates, changes or removes its filesystem target.
     mutates: bool = False
+    # Spoken in place of action and target when set. Outside text (web page titles) goes here, never in
+    # action or target, because the safety rules below search those for keywords.
+    read_back: Optional[str] = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: float = field(default_factory=time.time)
 

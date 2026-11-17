@@ -118,6 +118,7 @@ On Windows, Jarvis's built-in tools understand requests like these. Simple Engli
 | Area | Try saying |
 | :--- | :--- |
 | Apps and windows | "Open Word", "put Apple Music on my second monitor", "move this to the left", "maximise it", "close this", "switch to the next desktop" |
+| Chrome tabs | "Close every tab that isn't about my calculus homework", "close the YouTube tabs", "how many tabs do I have open?" (Jarvis reads the closing list back before it closes more than one tab; Edge tabs are not supported) |
 | Files and folders | "Open my report", "find the PDF I downloaded yesterday", "what are the biggest files in Downloads?", "move it to Documents" |
 | Settings and system | "Set volume to 30%", "pause the music", "turn the brightness down", "open Bluetooth settings", "what's using the most RAM?" |
 | Other apps | "Click Save in this dialog", "in Notepad, open the Format menu", "go to page 42" or "jump to the methods chapter" in an open PDF |
