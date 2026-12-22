@@ -945,6 +945,30 @@ An opt-in web app the daemon serves to paired phones: the web chat's conversatio
 
 Details: [`src/jarvis/remote/remote.spec.md`](../src/jarvis/remote/remote.spec.md).
 
+## Home Assistant voice
+
+Lets a paired Home Assistant use Jarvis to listen, answer and speak for its voice satellites, such as an Echo. Off by default; restart Jarvis after changing it. Setup: [HOME_ASSISTANT_VOICE_SETUP.md](HOME_ASSISTANT_VOICE_SETUP.md).
+
+```json
+{
+  "voice_link_enabled": true,
+  "voice_link_host": "0.0.0.0",
+  "voice_link_port": 8771,
+  "voice_link_voice": "kokoro:bm_george",
+  "voice_link_location": "Leeds, UK"
+}
+```
+
+- `voice_link_host` is the address to listen on; only private and VPN addresses are ever answered. Set this PC's Tailscale address to answer on Tailscale only.
+- `voice_link_port` must be from 1024 to 65535.
+- `voice_link_voice` is `kokoro:<voice>` or `piper:<voice>`, for example `kokoro:af_heart`, `kokoro:bm_george` or `piper:en_GB-alan-medium`. Blank follows the PC's voice when that is Kokoro or Piper, and its Piper voice otherwise. Only voices already on this PC speak.
+- `voice_link_location` is the town the speaker is in. Blank, it asks which town when asked for the weather.
+- `dictation_enabled` must be on, because speech is transcribed by the dictation model.
+- Anyone near the speaker can use it, so it can only chat, search the web, tell the time and weather, calculate and control lights. Lights in the Codex and Claude reply modes also need `smarthome_share_with_cloud`.
+- Pair with `python -m jarvis.voice_link pair`; `devices` and `revoke <id>` manage what is paired. Paired devices are kept in `voice_link_devices.json` next to the database, as hashed keys.
+
+Details: [`src/jarvis/voice_link/voice_link.spec.md`](../src/jarvis/voice_link/voice_link.spec.md).
+
 ## Web chat
 
 An opt-in chat window with projects and a model picker, served by the daemon on the loopback interface only. It is off by default; restart Jarvis after turning it on. The tray's **Chat** opens it instead of the classic chat while it is on.

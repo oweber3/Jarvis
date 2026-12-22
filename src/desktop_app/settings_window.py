@@ -32,6 +32,7 @@ from jarvis.config import (
 from jarvis.debug import debug_log
 from jarvis.output.kokoro import KOKORO_SPEED_RANGE, KOKORO_VOICES
 from jarvis.output.piper_voices import piper_voices
+from jarvis.voice_link.voices import voice_choices as voice_link_choices
 from jarvis.system_prompt import MAX_CUSTOM_CHARS
 from desktop_app.themes import apply_theme, divider, hud_heading, link, set_role
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
@@ -772,6 +773,29 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("remote_access_port", "Phone Port",
       "The port the phone connects to, as in http://<this PC>:8765/.",
       "extras", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=phone)
+    heading("Home Assistant voice")
+    link = _on("voice_link_enabled")
+    f("voice_link_enabled", "Answer Home Assistant Speakers",
+      "Let Home Assistant's voice speakers, such as an Echo, use Jarvis to listen, answer and talk. Only a Home "
+      "Assistant you pair can connect, over your home network or your own VPN (such as Tailscale). Anyone near the "
+      "speaker can talk to it, so it can chat, search the web, tell the time and weather, calculate and control "
+      "lights, and nothing else: no files, email, calendar, memories or control of this PC. Pair with "
+      "python -m jarvis.voice_link pair. Restart Jarvis after changing it.",
+      "extras", "bool")
+    f("voice_link_voice", "Speaker Voice",
+      "The voice the speaker answers in. Always a voice on this PC, whatever voice Jarvis uses here. A Kokoro or "
+      "Piper voice must already be downloaded.",
+      "extras", "choice", choices=voice_link_choices(), shown_when=link)
+    f("voice_link_location", "Speaker Location",
+      "The town the speaker is in, such as Leeds, UK, for its weather. Left blank, it asks which town.",
+      "extras", "str", shown_when=link)
+    f("voice_link_host", "Speaker Listen Address",
+      "0.0.0.0 listens on every network of this PC; only private addresses are ever answered. Enter this PC's "
+      "Tailscale address to answer on Tailscale only.",
+      "extras", "str", advanced=True, shown_when=link)
+    f("voice_link_port", "Speaker Port",
+      "The port Home Assistant connects to.",
+      "extras", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=link)
     heading("Web chat")
     f("web_chat_enabled", "Use Web Chat",
       "A chat window with projects and a model picker. Jarvis serves the page itself on this PC, on the "

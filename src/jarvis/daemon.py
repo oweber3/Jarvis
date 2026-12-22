@@ -892,6 +892,18 @@ def cancel_active_chat_query() -> None:
     routine_runner.stop_running()
 
 
+def cancel_text_query(event: threading.Event) -> None:
+    """Cancel the one query that was submitted with ``event``, and nothing else.
+
+    ``cancel_active_chat_query`` is the owner's Stop: it also ends whatever else is running, a routine
+    included. A voice satellite that gives up waiting may only end its own request."""
+    event.set()
+    if _chat_cancel_event is event:
+        # One query runs at a time, so the bridge's request is this one.
+        from .bridge import runtime as bridge_runtime
+        bridge_runtime.cancel_active_request("stop")
+
+
 def submit_text_query(
     text: str,
     *,
@@ -903,6 +915,8 @@ def submit_text_query(
     use_ipc: bool = False,
     origin: str = "chat",
     attachments: tuple = (),
+    dialogue_memory=None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> None:
     """Submit a text query to the reply engine (fire-and-forget).
 
@@ -923,6 +937,10 @@ def submit_text_query(
     ``attachments`` (``reply.attachments.RequestAttachment``) are what the owner attached to this one
     message in the web chat: they reach the model with the request and are never recorded in the dialogue
     memory (``webchat/webchat.spec.md``, Attachments).
+
+    A voice satellite (``origin="satellite"``, ``voice_link/voice_link.spec.md``) is a conversation of its
+    own: it passes its ``dialogue_memory``, which never reaches the shared one or the diary, and a
+    ``cancel_event`` for ``cancel_text_query``.
     """
     if not text or not text.strip():
         return
@@ -935,7 +953,7 @@ def submit_text_query(
         "on_busy": on_busy,
     }
 
-    dm = _global_dialogue_memory
+    dm = _global_dialogue_memory if dialogue_memory is None else dialogue_memory
     cfg = _global_cfg
     db = _global_db
     if dm is None or cfg is None or db is None:
@@ -957,7 +975,7 @@ def submit_text_query(
         return
 
     _start_text_query_worker(text, dm, cfg, db, callbacks=callbacks, use_ipc=use_ipc, origin=origin,
-                             attachments=tuple(attachments or ()))
+                             attachments=tuple(attachments or ()), cancel_event=cancel_event)
 
 
 def regenerate_chat_reply(
@@ -1120,13 +1138,13 @@ def _rewind_memory(dm, history: list, keep: int):
 
 
 def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc: bool, origin: str,
-                             attachments: tuple = ()) -> None:
+                             attachments: tuple = (), cancel_event: Optional[threading.Event] = None) -> None:
     """Run one text query on a worker thread. The caller holds ``_chat_query_lock``; the worker releases it
     before ``complete`` is delivered, so a caller can send its next query from that callback."""
     # Per-query cancellation flag. The Stop button sets this; the reply engine ends the request at its
     # next step and drops the model call in flight, and the worker drops any reply that still arrives.
     global _chat_cancel_event
-    cancel_event = threading.Event()
+    cancel_event = cancel_event or threading.Event()
     _chat_cancel_event = cancel_event
     print(f"{TURN_LINE_PREFIX}{origin}", flush=True)
 
@@ -1163,7 +1181,8 @@ def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc
                 debug_log("chat query cancelled, dropping reply", "chat")
                 reply = None
         except Exception as exc:
-            debug_log(f"chat query worker error: {exc}", "chat")
+            # An exception's text can quote the request.
+            debug_log(f"chat query worker error: {type(exc).__name__}", "chat")
             reply = None
         finally:
             global _chat_cancel_event
@@ -2022,6 +2041,10 @@ def main(smoke_test: bool = False) -> None:
     from .remote import runtime as remote_runtime
     remote_runtime.start(cfg)
 
+    # Opt-in voice link for Home Assistant speakers: serves nothing unless the user turned it on in Settings.
+    from .voice_link import runtime as voice_link_runtime
+    voice_link_runtime.start(cfg)
+
     # Opt-in web chat: serves nothing unless the user turned it on in Settings.
     from .webchat import runtime as web_chat_runtime
     announce_web_chat(web_chat_runtime.start(cfg))
@@ -2132,6 +2155,7 @@ def main(smoke_test: bool = False) -> None:
             # No new phone requests once shutdown has begun, and no new desktop dialogs.
             ("desktop-confirmations", uninstall_desktop_confirmations),
             ("phone-access", remote_runtime.stop),
+            ("voice-link", voice_link_runtime.stop),
             ("scheduler", scheduler_runtime.stop),
             ("web-chat", web_chat_runtime.stop),
             # Let go of a held window and the camera first.

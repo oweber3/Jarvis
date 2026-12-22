@@ -7,31 +7,23 @@ the spoken request and the reply audio. See ``remote.spec.md``.
 """
 from __future__ import annotations
 
-import json
 import re
-import select
-import socket
-import ssl
 import threading
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, List, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..debug import debug_log
-from ..utils.local_guard import asset_file, refusal
+from ..utils.local_guard import asset_file
 from ..webchat.api import POLL_TIMEOUT_SEC, ChatApi, Refused as _Refused
 from ..webchat.static_files import StaticFiles, cache_control
 from ..webchat.uploads import MAX_UPLOAD_BYTES
+from .http_base import MAX_BODY_BYTES, GuardedHandler, PrivateHTTPServer, private_http_server
 from .networks import is_allowed_client, is_own_host, pc_name
 from .phone import PhoneState
 from .tls import ReloadingContext, TLSConfig
 from .voice import MAX_VOICE_BYTES, PhoneVoice
-
-MAX_BODY_BYTES = 64 * 1024
-DRAIN_LIMIT_BYTES = 1024 * 1024
-HANDSHAKE_TIMEOUT_SEC = 10.0
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
@@ -54,18 +46,8 @@ CONTENT_TYPES = {
     ".woff2": "font/woff2",
 }
 
-SECURITY_HEADERS = {
-    "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-    # Only the phone's own page may ask for the microphone (voice); nothing may ask for the camera or location.
-    "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
-}
-
 _AUDIO_PATH = re.compile(r"^/api/audio/([0-9a-f]{32})$")
-_OCTET_ROUTES = {("POST", "/api/voice"), ("POST", "/api/attachments")}
+_OCTET_ROUTES = frozenset({"/api/voice", "/api/attachments"})
 
 
 @dataclass(frozen=True)
@@ -78,36 +60,6 @@ class ServerSettings:
     tls: Optional[TLSConfig] = None
     tls_host: str = ""
     static_dir: Path = STATIC_DIR
-
-
-class _HTTPServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = False
-    tls: Optional[ReloadingContext] = None
-
-    def server_bind(self) -> None:
-        # Windows lets another socket of the same user bind a port that is already bound, and take its
-        # connections, unless the first one asked for exclusive use.
-        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
-        if exclusive is not None:
-            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
-        super().server_bind()
-
-    def get_request(self):
-        sock, address = super().get_request()
-        if self.tls is not None:
-            # Wrapped here, handshaken on the connection's own thread (the handler's setup), so a client that
-            # stalls in the handshake never blocks the accept loop.
-            sock = self.tls.context().wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
-        return sock, address
-
-    def handle_error(self, request, client_address) -> None:
-        # A failed handshake or a dropped connection is not worth a traceback.
-        debug_log("remote: a connection failed before its request", "remote")
-
-
-class _HTTPServerV6(_HTTPServer):
-    address_family = socket.AF_INET6
 
 
 class RemoteServer:
@@ -130,7 +82,7 @@ class RemoteServer:
                                 allow_confirm=settings.allow_confirm, secure=self.secure)
         self.api = ChatApi(hub, surface="phone", origin="phone", poll_timeout_sec=settings.poll_timeout_sec,
                            snapshot_extra=self.state.snapshot, voice=self.voice)
-        self._httpd: Optional[_HTTPServer] = None
+        self._httpd: Optional[PrivateHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
     @property
@@ -141,9 +93,7 @@ class RemoteServer:
         """Bind and serve on a background thread. Raises ``OSError`` when the address cannot be bound and
         ``TLSError`` when the certificate cannot be used."""
         tls = ReloadingContext(self.settings.tls.cert, self.settings.tls.key) if self.settings.tls else None
-        server_class = _HTTPServerV6 if ":" in self.settings.host else _HTTPServer
-        httpd = server_class((self.settings.host, self.settings.port), _make_handler(self))
-        httpd.tls = tls
+        httpd = private_http_server(self.settings.host, self.settings.port, _make_handler(self), tls=tls)
         self._httpd = httpd
         self.hub.start()
         self.hub.watch(self.state.signal)
@@ -166,74 +116,15 @@ class RemoteServer:
         debug_log("remote: stopped", "remote")
 
 
-def _declares(content_type: Optional[str], expected: str) -> bool:
-    """A page can only send ``application/json`` or ``application/octet-stream`` to another origin after a CORS
-    preflight this server never answers, so such a body cannot come from a plain form post on another site."""
-    return (content_type or "").split(";")[0].strip().lower() == expected
-
-
 def _make_handler(server: RemoteServer):
     api = server.api
     tls = server.secure
     files = StaticFiles()
 
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "Jarvis"
-        sys_version = ""
-        # A client that stalls mid-request (an upload can be large) frees its thread and buffer after this.
-        timeout = 60
-
-        def setup(self) -> None:
-            if isinstance(self.request, ssl.SSLSocket):
-                self.request.settimeout(HANDSHAKE_TIMEOUT_SEC)
-                self.request.do_handshake()
-            super().setup()
-
-        def handle(self) -> None:
-            if server._client_filter(self.client_address[0]):
-                super().handle()
-                return
-            # Refused before a byte of the request is parsed, so a client outside private networks (an
-            # accidental port forward) cannot hold this thread by trickling its headers or body.
-            debug_log("remote: request from outside private networks refused", "remote")
-            self.command, self.request_version, self.requestline = "GET", self.protocol_version, ""
-            self.close_connection = True
-            try:
-                self._json(403, {"error": "forbidden"})
-                self.wfile.flush()
-                self.connection.shutdown(socket.SHUT_WR)
-                # Swallow a little of what was sent, bounded, so closing does not reset the connection
-                # before the client has read the answer.
-                self.connection.settimeout(0.5)
-                self.connection.recv(65536)
-            except (OSError, ValueError):
-                pass
-
-        def log_message(self, format, *args) -> None:  # noqa: A002 - request lines never reach the console
-            return
-
-        # -- responses -------------------------------------------------------------
-
-        def _send(self, status: int, body: bytes, content_type: str, *, api_response: bool, cache: str = "no-cache",
-                  encoding: Optional[str] = None, varies: bool = False) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store" if api_response else cache)
-            if encoding:
-                self.send_header("Content-Encoding", encoding)
-            if varies:
-                self.send_header("Vary", "Accept-Encoding")
-            for name, value in SECURITY_HEADERS.items():
-                self.send_header(name, value)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
-
-        def _json(self, status: int, payload) -> None:
-            self._send(status, json.dumps(payload).encode("utf-8"), "application/json", api_response=True)
-
-        # -- request parts -----------------------------------------------------------
+    class Handler(GuardedHandler):
+        store = server.store
+        client_allowed = staticmethod(server._client_filter)
+        host_allowed = staticmethod(server._host_allowed)
 
         def _limit(self, path: str) -> int:
             if (self.command, path) == ("POST", "/api/voice"):
@@ -242,96 +133,14 @@ def _make_handler(server: RemoteServer):
                 return MAX_UPLOAD_BYTES
             return MAX_BODY_BYTES
 
-        def _read_raw_body(self) -> None:
-            """Read the whole body up front: answering with unread data in the socket resets the
-            connection on Windows, and the client would never see the status."""
-            self._raw_body, self._body_error = b"", None
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                self._body_error = _Refused(400, "bad_length")
-                self.close_connection = True
-                return
-            limit = self._limit(urlsplit(self.path).path)
-            if limit > MAX_BODY_BYTES and length > MAX_BODY_BYTES and not self._may_send_large():
-                # Only a paired phone on a private network may make the server hold megabytes.
-                self._body_error = _Refused(401, "unpaired")
-                self.close_connection = True
-                return
-            if length > limit:
-                self._body_error = _Refused(413, "too_large")
-                remaining = min(length, limit + DRAIN_LIMIT_BYTES)
-                while remaining > 0:
-                    chunk = self.rfile.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-                self.close_connection = True
-                return
-            if length > 0:
-                self._raw_body = self.rfile.read(length)
-
-        def _may_send_large(self) -> bool:
-            header = self.headers.get("Authorization") or ""
-            token = header[7:].strip() if header.startswith("Bearer ") else ""
-            return server.store.authenticate(token) is not None
-
-        def _client_gone(self) -> bool:
-            """Whether the phone has hung up (an abandoned spoken request is not run). Reads nothing the request
-            still needs: the whole body was read before the route ran."""
-            connection = self.connection
-            try:
-                if not select.select([connection], [], [], 0)[0]:
-                    return False
-                if isinstance(connection, ssl.SSLSocket):
-                    return connection.recv(1) == b""
-                return connection.recv(1, socket.MSG_PEEK) == b""
-            except (OSError, ValueError):
-                return True
-
-        def _body(self) -> dict:
-            if self._body_error is not None:
-                raise self._body_error
-            if not self._raw_body:
-                return {}
-            if not _declares(self.headers.get("Content-Type"), "application/json"):
-                raise _Refused(415, "json_required")
-            try:
-                data = json.loads(self._raw_body.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
-                raise _Refused(400, "bad_json")
-            if not isinstance(data, dict):
-                raise _Refused(400, "bad_json")
-            return data
-
-        def _device(self):
-            header = self.headers.get("Authorization") or ""
-            token = header[7:].strip() if header.startswith("Bearer ") else ""
-            device = server.store.authenticate(token)
-            if device is None:
-                if token:
-                    debug_log("remote: unknown device token refused", "remote")
-                raise _Refused(401, "unpaired")
-            return device
-
         # -- dispatch ------------------------------------------------------------------
 
         def _handle(self) -> None:
             path = urlsplit(self.path).path
             is_api = path.startswith("/api/")
             # A link from another site may open the app; only the API refuses cross-site fetches.
-            why = refusal(self.headers.get("Host", ""), self.headers.get("Origin"),
-                          self.headers.get("Sec-Fetch-Site") if is_api else None, host_allowed=server._host_allowed)
-            if why is not None:
-                debug_log(f"remote: refused a request with a foreign {why}", "remote")
-                raise _Refused(403, "forbidden")
-            octet = (self.command, path) in _OCTET_ROUTES
-            declared = self.headers.get("Content-Type")
-            if self.command == "POST" and octet and self._raw_body and not _declares(declared, "application/octet-stream"):
-                raise _Refused(415, "octet_stream_required")
-            if self.command == "POST" and not octet and (self._raw_body or path == "/api/pair") \
-                    and not _declares(declared, "application/json"):
-                raise _Refused(415, "json_required")
+            self._refuse_foreign(check_site=is_api)
+            self._require_content_type(path, _OCTET_ROUTES)
             if self.command in ("GET", "HEAD") and not is_api:
                 self._static(path)
                 return
@@ -358,9 +167,7 @@ def _make_handler(server: RemoteServer):
                 server.store.revoke(device.id)
                 self._json(200, {"ok": True})
             elif (command, path) == ("POST", "/api/voice"):
-                if self._body_error is not None:
-                    raise self._body_error
-                status, payload = server.voice.handle_audio(device.id, self._raw_body, secure=tls,
+                status, payload = server.voice.handle_audio(device.id, self._bytes(), secure=tls,
                                                             alive=lambda: not self._client_gone())
                 self._json(status, payload)
             elif (command, path) == ("POST", "/api/stop"):
@@ -374,23 +181,6 @@ def _make_handler(server: RemoteServer):
             else:
                 return False
             return True
-
-        def _run(self) -> None:
-            try:
-                self._read_raw_body()
-                self._handle()
-            except _Refused as refused:
-                self._json(refused.status, {"error": refused.error})
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLError):
-                pass
-            except Exception as exc:
-                debug_log(f"remote: request failed: {type(exc).__name__}", "remote")
-                try:
-                    self._json(500, {"error": "internal"})
-                except Exception:
-                    pass
-
-        do_GET = do_POST = do_PATCH = do_DELETE = do_HEAD = _run
 
         # -- static files ----------------------------------------------------------------
 
@@ -413,13 +203,6 @@ def _make_handler(server: RemoteServer):
                        varies=files.varies(target))
 
         # -- endpoints -------------------------------------------------------------------
-
-        def _pair(self) -> None:
-            body = self._body()
-            result = server.store.complete_pairing(body.get("code"), body.get("name"))
-            if result is None:
-                raise _Refused(403, "bad_code")
-            self._json(200, {"token": result.token, "device_id": result.device_id})
 
         def _confirm(self) -> None:
             if not server.state.allow_confirm:

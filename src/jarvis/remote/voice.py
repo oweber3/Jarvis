@@ -42,6 +42,21 @@ def wav_bytes(pcm: bytes, rate: int) -> bytes:
     return out.getvalue()
 
 
+def speakable(text: Optional[str]) -> str:
+    """``text`` ready to be spoken, cut at a sentence end when it is longer than ``MAX_SPEECH_CHARS``."""
+    text = (text or "").strip()
+    if len(text) <= MAX_SPEECH_CHARS:
+        return text
+    cut = max(text.rfind(mark, 0, MAX_SPEECH_CHARS) for mark in _SENTENCE_END)
+    return text[:cut + 1 if cut > 0 else MAX_SPEECH_CHARS].strip()
+
+
+def float_samples(pcm: bytes):
+    """16-bit little-endian ``pcm`` as the float32 samples the speech model takes."""
+    import numpy as np
+    return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+
+
 class AudioStore:
     """Reply audio waiting to be fetched: in memory, one-shot, short-lived and bounded.
 
@@ -188,10 +203,8 @@ class PhoneVoice:
         return (409, {"error": "busy"}) if result.status == "busy" else (503, {"error": "unavailable"})
 
     def _transcribe(self, pcm: bytes) -> str:
-        import numpy as np
-        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
         try:
-            return (self._backend.transcribe(samples) or "").strip()
+            return (self._backend.transcribe(float_samples(pcm)) or "").strip()
         except Exception as exc:
             debug_log(f"remote: transcription failed: {type(exc).__name__}", "remote")
             return ""
@@ -210,7 +223,7 @@ class PhoneVoice:
                                                               "created": self._clock()})
 
     def _finished(self, device_id: str, query_id: int, status: str, reply: Optional[str]) -> None:
-        text = self._speakable(reply) if status == "done" else ""
+        text = speakable(reply) if status == "done" else ""
         if not text:
             self._set(device_id, query_id, "none")
             return
@@ -220,14 +233,6 @@ class PhoneVoice:
         else:
             self._ensure_worker()
             self._jobs.put((device_id, query_id, text))
-
-    @staticmethod
-    def _speakable(reply: Optional[str]) -> str:
-        text = (reply or "").strip()
-        if len(text) <= MAX_SPEECH_CHARS:
-            return text
-        cut = max(text.rfind(mark, 0, MAX_SPEECH_CHARS) for mark in _SENTENCE_END)
-        return text[:cut + 1 if cut > 0 else MAX_SPEECH_CHARS].strip()
 
     def _render(self, device_id: str, query_id: int, text: str) -> None:
         started = time.monotonic()

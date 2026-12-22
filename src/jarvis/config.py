@@ -508,6 +508,15 @@ class Settings:
     remote_access_tls_key: str = ""
     remote_access_tls_host: str = ""
 
+    # Voice link: Home Assistant uses Jarvis to hear, answer and speak (voice_link/voice_link.spec.md)
+    voice_link_enabled: bool = False
+    voice_link_host: str = "0.0.0.0"
+    voice_link_port: int = 8771
+    # "kokoro:<voice>" or "piper:<voice>"; blank follows the PC's own local voice.
+    voice_link_voice: str = ""
+    # Where the speaker stands, for its weather. Blank: Jarvis asks, and never assumes this PC's place.
+    voice_link_location: str = ""
+
     # Opt-in web chat (see src/jarvis/webchat/webchat.spec.md): chats grouped into projects, shown in the
     # desktop app from a page the daemon serves on the loopback interface only. Off by default.
     web_chat_enabled: bool = False
@@ -1124,6 +1133,12 @@ def get_default_config() -> Dict[str, Any]:
         "remote_access_tls_cert": "",
         "remote_access_tls_key": "",
         "remote_access_tls_host": "",
+
+        "voice_link_enabled": False,
+        "voice_link_host": "0.0.0.0",
+        "voice_link_port": 8771,
+        "voice_link_voice": "",
+        "voice_link_location": "",
         "web_chat_enabled": False,
         "web_chat_port": 8766,
         # Database & Storage
@@ -1642,6 +1657,11 @@ def load_settings() -> Settings:
         remote_access_tls_cert=_text(merged.get("remote_access_tls_cert"), ""),
         remote_access_tls_key=_text(merged.get("remote_access_tls_key"), ""),
         remote_access_tls_host=_text(merged.get("remote_access_tls_host"), ""),
+        voice_link_enabled=merged.get("voice_link_enabled") is True,
+        voice_link_host=_text(merged.get("voice_link_host"), defaults["voice_link_host"]),
+        voice_link_port=_port(merged.get("voice_link_port"), defaults["voice_link_port"]),
+        voice_link_voice=_text(merged.get("voice_link_voice"), ""),
+        voice_link_location=_text(merged.get("voice_link_location"), ""),
         web_chat_enabled=merged.get("web_chat_enabled") is True,
         web_chat_port=_port(merged.get("web_chat_port"), defaults["web_chat_port"]),
         fast_commands_enabled=bool(merged.get('fast_commands_enabled', True)),

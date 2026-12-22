@@ -80,10 +80,13 @@ def _read_json(path: Path) -> Optional[dict]:
 
 
 class DeviceStore:
-    """Pairing codes and paired devices in ``directory``. Thread-safe."""
+    """Pairing codes and paired devices of one server, in its two files in ``directory``. Thread-safe. The voice
+    link passes its own file names, so a device paired with one server means nothing to the other."""
 
-    def __init__(self, directory, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, directory, clock: Callable[[], float] = time.time, *, devices_file: str = DEVICES_FILE,
+                 pairing_file: str = PAIRING_FILE, default_name: str = DEFAULT_DEVICE_NAME) -> None:
         self._dir = Path(directory)
+        self._devices_file, self._pairing_file, self._default_name = devices_file, pairing_file, default_name
         self._clock = clock
         self._lock = threading.RLock()
         self._devices: List[dict] = []
@@ -92,11 +95,11 @@ class DeviceStore:
 
     @property
     def devices_path(self) -> Path:
-        return self._dir / DEVICES_FILE
+        return self._dir / self._devices_file
 
     @property
     def pairing_path(self) -> Path:
-        return self._dir / PAIRING_FILE
+        return self._dir / self._pairing_file
 
     # -- devices file ----------------------------------------------------------
 
@@ -123,7 +126,7 @@ class DeviceStore:
 
     def _device(self, raw: dict) -> Device:
         last_seen = max(float(raw.get("last_seen") or 0.0), self._seen.get(raw["id"], 0.0))
-        return Device(id=raw["id"], name=str(raw.get("name") or DEFAULT_DEVICE_NAME),
+        return Device(id=raw["id"], name=str(raw.get("name") or self._default_name),
                       created_at=float(raw.get("created_at") or 0.0), last_seen=last_seen)
 
     def devices(self) -> List[Device]:
@@ -225,7 +228,7 @@ class DeviceStore:
             clean_name = (name.strip() if isinstance(name, str) else "")[:NAME_MAX_CHARS].strip()
             now = self._clock()
             self._refresh_locked()
-            self._devices.append({"id": device_id, "name": clean_name or DEFAULT_DEVICE_NAME,
+            self._devices.append({"id": device_id, "name": clean_name or self._default_name,
                                   "token_hash": _sha256(token), "created_at": now, "last_seen": now})
             self._save_locked()
         debug_log("remote: device paired", "remote")

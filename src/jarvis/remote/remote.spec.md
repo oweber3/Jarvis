@@ -29,6 +29,7 @@ Jarvis can be reached from the user's phone through a web app served by the daem
 | `remote/voice.py` | `PhoneVoice`: audio validation, transcription, synthesis of replies, the per-device audio status; `AudioStore`: one-shot, short-lived, in-memory reply audio; `wav_bytes` |
 | `remote/phone.py` | `PhoneState`: what the phone shows beside the chat (pending confirmation, PC statistics, quick actions, voice availability, audio status) and its change notification |
 | `remote/backend.py` | `DaemonBackend`: the only module of this package that touches `jarvis.daemon`, the confirmation store, system statistics, the dictation engine's transcription and the voice engine's synthesis. Tests replace it with a fake |
+| `remote/http_base.py` | `GuardedHandler` and `private_http_server`: the client, Host, Origin, content-type and size checks, device tokens and pairing route, shared with the voice link (`voice_link/voice_link.spec.md`), which has its own port and paired devices |
 | `remote/server.py` | `RemoteServer`: threaded HTTP or HTTPS server, routing, authentication, static files; the chat routes are `webchat/api.py`'s `ChatApi` |
 | `remote/runtime.py` | `start(cfg)` / `stop()`: called by the daemon; starts nothing when disabled |
 | `remote/__main__.py` | `python -m jarvis.remote pair` / `devices` / `revoke <id>` / `cert`: pairing, device management and the HTTPS certificate from a terminal |
