@@ -266,6 +266,10 @@ class Registry:
                     out.append(dev)
             return tuple(out)
 
+    def only(self, kinds: Iterable[str]) -> "Registry":
+        """A live, read-only view holding only devices of ``kinds``, for a request that may not see the rest."""
+        return _KindView(self, kinds)
+
     def devices(self, source: Optional[str] = None) -> Tuple[Device, ...]:
         found = self._visible()
         return found if source is None else tuple(d for d in found if d.source == source)
@@ -381,3 +385,14 @@ COMFORT_FAHRENHEIT = (50.0, 86.0)
 def comfortable(temperature: float, unit: str = "") -> bool:
     low, high = COMFORT_FAHRENHEIT if "F" in str(unit or "").upper() else COMFORT_CELSIUS
     return low <= float(temperature) <= high
+
+
+class _KindView(Registry):
+    """``Registry.only``: every lookup of a registry over the devices of some kinds, read from it live."""
+
+    def __init__(self, registry: Registry, kinds: Iterable[str]):
+        super().__init__()
+        self._registry, self._kinds = registry, frozenset(kinds)
+
+    def _visible(self) -> Tuple[Device, ...]:
+        return tuple(d for d in self._registry._visible() if d.kind in self._kinds)

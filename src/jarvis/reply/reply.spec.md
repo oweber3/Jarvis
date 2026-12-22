@@ -334,6 +334,10 @@ With `tool_model` set (default empty, off), a local reply splits the work betwee
 - Attachments go to the bridge with the request: redacted text in the request JSON and images as the bridge's native image input. A bridge that takes no images refuses a request with one, out loud, and sends nothing.
 - Contract and data flow: `src/jarvis/bridge/bridge.spec.md`, `src/jarvis/codex_bridge/codex_bridge.spec.md`, `src/jarvis/claude_bridge/claude_bridge.spec.md`.
 
+### Shared Speaker Requests
+
+A request with the origin `satellite` comes from a voice satellite that anyone in the house may use (`voice_link/voice_link.spec.md`, What a satellite may do). `tools/request_policy.py` derives its limits from the origin, and the engine follows them in every mode: a pending confirmation is neither answered nor cleared; the fast path runs only allowed tools and refuses a clear command for another in fixed words; the catalogue holds only the policy's tools, with no MCP discovery, router, planner, `stop`, `toolSearchTool` or `recallMemory`; the diary, graph and warm profile are not read; the live line names `voice_link_location` and never this PC's place; and `RequestPolicy.instructions` ends the system message's guidance. Console and debug lines carry sizes and tool names only, and prompts are not dumped. The turn is recorded in the dialogue memory the caller passed, never the shared one.
+
 ### Action Safety
 - A central safety layer classifies every tool call, in the LLM loop and the fast path alike, as `SAFE` (execute directly), `CONFIRM_VOICE` (short spoken yes or no), `CONFIRM_DIALOG` (desktop confirmation dialog; voice cannot authorise) or `DENY` (refused). Tools declare metadata (outcome, exact action description, target, consequence) for their validated arguments; they contain no confirmation logic. The gate lives in `run_tool_with_retries`.
 - Routine actions are `SAFE`. Normal destructive actions (delete or overwrite a file, terminate a normal user process) are `CONFIRM_VOICE`. High-risk actions (shutdown, restart, uninstall, critical or system processes, system locations, bulk deletion) are `CONFIRM_DIALOG`.

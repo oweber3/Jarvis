@@ -45,6 +45,8 @@ Locale tables are in normalised form (case folded, no apostrophes) so lookups ma
 
 ## Confidence and availability
 
+A shared speaker's request (`voice_link/voice_link.spec.md`) is offered only routes to its policy's tools. When none matches, the reply engine matches once more without that limit (`limited=False`) only to refuse a clear command for another tool; that match never runs.
+
 - Case folding, Unicode normalisation, apostrophes and ordinary punctuation
   are tolerated. Politeness fillers are removed only at utterance boundaries.
   Signs, percent symbols and decimal separators are preserved for validation.

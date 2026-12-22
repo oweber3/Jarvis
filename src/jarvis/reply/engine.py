@@ -15,6 +15,7 @@ from ..system_prompt import build_system_prompt
 from .attachments import request_images, request_note
 from ..tools.request_scope import note_outside_content
 from ..tools.registry import run_tool_with_retries, generate_tools_description, generate_tools_json_schema, BUILTIN_TOOLS
+from ..tools.request_policy import current_policy, policy_for, satellite_place
 from ..tools.builtin.stop import STOP_SIGNAL
 from ..tools.schema_validation import validate_arguments
 from ..assistant_state import AssistantState, set_state
@@ -726,7 +727,8 @@ def _maybe_digest_tool_result(
         flat = digested.replace("\n", " ")
         preview = flat[:80] + ("…" if len(flat) > 80 else "")
         print(
-            f"    🧩 Tool digest: {len(digested)} chars — \"{preview}\"",
+            f"    🧩 Tool digest: {len(digested)} chars"
+            + (f" — \"{preview}\"" if current_policy() is None else ""),
             flush=True,
         )
         debug_log(
@@ -763,7 +765,10 @@ def _live_time_location_string(cfg) -> str:
     """Return a one-liner describing current local time and location, or ""."""
     try:
         tz_name: Optional[str] = None
-        if not getattr(cfg, 'location_enabled', True):
+        speaker_place = satellite_place(cfg)
+        if speaker_place is not None:
+            location_context = f"Location: {speaker_place or 'Unknown'}"
+        elif not getattr(cfg, 'location_enabled', True):
             location_context = "Location: Disabled"
         else:
             location_context, tz_name = get_location_context_with_timezone(
@@ -884,10 +889,10 @@ def _foreground_window(cfg, origin: str):
     """The window the user is looking at when the request arrives, or None.
 
     Read once per request, bounded, on Windows with Windows tools on, and never for a request from a
-    paired phone (the person is not at the PC). Never the window title. See
+    paired phone or a shared speaker (the person is not at the PC). Never the window title. See
     ``memory/desktop_referents.spec.md`` (Foreground window).
     """
-    if origin == "phone" or sys.platform != "win32" or not getattr(cfg, "windows_tools_enabled", False):
+    if origin == "phone" or policy_for(origin) is not None or sys.platform != "win32" or not getattr(cfg, "windows_tools_enabled", False):
         return None
     try:
         from ..memory.desktop_referents import ForegroundWindow
@@ -957,8 +962,9 @@ def _build_enrichment_context_hint(cfg, recent_messages: list, referent_block: s
 
 def _shows_arguments(tool_name: str) -> bool:
     """Whether a tool's arguments may be shown: false for a tool whose arguments are the user's own words
-    (device names, search phrases, mail senders, reminder text: ``log_arguments`` on the tool)."""
-    return bool(getattr(BUILTIN_TOOLS.get(tool_name), "log_arguments", True))
+    (device names, search phrases, mail senders, reminder text: ``log_arguments`` on the tool), and for every
+    tool while a shared speaker's request runs, whose words never reach a log."""
+    return current_policy() is None and bool(getattr(BUILTIN_TOOLS.get(tool_name), "log_arguments", True))
 
 
 def _console_tool_call(tool_name: str, tool_args) -> str:
@@ -1042,9 +1048,11 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         addressed: False for a voice request engaged only by the hot window (no
             wake word); fast routes marked ``needs_wake_word`` are then not
             offered. Typed requests are addressed.
-        origin: ``voice``, ``chat`` or ``phone``. Defaults to ``chat`` when
-            ``quiet`` and ``voice`` otherwise. A phone request never reads the
-            window in front of the PC.
+        origin: ``voice``, ``chat``, ``phone`` or ``satellite``. Defaults to
+            ``chat`` when ``quiet`` and ``voice`` otherwise. A phone request
+            never reads the window in front of the PC. A satellite request (a
+            shared speaker) is limited to its policy (``tools/request_policy.py``):
+            a few tools, no confirmations and no long-term memory.
         attachments: What the owner attached to this one message
             (``reply.attachments.RequestAttachment``). The model reads the file text, as fenced data, and
             sees the images beside the request; none of it is recorded in the dialogue memory. A request
@@ -1067,6 +1075,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
                       attachments=()) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
+    policy = current_policy()  # None for the owner's own requests
     # Step 1: Redact sensitive information
     redacted = redact(text)
     consume_turn_private()  # a mark left by a turn that never delivered must not carry over
@@ -1074,7 +1083,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # Check pending confirmation before starting LLM deliberation
     from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
     _conf_store = get_confirmation_store()
-    if _conf_store.has_pending_voice():
+    # A pending question is the owner's: a "yes" or anything else heard by a shared speaker leaves it alone.
+    if policy is None and _conf_store.has_pending_voice():
         _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en")
         if _conf_status == VoiceResponseStatus.AFFIRMATIVE:
             _approved = _conf_store.claim_approved()
@@ -1107,6 +1117,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             debug_log(f'FAST_ROUTE {fast_match.command_id} done silently', 'routing')
             return ''
         return _deliver_reply(fast_reply, redacted, cfg, tts, dialogue_memory, quiet)
+    if policy is not None:
+        # A clear command for something this speaker may not do is refused in fixed words, so no model gets
+        # the chance to say it was done.
+        refused = match_command(redacted, cfg, language, addressed=addressed, limited=False)
+        if refused is not None:
+            debug_log(f'FAST_ROUTE {refused.command_id} refused for a {origin} request', 'routing')
+            return _deliver_reply(policy.refusal_for(refused.tool_name), redacted, cfg, tts, dialogue_memory, quiet)
     from ..bridge import modes as reply_modes
     reply_mode = reply_modes.active_mode()
     if reply_mode != reply_modes.LOCAL:
@@ -1168,7 +1185,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             debug_log("turn context holds private data; reply kept private", "memory")
 
     # Refresh MCP tools on new conversation (memory expired)
-    if is_new_conversation and getattr(cfg, "mcps", {}):
+    if policy is None and is_new_conversation and getattr(cfg, "mcps", {}):
         try:
             from ..tools.registry import refresh_mcp_tools, is_mcp_cache_initialized
             if is_mcp_cache_initialized():
@@ -1179,7 +1196,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
     # Load MCP tools cache now so the planner sees the full catalog.
     mcp_tools: dict = {}
-    if getattr(cfg, "mcps", {}):
+    if policy is None and getattr(cfg, "mcps", {}):
         try:
             from ..tools.registry import get_cached_mcp_tools
             mcp_tools = get_cached_mcp_tools()
@@ -1207,7 +1224,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # A positive single-step ``["Reply to the user."]`` plan is NOT the
     # same as ``[]``: it's the planner deciding no memory or tools are
     # needed. Both cases are preserved for the engine to distinguish.
-    _all_builtin_names = list(BUILTIN_TOOLS.keys())
+    _all_builtin_names = list(BUILTIN_TOOLS if policy is None else policy.visible(BUILTIN_TOOLS))
     _all_mcp_names = list(mcp_tools.keys())
     _full_catalog_names = _all_builtin_names + _all_mcp_names
     # Tool-model mode (reply.spec.md): a dedicated model chooses and calls tools; the router and planner
@@ -1256,6 +1273,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     if _tool_mode:
         routed_tools = [name for name in _full_catalog_names if name not in TOOL_STAGE_EXCLUDED]
         debug_log(f"tool router skipped: tool model {_tool_model} sees {len(routed_tools)} tools", "planning")
+    elif policy is not None:
+        routed_tools = list(_full_catalog_names)
+        debug_log(f"tool router skipped: a {origin} request sees its {len(routed_tools)} tools", "planning")
     elif isinstance(_cached_routed, list):
         routed_tools = list(_cached_routed)
         debug_log("tool router served from hot-window cache", "planning")
@@ -1375,6 +1395,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     if _tool_mode:
         # The tool model calls tools itself and asks for memory through recallMemory.
         debug_log("planner skipped: tool-model mode", "planning")
+    elif policy is not None:
+        # The handful of tools needs no planning, and the planner could only ask for memory it may not read.
+        debug_log(f"planner skipped: {origin} request", "planning")
     elif _skip_planner:
         # Positive signal: no tools, no memory needed. The warm profile
         # (injected unconditionally below) provides user-context for the
@@ -1414,7 +1437,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     #   no diary search, no graph search, no digest LLM).
     plan_demands_memory = bool(action_plan) and plan_requires_memory(action_plan)
     # In tool-model mode memory is looked up only when the tool model calls recallMemory.
-    needs_memory = not _tool_mode and ((not action_plan) or plan_demands_memory)
+    # A shared speaker's request never reads the owner's diary, knowledge graph or profile.
+    needs_memory = policy is None and not _tool_mode and ((not action_plan) or plan_demands_memory)
 
     # Recall gate: if the hot-window already carries a fresh tool result
     # covering the query topic, skip diary/graph enrichment for this turn.
@@ -1476,7 +1500,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         dialogue_memory.hot_cache_get(_wp_cache_key)
         if dialogue_memory and hasattr(dialogue_memory, "hot_cache_get") else None
     )
-    if isinstance(_wp_cached, str):
+    if policy is not None:
+        debug_log(f"warm profile withheld from a {origin} request", "memory")
+    elif isinstance(_wp_cached, str):
         warm_profile_block = _wp_cached
         debug_log("warm profile served from conversation cache", "memory")
     else:
@@ -1641,13 +1667,17 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         _selection_source = f"{_selection_source}+carryover"
     # `stop` is the termination sentinel — always exposed so the chat
     # model can emit it once it has enough to answer.
-    if "stop" not in allowed_tools:
+    # A shared speaker always gets an answer, so it has neither: ``stop`` ends a turn without a word, and
+    # there is nothing to widen to.
+    if policy is None and "stop" not in allowed_tools:
         allowed_tools.append("stop")
     # Always expose the escape-hatch tool so the chat model can widen the
     # allow-list mid-loop when the initial routing turned out too narrow.
     # The tool model already sees the whole catalogue, so it has nothing to widen.
     if _tool_mode:
         _selection_source = "tool-model"
+    elif policy is not None:
+        _selection_source = origin
     elif "toolSearchTool" not in allowed_tools:
         allowed_tools.append("toolSearchTool")
     _selected_preview = ", ".join(allowed_tools[:8]) + (
@@ -1715,8 +1745,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         _compound_sub_questions = split_compound_query(text, language=language)
         if _compound_sub_questions:
             debug_log(
-                f"Compound query detected ({len(_compound_sub_questions)} parts): "
-                + " | ".join(_compound_sub_questions),
+                f"Compound query detected ({len(_compound_sub_questions)} parts)"
+                + (": " + " | ".join(_compound_sub_questions) if policy is None else ""),
                 "planning",
             )
 
@@ -1738,6 +1768,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
         # Add model-size-appropriate prompt components
         guidance.extend(prompts.to_list())
+        if policy is not None:
+            guidance.append(policy.instructions)
 
         # Every TTS engine Jarvis offers (Piper, Kokoro, Chatterbox) speaks only its English voices.
         # Responding in another language would produce garbled audio.
@@ -2115,7 +2147,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # JARVIS_DUMP_PROMPTS=1 is set. Generated unconditionally so the
     # identifier stays stable even if dumping is toggled mid-loop.
     _dump_session_id = new_session_id()
-    if _prompt_dump_enabled():
+    _dump_prompts = _prompt_dump_enabled() and policy is None  # a shared speaker's words never reach the disk
+    _dump_turn = dump_reply_turn if policy is None else (lambda **_: None)
+    if _dump_prompts:
         print(f"  📝 Prompt dump enabled (session {_dump_session_id})", flush=True)
 
     # Visible progress indicator before LLM loop (helps diagnose hangs)
@@ -2132,7 +2166,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     _tool_phase = _tool_mode
     _tool_phase_calls: list[str] = []
     _tool_phase_note = ""
-    _tool_mode_schema = (list(tools_json_schema or []) + [RECALL_SCHEMA]) if _tool_mode else None
+    _tool_mode_schema = (list(tools_json_schema or []) + ([RECALL_SCHEMA] if policy is None else [])) if _tool_mode else None
 
     def _start_reply_phase(closing_text: str, failed: bool) -> None:
         """End the tool phase: the persona prompt (with any recalled memory), no reasoning traces and one
@@ -2334,7 +2368,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         # Debug: log current messages array structure (original)
         if getattr(cfg, 'voice_debug', False):
             debug_log(f"  📋 Messages array has {len(messages)} messages:", "planning")
-            _private_dump = is_turn_private()  # sizes only when the context holds activity data
+            _private_dump = is_turn_private() or policy is not None  # sizes only when the context holds activity data
             for i, msg in enumerate(messages):
                 role = msg.get("role", "unknown")
                 content = msg.get("content", "")[:100] + ("..." if len(msg.get("content", "")) > 100 else "")
@@ -2368,7 +2402,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     raise
                 debug_log(f"  ⚠️ tool model {_tool_model} failed ({type(exc).__name__})", "planning")
                 llm_resp = None
-            dump_reply_turn(
+            _dump_turn(
                 session_id=_dump_session_id,
                 turn=turn,
                 query=text,
@@ -2394,7 +2428,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     tools=_dump_tools_schema,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
                 )
-                dump_reply_turn(
+                _dump_turn(
                     session_id=_dump_session_id,
                     turn=turn,
                     query=text,
@@ -2424,7 +2458,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     tools=None,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
                 )
-                dump_reply_turn(
+                _dump_turn(
                     session_id=_dump_session_id,
                     turn=turn,
                     query=text,
@@ -2441,7 +2475,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
         # Debug: log raw LLM response structure
         # A private turn (it read a private source) logs sizes only, never the model's words.
-        _private_turn = is_turn_private()
+        # So does a shared speaker's turn.
+        _private_turn = is_turn_private() or policy is not None
         if getattr(cfg, 'voice_debug', False):
             debug_log(f"  🔍 Raw LLM response keys: {list(llm_resp.keys()) if isinstance(llm_resp, dict) else type(llm_resp)}", "planning")
             if isinstance(llm_resp, dict) and "message" in llm_resp and not _private_turn:
@@ -2522,7 +2557,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
             if _tool_mode and _tool_phase:
                 _tool_phase_calls.append(tool_name)
-            if _tool_mode and tool_name == RECALL_TOOL:
+            if _tool_mode and policy is None and tool_name == RECALL_TOOL:
                 # The engine's own memory lookup with the tool model's keywords and questions; the
                 # result is the tool result and joins the reply phase's system message.
                 _recall = recall_arguments(tool_args)
@@ -2856,7 +2891,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             candidate_reply = extracted
             malformed_fallback = False
         elif _is_malformed_json_response(content):
-            debug_log(f"  ⚠️ Malformed content — delivering error reply: '{content[:80]}...'", "planning")
+            debug_log(f"  ⚠️ Malformed content — delivering error reply"
+                      + (f": '{content[:80]}...'" if policy is None else ""), "planning")
             is_small = detect_model_size(cfg.llm_chat_model) == ModelSize.SMALL
             candidate_reply = (
                 "I had trouble understanding that request. "

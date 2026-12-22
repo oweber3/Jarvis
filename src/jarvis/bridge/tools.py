@@ -126,6 +126,7 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
                         log_tag: str = "bridge") -> Dict[str, Dict[str, Any]]:
     """Tools a bridge may use for one request: name -> description and input schema."""
     from ..tools.registry import BUILTIN_TOOLS, get_cached_mcp_tools
+    from ..tools.request_policy import current_policy
 
     snapshot: Dict[str, Dict[str, Any]] = {}
     for name, tool in BUILTIN_TOOLS.items():
@@ -150,6 +151,9 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
                 }
         except Exception as exc:
             debug_log(f"MCP tools unavailable for bridge snapshot: {type(exc).__name__}", log_tag)
+    policy = current_policy()
+    if policy is not None:   # a shared speaker's request (voice_link/voice_link.spec.md)
+        snapshot = policy.visible(snapshot)
     debug_log(f"tool snapshot: {len(snapshot)} tools (memory {share_long_term_memory}, "
               f"lists and reminders {share_lists_reminders})", log_tag)
     return snapshot

@@ -65,8 +65,15 @@ def build_desktop_context(cfg: Any, settings: BridgeSettings, origin: str,
     what it acted on in this conversation, each under its sharing switch, with one reference-data note.
 
     The foreground is read only when it is shared and the request was made at the PC. No titles, paths
-    or content: see ``memory/desktop_referents.spec.md``."""
+    or content: see ``memory/desktop_referents.spec.md``.
+
+    A shared speaker's request carries nothing of the desktop: only what it is, what it may ask for and where it
+    stands (``voice_link/voice_link.spec.md``)."""
     from ..memory import desktop_referents as dr
+    from ..tools.request_policy import policy_for, satellite_place
+    policy = policy_for(origin)
+    if policy is not None:
+        return {"shared_speaker_note": policy.instructions, "speaker_place": satellite_place(cfg) or "unknown"}
     desktop: Dict[str, Any] = {}
     if settings.share_foreground_window and origin != "phone":
         foreground = dr.foreground_for_request(read_foreground())

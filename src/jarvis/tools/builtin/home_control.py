@@ -16,6 +16,7 @@ from ...smarthome import service
 from ...smarthome.model import (KINDS, LEVEL_PROPERTIES, SET_PROPERTIES, Command, Device, Resolution, comfortable,
                                 parse_colour, supports)
 from ..base import Tool, ToolContext
+from ..request_policy import current_policy
 from ..types import StepNote, ToolExecutionResult
 from .web_fence import fence_json
 
@@ -51,6 +52,16 @@ def capability_key(capabilities) -> str:
 class HomeResult(ToolExecutionResult):
     """A result that also carries what changed, for the step note (kinds and areas only)."""
     changed: Tuple[Tuple[str, str], ...] = ()   # (kind, area) per device changed
+
+
+def _home():
+    """The running smart home as this request may see it: all of it, or only the kinds of device its policy
+    names (a shared speaker: lights). The rest are neither found, listed, read nor changed."""
+    home = service.get_home()
+    policy = current_policy()
+    if home is None or policy is None:
+        return home
+    return service.SmartHome(home.registry.only(policy.home_kinds), home.connectors)
 
 
 def _fail(message: str, details: str = "") -> ToolExecutionResult:
@@ -202,7 +213,7 @@ class HomeControlTool(Tool):
         action = str(args.get("action") or "").strip().lower()
         request = ConfirmationRequest(tool_name=self.name, tier=SafetyTier.SAFE, action=f"home {action}",
                                       target="", parameters=dict(args))
-        home = service.get_home()
+        home = _home()
         if action in READ_ACTIONS or action not in ACTIONS or home is None:
             return request
         _resolution, devices = _targets(home, args)
@@ -247,7 +258,7 @@ class HomeControlTool(Tool):
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
         args = args or {}
         action = str(args.get("action") or "").strip().lower()
-        home = service.get_home()
+        home = _home()
         if home is None:
             return _fail(_NOT_RUNNING)
         # Device names, rooms and states describe the user's home: the turn stays out of the diary and the
@@ -365,7 +376,9 @@ class HomeControlTool(Tool):
     @staticmethod
     def _remember(devices: Sequence[Device], action: str) -> None:
         """Follow-ups such as "turn them off" reach the same devices (memory/desktop_referents.spec.md).
-        Only device ids are recorded."""
+        Only device ids are recorded, and none for a shared speaker, whose conversation is not the owner's."""
+        if current_policy() is not None:
+            return
         try:
             from ...memory.desktop_referents import get_desktop_referents
             referents = get_desktop_referents()
@@ -402,7 +415,7 @@ class HomeControlTool(Tool):
     def fast_targets(self, cfg):
         """Device names and areas from memory, for fast-path matching. Never touches the network."""
         from ...fastpath.matcher import FastTarget
-        home = service.get_home()
+        home = _home()
         if home is None:
             return (), ()
         devices = tuple(FastTarget((d.name, *d.aliases), d.id, capability_key(d.capabilities), d.name)

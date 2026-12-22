@@ -212,14 +212,14 @@ class TimeTool(Tool):
                 reply_text="Time service is taking too long to respond. Please try again.",
             )
         except requests.exceptions.RequestException as e:
-            debug_log(f"time request failed: {e}", "tools")
+            debug_log(f"time request failed: {type(e).__name__}", "tools")
             context.user_print("⚠️ Time service unavailable.")
             return ToolExecutionResult(
                 success=False,
                 reply_text="Time service is temporarily unavailable. Please try again later.",
             )
         except Exception as e:
-            debug_log(f"time error: {e}", "tools")
+            debug_log(f"time error: {type(e).__name__}", "tools")
             context.user_print("⚠️ Error getting time.")
             return ToolExecutionResult(
                 success=False,

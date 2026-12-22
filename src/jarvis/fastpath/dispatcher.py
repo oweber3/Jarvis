@@ -9,10 +9,12 @@ from .matcher import match, FastMatch
 UNEXPECTED_FAILURE = 'That did not work: the action failed with an unexpected error.'
 
 
-def match_command(text, cfg, language=None, addressed=True, ambient=False):
+def match_command(text, cfg, language=None, addressed=True, ambient=False, limited=True):
     """Check availability and the central policy before offering a routine route. ``addressed`` is false for a
     voice request engaged only by the hot window, which never gets a route marked ``needs_wake_word``. ``ambient``
-    is true for speech nobody addressed to Jarvis, which gets only routes marked ``ambient``."""
+    is true for speech nobody addressed to Jarvis, which gets only routes marked ``ambient``. A request with a
+    policy (``tools/request_policy.py``) gets only routes to its own tools; ``limited=False`` matches the whole
+    catalogue all the same, to tell what was asked for and never to run it."""
     if not getattr(cfg, 'fast_commands_enabled', True):
         return None
     try:
@@ -21,7 +23,9 @@ def match_command(text, cfg, language=None, addressed=True, ambient=False):
             return None
         from ..tools.registry import BUILTIN_TOOLS
         from ..tools.confirmation import evaluate_safety, SafetyTier
-        available = set(BUILTIN_TOOLS)
+        from ..tools.request_policy import current_policy
+        policy = current_policy() if limited else None
+        available = set(BUILTIN_TOOLS) if policy is None else set(policy.visible(BUILTIN_TOOLS))
         if not cfg.windows_tools_enabled:
             available -= {'appControl', 'windowControl', 'workspaceControl', 'systemVolume', 'mediaControl',
                           'systemInfo', 'openPath', 'systemSettings', 'inputControl', 'pdfNavigate'}

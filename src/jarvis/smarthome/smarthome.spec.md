@@ -102,6 +102,8 @@ One tool with an `action` enum.
 - A `CONFIRM_VOICE` request names a count ("1 smart home device") as its target, never a device name, because targets go through the central file-path checks; the names are in the consequence.
 - The tool's arguments name devices and rooms, so the fast path logs only their keys (`log_arguments` is false).
 
+**Shared speakers.** A request with a policy (`voice_link/voice_link.spec.md`) sees only the devices of the policy's kinds, lights, through `Registry.only(kinds)`: others are neither found, listed, read nor changed, and an area means its lights. Its actions are not recorded as referents, and one that needs a confirmation is refused.
+
 ## Fast path
 
 Locale phrases in `fastpath/phrases/<language>.json` (family `home`) route whole utterances such as "turn on {home_target}", "turn off the {area} lights", "set {home_target} to {percent} percent", "dim {home_target}". `home_target` resolves against the in-memory device names, aliases and areas with the name resolution above, and the device's own capabilities must allow the action. An unknown or ambiguous target, or any `CONFIRM_VOICE` action, falls through to the model path. Home rules are matched together with application names, after the fixed phrases (TV, volume, time): a TV phrase is never shadowed by a device whose name holds "TV", and an utterance that could mean an application or a device ("open office" with an Office Blind) falls through to the model. The family exists only while `homeControl` is registered.

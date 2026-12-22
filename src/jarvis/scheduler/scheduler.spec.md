@@ -48,6 +48,8 @@ The text is redacted before it goes anywhere. An announcement is spoken once; al
 
 `deliver_announcement(text, private_sources=...)` takes the private sources the announcement quoted (empty for timers, alarms, reminders and routines that read nothing private). A private announcement is a private turn, exactly as a reply that quoted those sources is (`reply/engine.py` `_deliver_reply`): it is stored in the dialogue memory with `diary=False` and its `private_sources`, so it never reaches the diary or the graph, the web chat stores it as private, and Codex and Claude see it in the recent dialogue only while every source it quoted is turned on and shared (`bridge.settings.share_private_turn`). The console prints `⏰ 🔒 Announcement withheld from the log (it quotes private data).` instead of the text. It is still spoken and shown in the chat views.
 
+Announcements sound at the PC only. A voice satellite's request therefore cannot set a timer, alarm or reminder (`voice_link/voice_link.spec.md`, Timers).
+
 ## Tool: `scheduleControl`
 
 Platform-neutral and always registered. Times arrive as arguments: the model turns "at 2:30", "tomorrow at 9" or "in 20 minutes" into an ISO time or a number of seconds, using the current date and time it is already given. The tool parses no words.

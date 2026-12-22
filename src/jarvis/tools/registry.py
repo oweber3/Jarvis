@@ -26,6 +26,7 @@ from .builtin.routine_control import RoutineControlTool
 from .builtin.schedule_control import ScheduleControlTool
 from .builtin.lists_notes import ListControlTool, NoteControlTool
 from .builtin.personality_tool import PersonalityTool
+from .request_policy import current_policy
 from .request_scope import CallContext, note_outside_content, request_origin, tool_call
 from .types import ToolExecutionResult
 from ..config import Settings
@@ -563,7 +564,10 @@ def run_tool_with_retries(
 
 
 def _record(name: str, tool_args, schema) -> None:
-    """Note a successful call in the recent-actions journal; recording never changes the result."""
+    """Note a successful call in the recent-actions journal; recording never changes the result. A limited
+    request (``request_policy``) leaves nothing: it is not something the owner did."""
+    if current_policy() is not None:
+        return
     try:
         get_journal().record(name, tool_args if isinstance(tool_args, dict) else {}, schema)
     except Exception as exc:  # noqa: BLE001
@@ -575,7 +579,7 @@ def _step(name: str, status: str, tool=None, args=None, result=None) -> None:
 
     Only a successful call asks the tool for its own words (``step_note``); every other outcome is named
     after the tool, so error text and arguments of a failed or refused call never reach a step."""
-    if name in NEVER_STEPS:
+    if name in NEVER_STEPS or current_policy() is not None:  # a shared speaker's calls are not the chat's
         return
     label = summary = None
     if status == STATUS_DONE and tool is not None:
@@ -607,6 +611,12 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
     raw_name = (tool_name or "").strip()
     name = raw_name
     approval = None
+
+    # A limited request (a shared speaker) has only the tools of its policy, whichever route asked.
+    policy = current_policy()
+    if policy is not None and not policy.allows(name):
+        debug_log(f"Tool '{name}' refused: not available to a {request_origin()} request", "safety")
+        return ToolExecutionResult(success=False, reply_text=None, error_message=policy.refusal_for(name))
 
     # Central safety policy evaluation
     tool_obj = BUILTIN_TOOLS.get(name)
@@ -650,6 +660,13 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         if authorised:
             approval = safety_req
             debug_log(f"Tool '{name}' confirmed ({safety_req.tier.value}); proceeding to execute.", "safety")
+        elif policy is not None:
+            # Whoever answered "yes" there might not be the owner, so nothing is ever asked.
+            debug_log(f"Tool '{name}' refused: needs a confirmation a {request_origin()} request cannot give",
+                      "safety")
+            return ToolExecutionResult(
+                success=False, reply_text=None,
+                error_message=f"{policy.refusal} It needs the owner's confirmation at the computer.")
         else:
             exec_ctx = {
                 "db": db,
@@ -708,7 +725,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
 
     with tool_call(replace(call, approval=approval)):
         result = _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt,
-                          redacted_text, max_retries, language, quiet or silent)
+                          redacted_text, max_retries, language, quiet or silent or policy is not None)
     if _is_known_tool(raw_name, tool_obj, cfg):
         _step(name, STATUS_DONE if result.success else STATUS_FAILED, tool_obj, tool_args, result)
     return result
