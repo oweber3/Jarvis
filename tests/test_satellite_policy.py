@@ -204,6 +204,17 @@ class TestCloudModes:
         assert offered == SATELLITE_POLICY.tools - {"homeControl"}   # the owner has not shared the home
         assert "chrome__navigate" in provider(cfg)
 
+    def test_when_to_search_is_said_on_the_tool_for_a_speaker_only(self, home):
+        from jarvis.bridge.tools import build_tool_snapshot
+        from jarvis.config import load_settings
+        note = SATELLITE_POLICY.tool_notes["webSearch"]
+        def described():
+            return build_tool_snapshot(load_settings(), share_long_term_memory=False,
+                                       share_lists_reminders=False)["webSearch"]["description"]
+        with request_scope(SATELLITE_ORIGIN):
+            assert note in described()
+        assert note not in described()
+
     def test_nothing_the_owner_did_at_the_pc_is_shared(self):
         from jarvis.bridge.adapter import build_desktop_context
         from jarvis.bridge.settings import BridgeSettings

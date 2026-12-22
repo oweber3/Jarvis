@@ -63,6 +63,7 @@ Transcription uses the dictation engine's Whisper model, so `dictation_enabled` 
 
 - **Tools**: `webSearch`, `getWeather`, `getTime`, `calculator` and `homeControl`. Conversation and general questions need no tool.
 - **Smart home**: lights only. Other devices are not found, listed, read or changed; "everything in the kitchen" means its lights.
+- **Searches only when needed.** The model's instructions and, in Codex and Claude mode, the search tool's description (`tool_notes`) say to answer common knowledge directly and to search only for what changes or is not known: a needless search is slower to answer and fails when the search engine refuses it.
 - **No confirmations.** An action that would ask for one is refused, because whoever answers may not be the owner. An approval already given to the owner's request is not used either. That includes changing more than ten lights at once and lights in `smarthome_confirm_devices`.
 - **No personal memory.** The diary, the knowledge graph, the warm profile and `recallMemory` are not read, and nothing said through a satellite is written to them.
 

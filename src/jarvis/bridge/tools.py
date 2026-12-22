@@ -154,6 +154,9 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
     policy = current_policy()
     if policy is not None:   # a shared speaker's request (voice_link/voice_link.spec.md)
         snapshot = policy.visible(snapshot)
+        for name, note in policy.tool_notes.items():
+            if name in snapshot:
+                snapshot[name] = {**snapshot[name], "description": f"{note} {snapshot[name]['description']}"}
     debug_log(f"tool snapshot: {len(snapshot)} tools (memory {share_long_term_memory}, "
               f"lists and reminders {share_lists_reminders})", log_tag)
     return snapshot

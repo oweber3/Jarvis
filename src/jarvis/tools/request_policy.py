@@ -27,6 +27,9 @@ class RequestPolicy:
     # Said when a deterministic command asks for something else.
     refusal: str
     refusals: Mapping[str, str] = field(default_factory=dict)   # the same, for a particular tool
+    # Added to a tool's description in a bridge's snapshot. A bridge treats what comes with a request as
+    # reference data, so when to use a tool is said on the tool.
+    tool_notes: Mapping[str, str] = field(default_factory=dict)
     # Told to the model, so that it says what it cannot do instead of pretending.
     instructions: str = ""
 
@@ -49,10 +52,15 @@ SATELLITE_POLICY = RequestPolicy(
     home_kinds=frozenset({"light"}),
     refusal="I can't do that from this speaker.",
     refusals={"scheduleControl": _NO_TIMERS},
+    tool_notes={"webSearch": ("Do not call this for common knowledge you already know, such as geography, history, "
+                              "science, books or definitions: answer that at once from what you know. Call it only "
+                              "for what changes, such as news, scores and prices, or what you do not know.")},
     instructions=(
         "This request came from a shared speaker in the home, and anyone in the house may be talking. Your answer "
         "is read aloud there, so keep it short, with no lists or links. From this speaker you can talk, answer "
-        "questions, search the web, tell the time and the weather, calculate and control lights. You cannot set "
+        "questions, search the web, tell the time and the weather, calculate and control lights. Answer common "
+        "knowledge directly from what you know, without a search; search only for things that change, such as news, "
+        "scores and prices, or that you do not know. You cannot set "
         "timers, alarms or reminders, control the computer, or reach files, email, calendars, notes or past "
         "conversations. When asked for one of those, say you can't do it from this speaker, and never say it was "
         "done."),
