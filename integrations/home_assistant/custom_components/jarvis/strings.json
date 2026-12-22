@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Pair with Jarvis",
+        "description": "On the computer that runs Jarvis, run: python -m jarvis.voice_link pair. It shows the address, the port and a code that works for five minutes.",
+        "data": {
+          "host": "Address of the computer",
+          "port": "Port",
+          "code": "Pairing code"
+        },
+        "data_description": {
+          "host": "Its Tailscale address, which starts with 100., when the computer is in another house."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Pair with Jarvis again",
+        "description": "Jarvis no longer recognises this Home Assistant. On the computer, run: python -m jarvis.voice_link pair.",
+        "data": {
+          "host": "Address of the computer",
+          "port": "Port",
+          "code": "Pairing code"
+        }
+      }
+    },
+    "error": {
+      "bad_code": "That code is wrong or has expired. Get a new one on the computer.",
+      "cannot_connect": "No answer from Jarvis. Check the address and port, that Jarvis is running with the voice link turned on, that Tailscale is connected on both sides and that Windows Firewall lets Jarvis through.",
+      "forbidden": "Jarvis refused the connection. Use the computer's own address, over your home network or Tailscale.",
+      "unknown": "Jarvis gave an answer that was not expected. Check that the port is the voice link's."
+    },
+    "abort": {
+      "already_configured": "This Jarvis is already set up.",
+      "reauth_successful": "Paired with Jarvis again."
+    }
+  }
+}

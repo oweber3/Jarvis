@@ -96,6 +96,17 @@ Follow-ups work within one Home Assistant conversation. Each pair of device and 
 
 `wanted_voice(cfg)`: `voice_link_voice` when it is a Kokoro or Piper voice Jarvis offers; otherwise the PC's Kokoro voice when `tts_engine` is `kokoro`; otherwise the PC's Piper voice. When its files are not on the PC, a Piper voice that is there speaks instead, and nothing is downloaded for it. `/api/status` lists the voices on the PC. The engine is separate from the PC's live one and has no voice outputs, so a render cannot sound at the PC or reach a cloud voice. Renders run one at a time, and the default voice loads when the link starts. Text over 3000 characters is cut at a sentence end.
 
+## Home Assistant integration
+
+`integrations/home_assistant/custom_components/jarvis/`: a conversation entity (every language), a speech-to-text entity and a text-to-speech entity (English, the language of Jarvis's voices), on one config entry made from the address, port and pairing code. `client.py` knows nothing of Home Assistant.
+
+- Its time limits outlast the server's, so Home Assistant hears Jarvis's reason: 75 s for a reply, 40 s for speech either way, 10 s for the rest.
+- A failed reply is spoken as its reason ("I can't reach Jarvis..."). Failed speech in or out is an error in the pipeline and a warning in the log. No warning carries text, audio or the token.
+- Setup is retried while the PC is off. A removed pairing starts Home Assistant's pair-again flow. Removing the integration unpairs it.
+- The list of voices is the one read at setup.
+
+`tests/test_home_assistant_integration.py` runs the client against the real server, and the entities and config flow against stand-ins for Home Assistant's classes.
+
 ## Logging
 
 Debug category `voicelink`: starts and stops, refusals and outcomes by name, never text, audio, tokens or device names. For a satellite request the reply engine's console and debug lines carry sizes and tool names only, and prompts are never dumped to disk.
