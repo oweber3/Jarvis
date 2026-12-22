@@ -42,7 +42,7 @@ If both are in the same house you can skip Tailscale and use the PC's home addre
 1. **Settings > Voice assistants > Add assistant**. Pick English.
 2. Choose **Jarvis** for the conversation agent, for speech-to-text and for text-to-speech. You can pick another voice there; otherwise it uses the one from Jarvis's settings.
 3. Decide on **Prefer handling commands locally**:
-   - **On**: Home Assistant tries each command first, so it can run its own timers, which sound on the speaker, and control everything you exposed to Assist. Check **Voice assistants > Expose** and remove locks, garage doors and alarms, because anyone near the speaker can use them.
+   - **On**: Home Assistant tries each command first, so it can run its own timers, which sound on the speaker, and control everything you exposed to Assist. Check **Voice assistants > Expose** and remove locks, garage doors, gates, alarms, scripts and to-do lists, because anyone near the speaker can use them and Jarvis's own limits do not apply to what Home Assistant handles itself.
    - **Off**: everything goes to Jarvis.
 4. Open the speaker's device page and select this assistant.
 

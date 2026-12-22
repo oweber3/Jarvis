@@ -101,6 +101,18 @@ class TestCentralEnforcement:
         result = run("homeControl", {"action": "turn_off"})
         assert result.success is False and spy.ran == [] and not store.has_pending_voice()
 
+    def test_an_approval_the_owner_already_gave_is_not_used(self, monkeypatch):
+        from jarvis.tools import confirmation
+        spy = SpyTool("homeControl")
+        spy.classify_safety = lambda args, cfg: confirmation.ConfirmationRequest(
+            tool_name="homeControl", tier=confirmation.SafetyTier.CONFIRM_VOICE, action="home turn_off", target="",
+            parameters=dict(args))
+        monkeypatch.setitem(BUILTIN_TOOLS, "homeControl", spy)
+        monkeypatch.setattr(confirmation.ConfirmationStore, "consume_authorisation", lambda *a, **k: True)
+        assert run("homeControl", {"action": "turn_off"}, origin="chat").success is True
+        spy.ran.clear()
+        assert run("homeControl", {"action": "turn_off"}).success is False and spy.ran == []
+
     def test_nothing_it_does_joins_the_owners_journal_or_chat_steps(self, monkeypatch):
         recorded = []
         monkeypatch.setattr(registry, "get_journal", lambda: SimpleNamespace(record=lambda *a: recorded.append(a)))
@@ -263,6 +275,22 @@ def engine(mock_config, db, dialogue_memory, monkeypatch):
 
 
 @pytest.mark.unit
+class TestPersonality:
+    CFG = SimpleNamespace(personality="custom", personality_custom_text="I work at Acme.", wake_word="jarvis")
+
+    def test_what_the_owner_wrote_about_themselves_never_reaches_the_speaker(self):
+        from jarvis import personality
+        with request_scope(SATELLITE_ORIGIN):
+            assert "Acme" not in personality.bridge_voice(self.CFG)
+            assert personality.current(self.CFG) == (personality.DEFAULT_PERSONALITY, "")
+        assert "Acme" in personality.bridge_voice(self.CFG)
+
+    def test_a_built_in_character_is_kept(self):
+        from jarvis import personality
+        with request_scope(SATELLITE_ORIGIN):
+            assert personality.current(SimpleNamespace(personality="friendly"))[0] == "friendly"
+
+
 class TestLocalMode:
     def test_the_owners_memory_is_never_read(self, engine):
         engine.ask("what do you know about my dentist appointment this week please tell me")

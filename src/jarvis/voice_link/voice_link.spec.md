@@ -63,7 +63,7 @@ Transcription uses the dictation engine's Whisper model, so `dictation_enabled` 
 
 - **Tools**: `webSearch`, `getWeather`, `getTime`, `calculator` and `homeControl`. Conversation and general questions need no tool.
 - **Smart home**: lights only. Other devices are not found, listed, read or changed; "everything in the kitchen" means its lights.
-- **No confirmations.** An action that would ask for one is refused, because whoever answers may not be the owner. That includes changing more than ten lights at once and lights in `smarthome_confirm_devices`.
+- **No confirmations.** An action that would ask for one is refused, because whoever answers may not be the owner. An approval already given to the owner's request is not used either. That includes changing more than ten lights at once and lights in `smarthome_confirm_devices`.
 - **No personal memory.** The diary, the knowledge graph, the warm profile and `recallMemory` are not read, and nothing said through a satellite is written to them.
 
 It is derived from the request's origin (`request_scope`), so no caller passes it and none can forget it. A tool absent from it does not exist for the request, including one added later, by an extension or by an MCP server.
@@ -75,6 +75,7 @@ It is derived from the request's origin (`request_scope`), so no caller passes i
 | Local modes | The catalogue is the policy's: no MCP, router, planner, `toolSearchTool` or `stop` |
 | Codex and Claude | The tool snapshot is filtered, and no desktop record or foreground window is shared. `homeControl` still needs `smarthome_share_with_cloud` |
 | Smart home | `homeControl` sees `Registry.only(kinds)` |
+| Personality | The built-in ones apply. Custom text is withheld and the default is used, because the owner may have written personal details in it |
 | Pending confirmations | A question waiting for the owner is neither answered nor cleared by a satellite's "yes" or "no" |
 | The owner's follow-ups | Nothing a satellite does enters the desktop referents, the routine journal or the chat's steps |
 
@@ -94,7 +95,7 @@ Follow-ups work within one Home Assistant conversation. Each pair of device and 
 
 ## Voice
 
-`wanted_voice(cfg)`: `voice_link_voice` when it is a Kokoro or Piper voice Jarvis offers; otherwise the PC's Kokoro voice when `tts_engine` is `kokoro`; otherwise the PC's Piper voice. When its files are not on the PC, a Piper voice that is there speaks instead, and nothing is downloaded for it. `/api/status` lists the voices on the PC. The engine is separate from the PC's live one and has no voice outputs, so a render cannot sound at the PC or reach a cloud voice. Renders run one at a time, and the default voice loads when the link starts. Text over 3000 characters is cut at a sentence end.
+`wanted_voice(cfg)`: `voice_link_voice` when it is a Kokoro or Piper voice Jarvis offers; otherwise the PC's Kokoro voice when `tts_engine` is `kokoro`; otherwise the PC's Piper voice. When its files are not on the PC, a Piper voice that is there speaks instead, and nothing is downloaded for it. The same Piper voice stands in when Kokoro cannot load; only a PC with no Piper voice at all downloads its own then. `/api/status` lists the voices on the PC. The engine is separate from the PC's live one and has no voice outputs, so a render cannot sound at the PC or reach a cloud voice. Renders run one at a time, and the default voice loads when the link starts. Text over 3000 characters is cut at a sentence end.
 
 ## Home Assistant integration
 

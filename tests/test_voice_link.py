@@ -370,6 +370,14 @@ class TestWhichVoice:
         assert voices.LinkVoice(lambda: voice_cfg(voice_link_voice="kokoro:af_heart")).render("hi") is not None
         assert built[0]["engine"] == "piper"
 
+    def test_kokoros_stand_in_is_a_piper_voice_on_disk(self, monkeypatch):
+        self.piper = {"en_GB-alan-medium"}
+        built = []
+        monkeypatch.setattr(voices, "create_tts_engine", lambda **k: built.append(k) or PcVoice())
+        missing = next(key for key in voices.piper_voices() if key not in self.piper)
+        voices.LinkVoice(lambda: voice_cfg(voice_link_voice="kokoro:bm_george", tts_piper_voice=missing)).render("hi")
+        assert built[0]["kokoro_voice"] == "bm_george" and built[0]["piper_voice"] == "en_GB-alan-medium"
+
     @pytest.mark.parametrize("engine", ["elevenlabs", "kokoro", "piper"])
     def test_no_extension_voice_output_is_ever_attached(self, engine, monkeypatch):
         built = []

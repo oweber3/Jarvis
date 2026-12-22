@@ -650,13 +650,14 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
 
     if safety_req.tier in (SafetyTier.CONFIRM_VOICE, SafetyTier.CONFIRM_DIALOG):
         # An approved routine authorises each confirmed step once, for exactly the action it named.
-        authorised = consume_run_grant(
+        # A limited request never uses one: it was given to the owner's request.
+        authorised = policy is None and (consume_run_grant(
             safety_req.tool_name, safety_req.action, safety_req.target, safety_req.parameters,
             required_tier=safety_req.tier,
         ) or store.consume_authorisation(
             safety_req.tool_name, safety_req.action, safety_req.target, safety_req.parameters,
             required_tier=safety_req.tier,
-        )
+        ))
         if authorised:
             approval = safety_req
             debug_log(f"Tool '{name}' confirmed ({safety_req.tier.value}); proceeding to execute.", "safety")

@@ -46,8 +46,12 @@ def wanted_voice(cfg) -> str:
 def usable_voice(cfg, wanted: str = "") -> Optional[str]:
     """``wanted`` (or ``wanted_voice``) when its files are on this PC, else a Piper voice that is, else ``None``.
     Nothing is downloaded for a satellite."""
-    candidates = [wanted or wanted_voice(cfg), _pc_piper(cfg)]
-    candidates += [f"{PIPER}:{key}" for key in piper_voices()]
+    wanted = wanted or wanted_voice(cfg)
+    return wanted if _on_disk(wanted) else _piper_on_disk(cfg)
+
+
+def _piper_on_disk(cfg) -> Optional[str]:
+    candidates = [_pc_piper(cfg)] + [f"{PIPER}:{key}" for key in piper_voices()]
     return next((voice for voice in candidates if _on_disk(voice)), None)
 
 
@@ -85,7 +89,8 @@ class LinkVoice:
             debug_log(f"voice link speaks with {voice}", "voicelink")
             self._engine = create_tts_engine(
                 engine=engine, enabled=True, voice_outputs=(),
-                piper_voice=name if engine == PIPER else _pc_piper(cfg).partition(":")[2],
+                # With Kokoro this is its stand-in, so it is one that needs no download when there is any.
+                piper_voice=name if engine == PIPER else (_piper_on_disk(cfg) or _pc_piper(cfg)).partition(":")[2],
                 piper_length_scale=cfg.tts_piper_length_scale, piper_noise_scale=cfg.tts_piper_noise_scale,
                 piper_noise_w=cfg.tts_piper_noise_w,
                 kokoro_voice=name if engine == KOKORO else KOKORO_DEFAULT_VOICE,

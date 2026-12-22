@@ -53,12 +53,15 @@ def effective(value: Any, custom_text: Any) -> Tuple[str, str]:
 
 
 def current(cfg: Any) -> Tuple[str, str]:
-    """The active personality and its custom text: the last switch, otherwise the configuration."""
+    """The active personality and its custom text: the last switch, otherwise the configuration. A shared
+    speaker's request never gets the custom text, which the owner may have filled with personal details."""
+    from .tools.request_policy import current_policy
     with _lock:
         name = _override
     if name is None:
         name = getattr(cfg, "personality", DEFAULT_PERSONALITY)
-    return effective(name, getattr(cfg, "personality_custom_text", ""))
+    custom_text = "" if current_policy() is not None else getattr(cfg, "personality_custom_text", "")
+    return effective(name, custom_text)
 
 
 def assistant_name(cfg: Any) -> str:
