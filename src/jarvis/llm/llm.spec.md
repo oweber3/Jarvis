@@ -26,6 +26,8 @@ from jarvis.llm import (
     chat_with_messages,
     extract_text_from_response,
 )
+from jarvis.llm.backend import ChatEvent, TextDelta, ToolCall, ChatEnd, StreamError
+from jarvis.llm.errors import RequestCancelled
 ```
 
 Two interchangeable styles dispatch to the same backend:
@@ -37,8 +39,10 @@ Two interchangeable styles dispatch to the same backend:
 
 | Method | Returns | Contract |
 |--------|---------|----------|
-| `direct(model, system, user, *, timeout_sec, thinking, temperature, max_tokens)` | `Optional[str]` | Single-shot system+user. Returns assistant text, or `None` on timeout / error / empty content. `max_tokens` caps generation length — essential for small reasoning models on classification tasks. |
+| `direct(model, system, user, timeout_sec, thinking, temperature, max_tokens, *, cancel=None)` | `Optional[str]` | Single system and user prompt with an optional generation cap. Empty content gives `None`. Without a Stop signal, failures also give `None`. With a signal, timeout and connection failures propagate. |
 | `streaming(model, system, user, *, on_token, timeout_sec, thinking)` | `Optional[str]` | Streams tokens via `on_token`; returns the concatenated full text or `None` if no content was produced. |
+| `stream_chat(model, messages, *, cancel=None, timeout_sec=30, extra_options=None, tools=None, thinking=False)` | `Generator[ChatEvent, None, None]` | Arbitrary messages with the same request options as `chat`. Yields text, complete tool calls and a final response. Failures raise. |
+| `chat_cancellable(model, messages, cancel, timeout_sec=30, extra_options=None, tools=None, thinking=False)` | `Optional[Dict]` | Consumes `stream_chat` and returns the final response with the failure handling of `chat`. |
 | `chat(model, messages, *, timeout_sec, extra_options, tools, thinking)` | `Optional[Dict]` | Arbitrary messages array. Returns the raw response dict so callers (today: the reply engine) can inspect `content` and `tool_calls`. Raises `ToolsNotSupportedError` when the model rejects native tools. Re-raises `requests.ConnectionError` so callers can distinguish "server unreachable" from a transient HTTP failure. |
 | `embed(text, model, *, timeout_sec)` | `Optional[List[float]]` | Vector embedding. Returns `None` on error or when the runtime does not expose embeddings. |
 | `supports_images(model)` | `bool` | Whether the model can see images on chat messages. The `LLMBackend` default is `False`, so images are never sent where they would be rejected or ignored. `OllamaBackend` reads the model's `capabilities` from `POST /api/show` (`vision`) once per server and model; an unreachable server or unknown model answers `False` and is asked again next time. `OpenAICompatibleBackend` keeps the default. |
@@ -56,16 +60,23 @@ When a model rejects the `tools` parameter (Ollama returns HTTP 400 in that case
 
 ### Streaming
 
-Each backend parses its own stream format internally (Ollama JSONL, OpenAI SSE). The public `on_token(str)` contract is identical across backends.
+`streaming` is the text-only `on_token(str)` interface. For arbitrary messages, `stream_chat` starts on the first iteration. A successful stream produces these events in order.
+
+1. Zero or more `TextDelta(text)` events as assistant content arrives. Concatenating the pieces gives exactly `response["message"]["content"]`, including whitespace. Only complete UTF-8 lines are decoded. Separate reasoning fields (`thinking` and `reasoning_content`) and native tool arguments never become text events.
+2. Zero or more `ToolCall(call)` events after the complete set has been parsed successfully. Fragments are grouped by index, with position used for unindexed fragments. Unindexed complete native calls remain distinct. Each call has a function name and dictionary arguments. The model layer never executes a call.
+3. Exactly one `ChatEnd(response)`. Its `message` contains the joined content (an empty string for a successful empty answer), reasoning fields and any assembled `tool_calls`. The response keeps provider metadata, including Ollama's closing fields or the OpenAI-compatible completion's finish reason and usage when supplied.
+
+Ollama completes with `done: true`. An OpenAI-compatible SSE stream completes with `data: [DONE]`. A server returning a single JSON completion is read as one answer. Missing completion markers, malformed model data, reported model errors and incomplete tool arguments raise `StreamError`. A failure can follow text already yielded. It never produces a successful end or releases partial calls.
+
+`stream_chat` raises `requests.Timeout` for an expired whole-call deadline, `requests.ConnectionError` for a transport failure, `ToolsNotSupportedError` for HTTP 400 with tools and `requests.HTTPError` for other HTTP failures. Neither request nor response content belongs in diagnostics.
 
 ### Cancelling a chat call
 
-`chat_cancellable(model, messages, cancel, ...)` is `chat` that ends with `RequestCancelled` as soon as the `cancel` event is set; with the event already set it never contacts the server. `RequestCancelled` is a `BaseException`, so the reply engine's `except Exception` guards cannot swallow a Stop.
+`stream_chat`, `chat_cancellable` and `direct` accept a per-request `threading.Event`. A pre-set signal prevents contact with the server. Stop raises `RequestCancelled`, a `BaseException` that ordinary `except Exception` guards cannot swallow. No further events are delivered, even if a later piece or end is already buffered.
 
-- `OllamaBackend` streams the request (`/api/chat` with `stream: true`) on a helper thread and puts the pieces back together as the single response `chat` returns: the content and thinking joined, the tool calls collected, the closing chunk's fields kept. `timeout_sec` bounds the whole call, as it does for `chat`; failures map as in `chat` (a timeout or server error gives `None`, an unreachable server raises, a model that rejects `tools` raises `ToolsNotSupportedError`). On cancel the connection is closed with a reset at once, which makes Ollama stop generating, and the caller is released without waiting for the helper thread.
-- Every other backend inherits the default, which cannot drop a request already sent: it runs `chat` on a helper thread and stops waiting for it, so the caller is free at once and the server finishes its answer for nobody.
+Both backends own one connection per HTTP request. The caller reads it. A watcher closes the connection within 0.5 seconds of Stop, including during TLS negotiation, before response headers, mid-read or while the consumer is paused. This signals the server to stop generation. The watcher also enforces the deadline while data keeps arriving and is joined on exit. Consumers leaving a stream early must close the iterator. The transport is released before tool and end events.
 
-Only the reply engine's chat call uses it, and only for a request that has a Stop signal (`reply/reply.spec.md`, Stopping a reply); every other call is unchanged.
+`direct` uses a single JSON response (`stream: false`) and checks the same signal for each Ollama reasoning attempt. With a signal, it raises `requests.Timeout` or `requests.ConnectionError` for those failures. `chat_cancellable` returns `None` for timeouts, invalid streams and ordinary HTTP failures. Connection failures and tool rejection propagate. The reply engine uses `chat_cancellable` for requests with a Stop signal (see `reply/reply.spec.md`, Stopping a reply).
 
 ### Embeddings
 
@@ -147,7 +158,7 @@ The migration in `_migrate_config` runs once when `_config_version < 2`:
 ### OpenAI-compatible (`OpenAICompatibleBackend`)
 
 - Endpoints: `POST /chat/completions`, `POST /embeddings`, `GET /models`.
-- Streaming: Server-Sent Events. Lines start with `data:` and an empty payload terminator is `data: [DONE]`. Comment lines (`: ping`) and malformed payloads are skipped.
+- Server-Sent Events use `data:` lines and end with `data: [DONE]`. Both streaming methods skip comments (`: ping`). The text-only `streaming` method skips malformed payloads. `stream_chat` requires valid completion data and assembles choice zero.
 - Tool calls: native `tools` parameter; OpenAI returns `tool_calls[*].function.arguments` as a JSON-encoded string. The backend decodes them to a dict so the reply engine sees a single shape.
 - Response normalisation: `_normalise_response` lifts `choices[0].message` to top-level `message` so callers do not branch on provider. Servers that already return Ollama-shaped responses pass through unchanged.
 - `extra_options` lifts sampling fields (`temperature`, `max_tokens`, `top_p`, `stop`, …) to the payload root and silently drops Ollama-only knobs (`keep_alive`, `num_ctx`, `num_predict`, `think`) that have no equivalent in the OpenAI shape.

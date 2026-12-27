@@ -5,17 +5,29 @@ servers like LM Studio / oMLX) implements this ABC. Callers obtain an instance v
 ``jarvis.llm.get_llm_backend(settings)`` and never construct backends
 directly so the chosen runtime can swap based on user config.
 
-The method signatures intentionally mirror the function-style helpers
-(``call_llm_direct``, ``call_llm_streaming``, ``chat_with_messages``)
-so the two styles are interchangeable: each helper takes ``base_url``
-plus the same args and forwards to the matching backend method.
+The object interface also provides streamed chat events and a per-request
+Stop signal for chat and direct calls.
 """
 
 from __future__ import annotations
-import threading
-from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, List, Optional
 
+import http.client
+import json
+import select
+import socket
+import ssl
+import threading
+import time
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Generator, Iterator, List, Optional
+from urllib.parse import urlsplit
+
+import requests
+
+from ..debug import debug_log
 from .errors import RequestCancelled
 
 
@@ -78,6 +90,233 @@ class ToolsNotSupportedError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class TextDelta:
+    text: str
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    call: Dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ChatEnd:
+    response: Dict[str, Any]
+
+
+ChatEvent = TextDelta | ToolCall | ChatEnd
+
+
+class StreamError(Exception):
+    """The server failed to produce a complete, valid chat stream."""
+
+
+_STOP_POLL_SEC = 0.025
+
+
+def _check_request(cancel: Optional[threading.Event], deadline: float) -> None:
+    if cancel is not None and cancel.is_set():
+        debug_log("LLM request cancelled", "llm")
+        raise RequestCancelled()
+    if time.monotonic() >= deadline:
+        raise requests.Timeout("LLM request timed out")
+
+
+def _connect(host: str, port: int, cancel: Optional[threading.Event], deadline: float) -> socket.socket:
+    """Wait for TCP in short intervals so even a pending Windows connect can be stopped."""
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for family, kind, proto, _, address in addresses:
+        _check_request(cancel, deadline)
+        try:
+            sock = socket.socket(family, kind, proto)
+        except OSError:
+            continue
+        try:
+            sock.setblocking(False)
+            try:
+                sock.connect(address)
+            except BlockingIOError:
+                while True:
+                    _check_request(cancel, deadline)
+                    _, ready, failed = select.select([], [sock], [sock], _STOP_POLL_SEC)
+                    if ready or failed:
+                        break
+                error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if error:
+                    raise OSError(error, "Could not connect to model server")
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(max(0, deadline - time.monotonic()))
+            return sock
+        except OSError:
+            sock.close()
+        except BaseException:
+            sock.close()
+            raise
+    raise requests.ConnectionError("Could not connect to model server")
+
+
+def _watch_request(sock: socket.socket, finished: threading.Event,
+                   cancel: Optional[threading.Event], deadline: float) -> None:
+    """Interrupt a blocked read, including before headers or while the consumer is paused."""
+    while not finished.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or (cancel is not None and cancel.is_set()):
+            # HTTPResponse holds a file reference even after HTTPConnection has forgotten the
+            # socket. Shutdown wakes POSIX reads. Windows also needs the handle closed to wake
+            # a timed read. Detach transfers ownership so cleanup cannot close a reused handle.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                handle = sock.detach()
+                if handle != -1:
+                    socket.close(handle)
+            except OSError:
+                pass
+            return
+        finished.wait(min(_STOP_POLL_SEC, remaining) if cancel is not None else remaining)
+
+
+@contextmanager
+def _post(url: str, payload: Dict[str, Any], headers: Dict[str, str],
+          cancel: Optional[threading.Event], deadline: float) -> Iterator[http.client.HTTPResponse]:
+    """One request on the caller's thread. Only the deadline and Stop watcher run separately."""
+    _check_request(cancel, deadline)
+    target = urlsplit(url)
+    if target.scheme not in {"http", "https"} or not target.hostname:
+        raise requests.ConnectionError("Invalid LLM address")
+    context = ssl.create_default_context() if target.scheme == "https" else None
+    if context is not None:
+        connection = http.client.HTTPSConnection(target.hostname, target.port, context=context)
+    else:
+        connection = http.client.HTTPConnection(target.hostname, target.port)
+    path = target.path + ("?" + target.query if target.query else "")
+    body = json.dumps(payload, allow_nan=False).encode("utf-8")
+    _check_request(cancel, deadline)
+    finished = threading.Event()
+    try:
+        connection.sock = _connect(connection.host, connection.port, cancel, deadline)
+        if context is not None:
+            connection.sock = context.wrap_socket(connection.sock, server_hostname=connection.host,
+                                                  do_handshake_on_connect=False)
+        _check_request(cancel, deadline)
+        watcher = threading.Thread(target=_watch_request, args=(connection.sock, finished, cancel, deadline),
+                                   name="llm-request-watch", daemon=True)
+        watcher.start()
+        try:
+            if context is not None:
+                connection.sock.do_handshake()
+            _check_request(cancel, deadline)
+            connection.request("POST", path, body=body, headers=headers)
+            with connection.getresponse() as response:
+                if response.status == 400 and payload.get("tools"):
+                    raise ToolsNotSupportedError("Model rejected native tools (HTTP 400)")
+                if response.status != 200:
+                    status = requests.Response()
+                    status.status_code = response.status
+                    raise requests.HTTPError(f"LLM HTTP error (status {response.status})", response=status)
+                yield response
+        finally:
+            finished.set()
+            watcher.join()
+    except Exception as exc:
+        # An interrupted socket can surface as EOF, a protocol error or a failed read.
+        _check_request(cancel, deadline)
+        if isinstance(exc, requests.RequestException):
+            raise
+        if isinstance(exc, TimeoutError):
+            raise requests.Timeout("LLM request timed out") from None
+        if isinstance(exc, (OSError, http.client.HTTPException)):
+            raise requests.ConnectionError(type(exc).__name__) from None
+        if isinstance(exc, (ValueError, RecursionError)):
+            raise StreamError("Invalid model response") from None
+        raise
+    finally:
+        connection.close()
+    _check_request(cancel, deadline)
+
+
+def _stream_json(data: bytes | str) -> Any:
+    """Use strict UTF-8 and JSON, including for a tool's encoded arguments."""
+    def invalid_number(value: str) -> None:
+        raise StreamError("Invalid JSON number")
+
+    text = data.decode("utf-8") if isinstance(data, bytes) else data
+    return json.loads(text, parse_constant=invalid_number)
+
+
+class _StreamMessage:
+    """Collect only visible content, separate reasoning and complete native tool calls."""
+
+    def __init__(self) -> None:
+        self.parts: Dict[str, List[str]] = {"content": []}
+        self.calls: Dict[int, Dict[str, Any]] = {}
+
+    def add(self, message: Dict[str, Any]) -> Iterator[TextDelta]:
+        if not isinstance(message, dict) or message.get("role") not in (None, "", "assistant"):
+            raise StreamError("Invalid message")
+        for field in ("content", "thinking", "reasoning_content"):
+            value = message.get(field)
+            if value is not None:
+                if not isinstance(value, str):
+                    raise StreamError("Invalid message field")
+                self.parts.setdefault(field, []).append(value)
+        calls = message.get("tool_calls")
+        if calls is not None:
+            if not isinstance(calls, list):
+                raise StreamError("Invalid tool calls")
+            for position, call in enumerate(calls):
+                self._add_call(position, call)
+        if message.get("content"):
+            yield TextDelta(message["content"])
+
+    def _add_call(self, position: int, delta: Dict[str, Any]) -> None:
+        if not isinstance(delta, dict) or not isinstance(delta.get("function", {}), dict):
+            raise StreamError("Invalid tool call")
+        function = delta.get("function", {})
+        arguments = function.get("arguments")
+        # Ollama also sends complete, unindexed calls in separate messages.
+        default = len(self.calls) if isinstance(arguments, dict) and function.get("name") else position
+        index = delta.get("index", function.get("index", default))
+        if type(index) is not int or index < 0:
+            raise StreamError("Invalid tool index")
+        call = self.calls.setdefault(index, {"function": {}})
+        target = call["function"]
+        if "type" in delta:
+            if delta["type"] != "function":
+                raise StreamError("Invalid tool type")
+            call["type"] = "function"
+        for source, dest, key in ((delta, call, "id"), (function, target, "name")):
+            value = source.get(key)
+            if value is not None:
+                if not isinstance(value, str):
+                    raise StreamError("Invalid tool field")
+                dest[key] = dest.get(key, "") + value
+        if isinstance(arguments, dict) and "arguments" not in target:
+            target["arguments"] = arguments
+        elif isinstance(arguments, str) and isinstance(target.get("arguments", []), list):
+            target.setdefault("arguments", []).append(arguments)
+        elif arguments is not None:
+            raise StreamError("Invalid tool arguments")
+
+    def finish(self) -> Dict[str, Any]:
+        message = {"role": "assistant", **{key: "".join(parts) for key, parts in self.parts.items()}}
+        if self.calls:
+            calls = [self.calls[index] for index in sorted(self.calls)]
+            for call in calls:
+                function = call["function"]
+                arguments = function.get("arguments")
+                if isinstance(arguments, list):
+                    arguments = _stream_json("".join(arguments))
+                if not function.get("name", "").strip() or not isinstance(arguments, dict):
+                    raise StreamError("Incomplete tool call")
+                function["arguments"] = arguments
+            message["tool_calls"] = calls
+        return message
+
+
 class LLMBackend(ABC):
     """Common interface for local LLM runtimes.
 
@@ -86,6 +325,20 @@ class LLMBackend(ABC):
     ``/chat/completions``) and for
     normalising responses into the formats described per-method.
     """
+
+    _chat_url: str
+
+    def _headers(self) -> Dict[str, str]:
+        return {"Content-Type": "application/json"}
+
+    def _direct_json(self, payload: Dict[str, Any], timeout_sec: float,
+                     cancel: Optional[threading.Event]) -> Dict[str, Any]:
+        if cancel is None:
+            with requests.post(self._chat_url, json=payload, headers=self._headers(), timeout=timeout_sec) as resp:
+                resp.raise_for_status()
+                return resp.json()
+        with _post(self._chat_url, payload, self._headers(), cancel, time.monotonic() + timeout_sec) as response:
+            return json.load(response)
 
     @abstractmethod
     def direct(
@@ -97,11 +350,14 @@ class LLMBackend(ABC):
         thinking: bool = False,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        *,
+        cancel: Optional[threading.Event] = None,
     ) -> Optional[str]:
-        """Single-shot system+user prompt; returns the assistant text or
-        ``None`` on timeout / error / empty response. Pass ``max_tokens``
-        to cap the generation length — essential for small reasoning
-        models that otherwise loop endlessly on classification tasks."""
+        """Return the single answer or None for empty content or failure.
+
+        With a Stop signal, cancellation, timeout and connection errors propagate.
+        Pass ``max_tokens`` to cap generation on classification tasks.
+        """
 
     @abstractmethod
     def streaming(
@@ -139,6 +395,48 @@ class LLMBackend(ABC):
         model rejects the ``tools`` parameter so the caller can fall
         back to text-based tool calling without losing the turn."""
 
+    @abstractmethod
+    def _chat_payload(self, chat_model, messages, extra_options, tools, thinking) -> Dict[str, Any]:
+        """Build the provider's chat body, including its generation and residency options."""
+
+    @abstractmethod
+    def _read_chat_stream(self, response: http.client.HTTPResponse) -> Iterator[TextDelta | ChatEnd]:
+        """Parse provider frames and end only on the protocol's completion marker."""
+
+    def stream_chat(
+        self,
+        chat_model: str,
+        messages: List[Dict[str, Any]],
+        *,
+        cancel: Optional[threading.Event] = None,
+        timeout_sec: float = 30.0,
+        extra_options: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        thinking: bool = False,
+    ) -> Generator[ChatEvent, None, None]:
+        """Yield visible text, complete tool calls and a final response. Close when leaving early."""
+        deadline = time.monotonic() + timeout_sec
+        _check_request(cancel, deadline)
+        payload = self._chat_payload(chat_model, messages, extra_options, tools, thinking)
+        payload["stream"] = True
+        with _post(self._chat_url, payload, self._headers(), cancel, deadline) as response:
+            for event in self._read_chat_stream(response):
+                if isinstance(event, ChatEnd):
+                    break
+                _check_request(cancel, deadline)
+                yield event
+                _check_request(cancel, deadline)
+            else:
+                raise StreamError("Model stream ended before completion")
+
+        for call in event.response["message"].get("tool_calls", []):
+            # Consumers can prepare arguments for execution without changing the final answer.
+            tool = ToolCall(deepcopy(call))
+            _check_request(cancel, deadline)
+            yield tool
+        _check_request(cancel, deadline)
+        yield event
+
     def chat_cancellable(
         self,
         chat_model: str,
@@ -149,33 +447,22 @@ class LLMBackend(ABC):
         tools: Optional[List[Dict[str, Any]]] = None,
         thinking: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """``chat`` that ends with :class:`RequestCancelled` once ``cancel`` is set.
-
-        This default cannot drop the request already sent: it runs ``chat`` on a helper thread and stops
-        waiting for it, so the caller is free at once and the server finishes its answer for nobody. A
-        backend that can close its request overrides this to stop the server's work too.
-        """
-        if cancel.is_set():
-            raise RequestCancelled()
-        outcome: Dict[str, Any] = {}
-        finished = threading.Event()
-
-        def run() -> None:
-            try:
-                outcome["value"] = self.chat(chat_model, messages, timeout_sec=timeout_sec,
-                                             extra_options=extra_options, tools=tools, thinking=thinking)
-            except BaseException as exc:  # handed to the waiting caller below
-                outcome["error"] = exc
-            finally:
-                finished.set()
-
-        threading.Thread(target=run, daemon=True, name="llm-chat-cancellable").start()
-        while not finished.wait(0.1):
-            if cancel.is_set():
-                raise RequestCancelled()
-        if "error" in outcome:
-            raise outcome["error"]
-        return outcome.get("value")
+        """Consume the stream with the return value and failure policy of chat."""
+        try:
+            for event in self.stream_chat(chat_model, messages, cancel=cancel, timeout_sec=timeout_sec,
+                                          extra_options=extra_options, tools=tools, thinking=thinking):
+                if isinstance(event, ChatEnd):
+                    return event.response
+        except requests.Timeout:
+            print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
+        except requests.ConnectionError:
+            print("  ❌ LLM connection error", flush=True)
+            raise
+        except requests.HTTPError as exc:
+            print(f"  ❌ LLM HTTP error (status {exc.response.status_code})", flush=True)
+        except StreamError:
+            debug_log("Incomplete or invalid model stream", "llm")
+        return None
 
     @abstractmethod
     def embed(
