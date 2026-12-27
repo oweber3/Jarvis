@@ -4,7 +4,7 @@ Jarvis speaks replies with one of three local engines. Every engine runs on this
 
 | File | Holds |
 |------|-------|
-| `tts.py` | `PiperTTS` (the streaming player), `KokoroTTS`, `ChatterboxTTS`, `create_tts_engine`, speech text preprocessing |
+| `tts.py` | `Utterance`, the shared speaking queue, `PiperTTS` (the streaming player), `KokoroTTS`, `ChatterboxTTS`, `create_tts_engine`, speech text preprocessing |
 | `kokoro.py` | Kokoro model files, voices, ONNX session and synthesis |
 | `piper_voices.py`, `piper_voices.json` | The pinned catalogue of English Piper voices |
 | `model_download.py` | `download_verified`, shared by both engines |
@@ -19,6 +19,7 @@ The voice is plain config, so anything that names a voice (Settings, a personali
 | `tts_engine` | `piper` | `piper`, `kokoro` or `chatterbox`; any other value loads as `piper` |
 | `tts_piper_voice` | `en_GB-alan-medium` | A catalogued Piper voice id; an unknown id loads as the default |
 | `tts_piper_length_scale` | `0.65` | Piper speed (below 1.0 faster) |
+| `tts_piper_sentence_silence` | `0.2` | Seconds of added silence between Piper sentences, kept within 0..2 |
 | `tts_piper_model_path` | none | A Piper voice file of the user's own; wins over `tts_piper_voice` |
 | `tts_kokoro_voice` | `bm_george` | One of `KOKORO_VOICES`; an unknown id loads as the default |
 | `tts_kokoro_speed` | `1.0` | Kokoro speed, kept within 0.5..2.0 |
@@ -26,18 +27,32 @@ The voice is plain config, so anything that names a voice (Settings, a personali
 
 Piper is the default for everyone. Nothing changes the engine or a default because of the hardware Jarvis runs on.
 
+## Utterances
+
+All three engines expose `open_utterance(completion_callback=None, duration_callback=None, first_audio_callback=None)`. It returns an `Utterance` with one place in the queue. Replies play in the order they open. A producer must finish or cancel its handle, including when it has no text.
+
+- `append(sentence)` supplies one complete sentence. The engine applies the same link and Markdown preprocessing to each submission and ignores blank text. The speaking thread can synthesise and play the first sentence immediately. When the producer pauses, the thread waits for more text and the audio callback supplies silence. The reply stays open and speaking.
+- `finish()` seals the input. Queued audio drains in order. Finishing an empty utterance completes it without opening a device or announcing speech.
+- `cancel()` silences just this utterance, including after `finish()` while it is still draining. It discards queued text, aborts playback and suppresses completion. Further appends after finish, cancellation or a terminal error have no effect. Repeating finish or cancel is harmless.
+- `speak(text, ...)` takes the same callbacks, opens one utterance, appends the whole text and finishes it. Blank requests and a disabled engine stay silent and invoke no callbacks.
+- `interrupt()` cancels the current and all waiting replies, including any waiting for a voice to load. Every utterance owns a cancellation signal that stays set. A later reply starts independently. `stop()` also wakes and retires the worker. If synthesis outlasts the bounded join, the engine accepts no more speech until that worker exits.
+
+The first-audio callback runs once when playback starts. The duration callback reports the total length of synthesised audio once, including configured pauses and the PC lead-in, excluding time waiting for the producer or synthesiser. Completion runs once after playback ends or a non-cancellation failure closes the reply. Callbacks run outside queue and device locks. An interrupted reply cannot open the listener's follow-up window through completion.
+
+`utterance.spoken_text` records preprocessed submissions as their first samples reach an audible output. `get_last_spoken_text()` returns the text of the most recent utterance to reach an output. A new submission waiting in the synthesiser, the PC buffer or a cancelled queue contributes nothing. The unit of echo tracking is one append, including the single submission made by `speak`. There is no word alignment within a submission.
+
 ## Engines
 
-- **Piper** (`PiperTTS`): synthesis yields one chunk per sentence and playback starts with the first chunk while the rest are synthesised. The player owns ducking, interruption, duration reporting, voice levels and extra voice outputs (`extensions/extensions.spec.md`, Voice outputs).
+- **Piper** (`PiperTTS`): synthesis yields one chunk per sentence and playback starts with the first chunk while the rest are synthesised. Piper inserts the configured silence between non-empty chunks, including across appends, with no initial or trailing gap. The same samples reach the PC, extra voice outputs and `render`. Each utterance uses one playback stream and one selection of extra voice output (`extensions/extensions.spec.md`, Voice outputs). Ducking, interruption, timing and voice levels apply across all its sentences.
 - **Kokoro** (`KokoroTTS`, a `PiperTTS` with a different voice loader): Kokoro-82M v1.0 on ONNX Runtime, using Piper's bundled espeak-ng for phonemes. It adds no Python package and no PyTorch. `KokoroVoice.synthesize` has the shape of `PiperVoice.synthesize`, so the same player streams it, with the same ducking, interruption and voice outputs.
-- **Chatterbox** (`ChatterboxTTS`): voice cloning on PyTorch, synthesising the whole reply before playing. It feeds no voice outputs. The Settings row for the recording says to clone only your own voice or someone's who has consented.
+- **Chatterbox** (`ChatterboxTTS`): voice cloning on PyTorch, synthesising and playing one submission at a time. It feeds no extra voice outputs. The Settings row for the recording says to clone only your own voice or someone's who has consented.
 
-**Starting.** The daemon starts the engine once the voice listener's microphone check is over, on the starting thread, while Whisper loads on the listener's thread (`listening/listening.spec.md`, Startup & Model Warmup). `start` loads the voice and warms any voice outputs before the speaking thread runs. The listener can be ready before the voice is, so a reply can arrive while `start` is still loading: its own lazy start in `speak` waits for that start to finish (one start lock per engine) and then queues the reply. The voice is never loaded or warmed twice and only one speaking thread exists.
+**Starting.** The daemon starts the engine once the voice listener's microphone check is over, on the starting thread, while Whisper loads on the listener's thread (`listening/listening.spec.md`, Startup & Model Warmup). `start` loads the voice and warms any voice outputs before the speaking thread runs. The listener can be ready before the voice is. Opening a reply reserves its place in the queue before waiting for a start already in progress or starting the engine lazily. The start lock ensures concurrent requests share one load, one warm-up and one speaking thread.
 
 ### Kokoro
 
 - Only English voices are offered (`a` American and `b` British; espeak voices `en-us` and `en`), matching the reply engine's English-only instruction, which applies to every engine.
-- The first sentence of a reply is synthesised clause by clause, so speech starts once its first clause is ready; later sentences are synthesised whole while earlier ones play. A window longer than the model's 509 tokens is split at clause, then word, boundaries without dropping text.
+- The first sentence of an utterance is synthesised clause by clause, so speech starts once its first clause is ready. Later sentences, including separate appends, are synthesised whole while earlier ones play. A window longer than the model's 509 tokens is split at clause, then word, boundaries without dropping text.
 - The model's padding silence is cut to 30 ms before and 50 ms after the speech, then a pause is added: 0.15 s after a sentence, 0.06 s after a clause spoken on its own.
 - With `tts_kokoro_device` `gpu` the ONNX session uses the graphics card when the installed ONNX Runtime offers `CUDAExecutionProvider` (the `onnxruntime-gpu` build with the CUDA 12 libraries), otherwise the processor; `cpu` always uses the processor; when ONNX Runtime moves a session to the processor after a failed CUDA run, the warm-up notices and Kokoro reports the processor; a CUDA session that fails to start falls back to the processor. A short warm-up run at load keeps the first reply from paying the first-run set-up.
 - **Never mute.** When Kokoro cannot speak (its files are not downloaded, ONNX Runtime or the model fails to load), `KokoroTTS` loads Piper instead, prints the reason and that Piper is speaking, and records it in `fallback_reason`; `engine_in_use` says which engine is loaded. Synthesis failing while speaking (for example the graphics card running out of memory) does the same: before any audio of the reply, Piper speaks the whole reply; after some audio the reply ends there; later replies use Piper. A model that fails to load is checked against its SHA-256 and a damaged file is removed, so it downloads again on the next start.
@@ -66,8 +81,8 @@ espeak-ng's voice is process-wide. Kokoro's phonemising holds a lock, but Piper'
 
 ## Logging
 
-`debug_log` (category `tts`) records: engine loads and their device, Kokoro fallbacks, downloads accepted or rejected (never the file contents), first audio latency, and preview renders. Reply text is never logged.
+`debug_log` (category `tts`) records engine loads and their device, Kokoro fallbacks, download outcomes, first audio latency, playback duration, cancellations, failures and preview renders. Reply text and downloaded file contents are never logged.
 
 ## Tests
 
-`tests/test_kokoro_tts.py` (fake ONNX session; one test uses the real model when downloaded, or the folder in `JARVIS_TEST_KOKORO_DIR`), `tests/test_voice_downloads.py`, `tests/test_voice_preview.py`, `tests/test_config_voice.py`, `tests/test_settings_voice.py`, plus the Piper player suites `tests/test_piper_tts.py` and `tests/test_tts_voice_outputs.py`.
+`tests/test_tts_utterance.py` advances a fake audio device block by block to check timing, echo text, cancellation, callbacks and fallback. The other player suites are `tests/test_piper_tts.py`, `tests/test_tts_voice_outputs.py`, `tests/test_tts_interrupt.py`, `tests/test_tts_concurrent_start.py` and `tests/test_voice_latency.py`. Voice loading, settings and previews are covered by `tests/test_kokoro_tts.py` (fake ONNX session and one optional downloaded-model test), `tests/test_voice_downloads.py`, `tests/test_voice_preview.py`, `tests/test_config_voice.py` and `tests/test_settings_voice.py`.
