@@ -558,10 +558,8 @@ class Settings:
     # Where the speaker stands, for its weather. Blank: Jarvis asks, and never assumes this PC's place.
     voice_link_location: str = ""
 
-    # Opt-in web chat (see src/jarvis/webchat/webchat.spec.md): chats grouped into projects, shown in the
-    # desktop app from a page the daemon serves on the loopback interface only. Off by default.
+    # Desktop appearance and preferred port for the loopback chat.
     appearance: str = "dark"
-    web_chat_enabled: bool = False
     web_chat_port: int = 8766
 
 
@@ -829,6 +827,9 @@ def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
 
     # Get current migration version (0 if not set = pre-migration config)
     migration_version = cfg_json.get("_config_version", 0)
+    if "web_chat_enabled" in cfg_json:
+        cfg_json.pop("web_chat_enabled")
+        modified = True
 
     # Migration v1: tts_engine "system" -> "piper"
     # Piper is now the default TTS with auto-download support.
@@ -988,7 +989,8 @@ def read_migrated_config(path: Path) -> Dict[str, Any]:
     """Read and upgrade the same revision under the writer lock."""
     from .credentials import SECRET_KEYS
     data = _load_json(path)
-    if not data or (data.get("_config_version", 0) >= 7 and not data.keys() & set(SECRET_KEYS)):
+    if not data or (data.get("_config_version", 0) >= 7 and "web_chat_enabled" not in data
+                    and not data.keys() & set(SECRET_KEYS)):
         return data
     try:
         with _config_lock(path):
@@ -1257,7 +1259,6 @@ def get_default_config() -> Dict[str, Any]:
         "voice_link_voice": "",
         "voice_link_location": "",
         "appearance": "dark",
-        "web_chat_enabled": False,
         "web_chat_port": 8766,
         # Database & Storage
         "db_path": _default_db_path(),
@@ -1817,7 +1818,6 @@ def load_settings() -> Settings:
         voice_link_voice=_text(merged.get("voice_link_voice"), ""),
         voice_link_location=_text(merged.get("voice_link_location"), ""),
         appearance=appearance_choice(merged.get("appearance")),
-        web_chat_enabled=merged.get("web_chat_enabled") is True,
         web_chat_port=_port(merged.get("web_chat_port"), defaults["web_chat_port"]),
         fast_commands_enabled=bool(merged.get('fast_commands_enabled', True)),
         fast_commands_locales=[locale.casefold().replace('_', '-').split('-')[0]

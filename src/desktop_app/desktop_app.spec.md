@@ -28,7 +28,6 @@ src/desktop_app/
 ├── repository.py        # Repository slug and pre-filled issue-report links
 ├── report_filter.py     # The part of a log an issue report may carry (no conversation)
 ├── diary_dialog.py      # End-of-session diary update dialog
-├── chat_window.py       # Text chat interface (see chat_window.spec.md)
 ├── web_chat_window.py   # Window around the web chat page (see jarvis/webchat/webchat.spec.md)
 ├── web_chat_theme.py    # Writes the web chat page's palette from themes.py
 ├── phone_access_dialog.py # Phone pairing and paired phones (see jarvis/remote/remote.spec.md)
@@ -122,8 +121,7 @@ The central controller that manages:
 | **SettingsWindow** | Auto-generated config editor with tabbed categories |
 | **SetupWizard** | First-run configuration (Ollama, models, profile) |
 | **DictationHistoryWindow** | Scrollable list of past dictations with copy/delete/clear actions |
-| **ChatWindow** | Text chat interface alongside voice; shares one conversation with the voice path and is enabled only while the daemon is running (see `chat_window.spec.md`) |
-| **WebChatWindow** | The web chat (projects, model picker) in an embedded browser on the page the daemon serves on the loopback interface; opened by the tray's `Open Chat` entry while `web_chat_enabled` is on, in place of `ChatWindow`. Shows a status page while the daemon is not running, and loads the page only after the server proves it is this run's Jarvis server (see `jarvis/webchat/webchat.spec.md`) |
+| **WebChatWindow** | **Open Chat** opens the embedded chat page on a verified loopback port. A status page explains setup, stopped listening and load failures (see `jarvis/webchat/webchat.spec.md`). |
 | **PhoneAccessDialog** | `Phone Access…` in the tray: turn phone access on, pair a phone with a one-time code, list and remove paired phones. Works on the shared device files, so it needs no daemon IPC (see `jarvis/remote/remote.spec.md`) |
 
 ### Activity log and downloads
@@ -240,7 +238,7 @@ it must run on the main thread.
 
 ### Starting, stopping and the status poll
 
-- **Settings read at each start**: `start_daemon` reads `web_chat_enabled` and `web_chat_port` again, so after Settings and the tray's "Restart Jarvis now" the `Open Chat` entry opens the web chat on the port the new daemon serves (or the classic chat when it is off). A web chat window on a port no longer served is closed.
+- **Settings read at each start**. `start_daemon` reads the preferred `web_chat_port`. An open chat follows the new verified port when the daemon restarts.
 - **One stop at a time**: `stop_daemon` pumps Qt events while it waits for the daemon to save its diary, so Stop or Quit can be clicked again meanwhile; a second stop while one is in progress is ignored. The wait works on the process or thread it started stopping, even if a slot run by the event pump clears the tray's reference to it.
 - **What the daemon does on a stop**: a stop request (stdin closed or `SHUTDOWN` in subprocess mode, `request_stop()` in bundled mode) wakes the daemon's idle loop at once. It stops phone access, the scheduler, the web chat, gestures, dictation and the voice listener, waits up to 5 s for a running chat request, saves the diary (bounded by `SHUTDOWN_DIARY_TIMEOUT_SEC`), then stops the voice engine, the MCP runtime and the reply bridge side by side, since each owns its own child process or thread. That step waits longer than the slowest one's own worst case (the MCP runtime's `SHUTDOWN_WORST_CASE_SEC`, `tools/external/mcp_runtime.spec.md`, or the Codex child's 9 s), so no child process is left running; the rest (activity log, document search, smart home, extensions, the database) stop after it.
 - **A user stop is never a crash**: `check_daemon_status` polls every two seconds and can run inside that wait. While a stop the user asked for is in progress it does nothing, so the stop always ends with "Jarvis Stopped" and the `stopped` chat state, never "ended unexpectedly" or `crashed`. Outside a stop, a daemon that exits is reported as an unexpected exit in both modes. Bundled completion and the status poll share the same exit handler.
@@ -267,13 +265,11 @@ In subprocess mode, the daemon runs as a separate process. IPC is achieved via s
 - **Assistant state**: the daemon emits `__ASSISTANT_STATE__:<state>` (for example `__ASSISTANT_STATE__:listening`) after each change of `jarvis.assistant_state`, only when the desktop app started it (`JARVIS_STDIN_IPC=1`, not frozen); the log reader sets the face's `JarvisStateManager` to it. The line is found anywhere in a line, like the confirmation events, and never reaches the log viewer
 - **Desktop events**: the daemon writes fixed `__DESKTOP_EVENT__:<code>` voice milestones, also carried by the bundled log stream. The tray consumes them on the GUI thread; they stay out of the visible timeline.
 - **Reply mode**: the daemon emits `__REPLY_MODE_STATE__:{"type": "state", "data": {"mode", "enabled"}}` after start-up and every switch; the tray writes `__REPLY_MODE__:{"mode": ...}` to switch
-- **Web chat identity**: once the web chat server is up the daemon emits `__WEB_CHAT__:{"type": "ready", "data": {"port", "token"}}`; the tray keeps the first announcement of each run whose port is the configured `web_chat_port` (later look-alike lines, such as a tool's output, are ignored) for `WebChatWindow`'s identity check, and forgets it when the daemon stops (see `jarvis/webchat/webchat.spec.md`, Desktop window). The line never reaches the log viewer
+- **Web chat identity**. The tray accepts only the first `__WEB_CHAT__:` ready announcement matching the preferred port per daemon run. The payload includes the actual port and token, plus `requested_port` if the preferred port was unavailable. The log viewer never receives it. Stopping the daemon discards the token.
 - **Confirmation dialogs**: Daemon emits `__CONFIRM__:` open and close events; the desktop app answers with `__CONFIRM_ANSWER__:` lines on the daemon's stdin (see **Action Confirmation Dialog**). The lines are marshalled onto the Qt main thread via `ConfirmIpcSignals`
-- **Chat events**: Daemon emits `__CHAT__:` events (start/complete/busy/rewind/confirmed); the desktop app sends queries in via `__CHAT_QUERY__:` lines on the daemon's stdin, cancellation via a bare `__CHAT_CANCEL__` line, and rewind via `__CHAT_REWIND__:` lines (see `chat_window.spec.md`). A chat window first created by a chat event gets the same pipe writers as one opened from the tray, and a daemon restart refreshes all three (submit, cancel, rewind)
 - Desktop app intercepts these lines from the log stream
 - DiaryUpdateDialog's `process_log_line()` parses and emits signals
-- Chat IPC lines are marshalled onto the Qt main thread via `ChatIpcSignals`, then `_on_chat_ipc_line()` forwards them to `ChatWindow.process_ipc_line()`
-- When the daemon starts, stops, or a subprocess exits unexpectedly, the tray updates any open ChatWindow lifecycle banner and clears or refreshes its subprocess stdin submit function so the window never writes to a dead pipe.
+- The tray updates the open chat's connection notice on start, stop and subprocess exit. The chat sends requests, edits and cancellations directly through the verified loopback service.
 - Same UI experience as bundled mode
 
 ## Live settings

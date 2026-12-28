@@ -150,10 +150,7 @@ class ConfirmIpcSignals(QObject):
 def _should_emit_as_log(line: str) -> bool:
     """Whether a daemon output line belongs in the general log viewer.
 
-    Chat IPC is carved out. Its ``complete`` event carries the whole
-    assistant reply, which can echo back whatever the user typed, and the
-    log window is not covered by the redaction invariant the chat path
-    maintains. Confirmation requests are carved out for the same reason: they
+    Confirmation requests are kept out of the log because they
     name the action's target (a file, a process, an app). Diary IPC stays: it
     carries progress and token deltas the log window exists to show.
     Reply-mode state events are machine data; the daemon prints its own
@@ -161,11 +158,11 @@ def _should_emit_as_log(line: str) -> bool:
     server's identity token, which stays between the daemon and the app.
     """
     from jarvis.daemon import (
-        ASSISTANT_STATE_IPC_PREFIX, CHAT_IPC_PREFIX, REPLY_MODE_EVENT_PREFIX, WEB_CHAT_EVENT_PREFIX,
+        ASSISTANT_STATE_IPC_PREFIX, REPLY_MODE_EVENT_PREFIX, WEB_CHAT_EVENT_PREFIX,
     )
     from jarvis.tools.confirmation_pipe import CONFIRM_IPC_PREFIX
 
-    if line.startswith((CHAT_IPC_PREFIX, REPLY_MODE_EVENT_PREFIX)):
+    if line.startswith(REPLY_MODE_EVENT_PREFIX):
         return False
     # Found anywhere: another thread's output can end up in front of them on the same line.
     return (CONFIRM_IPC_PREFIX not in line and WEB_CHAT_EVENT_PREFIX not in line
@@ -189,28 +186,21 @@ def _face_state_from_line(line: str):
         return None
 
 
-def _web_chat_token_from_line(line: str) -> tuple:
-    """``(token, port)`` from a daemon's ``__WEB_CHAT__:`` ready event, or ``(None, None)``."""
+def _web_chat_token_from_line(line: str, preferred_port: int) -> tuple:
+    """Only accept the daemon's chosen port for this run's configured loopback listener."""
     import json
     from jarvis.daemon import WEB_CHAT_EVENT_PREFIX
     try:
         event = json.loads(line[len(WEB_CHAT_EVENT_PREFIX):])
         data = event["data"] if event.get("type") == "ready" else {}
         token, port = data.get("token"), data.get("port")
+        requested = data.get("requested_port", port)
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, None
-    if not isinstance(token, str) or not token or not isinstance(port, int) or isinstance(port, bool):
+    if (not isinstance(token, str) or not token or type(port) is not int or not 1024 <= port <= 65535
+            or type(requested) is not int or requested != preferred_port):
         return None, None
     return token, port
-
-
-def _is_confirmed_chat_event(line: str) -> bool:
-    import json
-    from jarvis.daemon import CHAT_IPC_PREFIX
-    try:
-        return json.loads(line[len(CHAT_IPC_PREFIX):]).get("type") == "confirmed"
-    except (ValueError, AttributeError):
-        return False
 
 
 def _collect_runtime_status_snapshot(
@@ -1686,15 +1676,14 @@ def read_log_tail(log_path: Optional[Path], max_chars: int = 4000) -> str:
     return text[-max_chars:].strip()
 
 
-def web_chat_port_if_enabled() -> Optional[int]:
-    """The port of the web chat when Settings turned it on, otherwise ``None`` (the classic chat opens)."""
+def configured_web_chat_port() -> int:
+    """The saved preference, before the daemon reports which loopback port it bound."""
+    from jarvis.config import get_default_config, load_settings
     try:
-        from jarvis.config import load_settings
-        cfg = load_settings()
-        return int(cfg.web_chat_port) if cfg.web_chat_enabled else None
+        return int(load_settings().web_chat_port)
     except Exception as exc:
         debug_log(f"web chat setting unreadable: {type(exc).__name__}", "desktop")
-        return None
+        return get_default_config()["web_chat_port"]
 
 
 class MemoryViewerWindow(QMainWindow):
@@ -2133,28 +2122,12 @@ class JarvisSystemTray:
         self._dictation_history = DictationHistory()
         self.dictation_history_window = DictationHistoryWindow(history=self._dictation_history)
 
-        # Chat window is created lazily on first open (see show_chat). Kept
-        # alive for the session once created, same lifecycle as the dictation
-        # history window. ``self._chat_submit_fn`` is set when the daemon
-        # starts so the window can route queries in subprocess mode.
-        self.chat_window = None
-        # The web chat (jarvis/webchat/webchat.spec.md) replaces the tray's Chat window while Settings has it on.
+        # The embedded browser is only created when Open Chat is chosen.
         self.web_chat_window = None
-        self._web_chat_port = web_chat_port_if_enabled()
-        self._chat_submit_fn = None
-        self._chat_control_fn = None
+        self._web_chat_port = configured_web_chat_port()
         self._daemon_stop_expected = False
 
-        # Main-thread signal bridge for chat IPC. The log reader thread emits
-        # ``line_received`` (a queued connection) so the chat window is created
-        # and the IPC line is parsed on the Qt main thread, never on the
-        # worker thread (Qt widgets must be created on the GUI thread).
-        from desktop_app.chat_window import ChatIpcSignals
-        self._chat_ipc_signals = ChatIpcSignals()
-        self._chat_ipc_signals.line_received.connect(self._on_chat_ipc_line)
-
-        # Same bridge for confirmation dialogs a daemon subprocess asks for: the
-        # dialog is created on the GUI thread and the answer goes to its stdin.
+        # Confirmation dialogues run on the GUI thread. Their answers use the daemon's own stdin.
         self._confirm_ipc_signals = ConfirmIpcSignals()
         self._confirm_ipc_signals.line_received.connect(self._on_confirm_ipc_line)
         self._confirm_relay = None
@@ -2764,48 +2737,30 @@ class JarvisSystemTray:
             url = self.web_chat_window.verified_browser_url()
             if url is not None:
                 import webbrowser
-                webbrowser.open(url)
-                return
+                if webbrowser.open(url):
+                    return
         self.web_chat_window.show()
         self.web_chat_window.raise_()
         self.web_chat_window.activateWindow()
 
     def _web_chat_identity(self) -> Optional[str]:
-        """The running web chat server's identity token, or ``None`` while it is not known."""
+        """Called on the GUI thread before verifying either kind of browser."""
+        token = getattr(self, "_web_chat_token", None)
         if getattr(self, "is_bundled", False):
             from jarvis.webchat import runtime
             server = runtime.current()
-            return server.identity_token if server is not None else None
-        return getattr(self, "_web_chat_token", None)
+            if server is None:
+                return None
+            token = server.identity_token
+            self._web_chat_port = getattr(server, "port", self._web_chat_port)
+        window = getattr(self, "web_chat_window", None)
+        if window is not None and token:
+            window.set_server_port(self._web_chat_port)
+        return token
 
     def show_chat(self) -> None:
-        """Show the chat: the web chat when Settings turned it on, otherwise the text chat window."""
-        port = getattr(self, "_web_chat_port", None)
-        if port is not None:
-            self.show_web_chat(port)
-            return
-        if self.chat_window is None:
-            from desktop_app.chat_window import ChatWindow
-            self.chat_window = ChatWindow(
-                submit_fn=self._chat_submit_fn,
-                daemon_available=self.is_listening,
-                cancel_fn=getattr(self, "_chat_cancel_fn", None),
-                control_fn=getattr(self, "_chat_control_fn", None),
-            )
-        else:
-            self.chat_window._submit_fn = self._chat_submit_fn
-            self.chat_window._cancel_fn = getattr(self, "_chat_cancel_fn", None)
-            self.chat_window._control_fn = getattr(self, "_chat_control_fn", None)
-            self.chat_window.set_daemon_status(
-                "running" if self.is_listening else "stopped"
-            )
-        self.chat_window.show()
-        self.chat_window.raise_()
-        self.chat_window.activateWindow()
-
-    def _set_chat_daemon_available(self, available: bool) -> None:
-        """Update an existing chat window when the daemon starts or stops."""
-        self._set_chat_daemon_status("running" if available else "stopped")
+        """Open the local chat, or show how to start listening when the daemon is down."""
+        self.show_web_chat(self._web_chat_port)
 
     def _set_chat_daemon_status(self, status: str) -> None:
         """Update an existing chat window with daemon lifecycle state."""
@@ -2819,11 +2774,6 @@ class JarvisSystemTray:
         web_chat = getattr(self, "web_chat_window", None)
         if web_chat is not None:
             web_chat.set_daemon_status(status)
-        if self.chat_window is None:
-            return
-        self.chat_window._submit_fn = self._chat_submit_fn
-        self.chat_window._control_fn = getattr(self, "_chat_control_fn", None)
-        self.chat_window.set_daemon_status(status)
 
     def _connect_dictation_history(self, retries_left: int = 3) -> None:
         """Wire dictation engine's result callback to the history window signal.
@@ -2982,21 +2932,10 @@ class JarvisSystemTray:
             self.start_daemon()
 
     def _refresh_web_chat_setting(self) -> None:
-        """Read ``web_chat_enabled`` and ``web_chat_port`` again for the daemon about to start.
-
-        The daemon serves the web chat from the saved settings at each start, so the tray's Chat entry
-        follows them from the same moment. A web chat window on a port no longer served is dropped.
-        """
-        port = web_chat_port_if_enabled()
-        if port == getattr(self, "_web_chat_port", None):
-            return
-        debug_log(f"web chat setting changed: {'on' if port is not None else 'off'}", "desktop")
-        self._web_chat_port = port
+        self._web_chat_port = configured_web_chat_port()
         window = getattr(self, "web_chat_window", None)
         if window is not None:
-            window.close()
-            window.deleteLater()
-            self.web_chat_window = None
+            window.set_server_port(self._web_chat_port)
 
     def start_daemon(self) -> None:
         """Start the Jarvis daemon."""
@@ -3064,70 +3003,7 @@ class JarvisSystemTray:
                     creationflags=creationflags,
                 )
 
-                # In subprocess mode the chat window can't call the daemon
-                # directly, so it writes a __CHAT_QUERY__: line to stdin.
-                # The reply comes back as __CHAT__: events on stdout, parsed
-                # in _read_daemon_logs and routed to the chat window's signals.
-                from jarvis.daemon import CHAT_CANCEL_IPC_PREFIX, CHAT_QUERY_IPC_PREFIX
                 _proc = self.daemon_process
-
-                def _submit_chat_subprocess(text: str) -> None:
-                    import json as _json
-                    try:
-                        _proc.stdin.write(f"{CHAT_QUERY_IPC_PREFIX}{_json.dumps({'text': text})}\n")
-                        _proc.stdin.flush()
-                    except Exception as exc:
-                        # stdin closed / pipe broken (daemon died or is
-                        # restarting). Surface a terminal event so the chat
-                        # window resets instead of hanging in the thinking
-                        # state forever waiting for a reply that won't come.
-                        debug_log(f"chat stdin submit failed: {exc}", "desktop")
-                        if self.chat_window is not None:
-                            self.chat_window.set_daemon_status("crashed")
-                            self.chat_window.signals.completed.emit(None)
-
-                def _cancel_chat_subprocess() -> None:
-                    """Ask the daemon to drop the query it is running.
-
-                    Same pipe as submission, for the same reason: the
-                    query lives in the daemon process, so the flag has to
-                    be set there. A broken pipe here is not worth
-                    surfacing — the window has already refused the reply
-                    locally, and a dead daemon has no query to cancel.
-                    """
-                    try:
-                        _proc.stdin.write(f"{CHAT_CANCEL_IPC_PREFIX}\n")
-                        _proc.stdin.flush()
-                    except Exception as exc:
-                        debug_log(f"chat stdin cancel failed: {exc}", "desktop")
-
-                def _control_chat_subprocess(kind: str, payload: Optional[dict] = None) -> None:
-                    """Route a rewind command to the daemon's stdin.
-
-                    ``kind`` is ``rewind``; the matching IPC line carries the
-                    payload as prefix+JSON, and the daemon answers with a
-                    ``rewind`` chat event. A broken pipe means no answer will
-                    come, so the window is told the daemon is gone instead of
-                    waiting for one.
-                    """
-                    import json as _json
-                    from jarvis.daemon import CHAT_REWIND_IPC_PREFIX
-                    if kind != "rewind":
-                        debug_log(f"unknown chat control command: {kind}", "desktop")
-                        return
-                    try:
-                        _proc.stdin.write(
-                            f"{CHAT_REWIND_IPC_PREFIX}{_json.dumps(payload)}\n"
-                        )
-                        _proc.stdin.flush()
-                    except Exception as exc:
-                        debug_log(f"chat stdin control failed: {exc}", "desktop")
-                        if self.chat_window is not None:
-                            self.chat_window.set_daemon_status("crashed")
-
-                self._chat_submit_fn = _submit_chat_subprocess
-                self._chat_cancel_fn = _cancel_chat_subprocess
-                self._chat_control_fn = _control_chat_subprocess
 
                 def _write_daemon_line(line: str) -> None:
                     _proc.stdin.write(line + "\n")
@@ -3136,15 +3012,6 @@ class JarvisSystemTray:
                 # Confirmation dialogs this daemon asks for; the answers go to its own stdin.
                 from desktop_app.confirmation_dialog import SubprocessConfirmationRelay
                 self._confirm_relay = SubprocessConfirmationRelay(_write_daemon_line)
-                # If the chat window already exists (daemon restarted while
-                # the window was open), refresh its pipe writers so it doesn't
-                # keep writing to the old (dead) subprocess stdin.
-                if self.chat_window is not None:
-                    self.chat_window._submit_fn = self._chat_submit_fn
-                    self.chat_window._cancel_fn = self._chat_cancel_fn
-                    self.chat_window._control_fn = self._chat_control_fn
-                    self.chat_window.set_daemon_status("running")
-
                 # Start log reader thread
                 log_thread = threading.Thread(
                     target=self._read_daemon_logs,
@@ -3166,7 +3033,6 @@ class JarvisSystemTray:
 
         except Exception as e:
             debug_log(f"failed to start daemon: {e}", "desktop")
-            self._chat_submit_fn = None
             self._set_chat_daemon_status("crashed")
             self.log_signals.new_log.emit(f"❌ Failed to start: {str(e)}\n{traceback.format_exc()}\n")
             self._notifications.problem("start_failed")
@@ -3182,7 +3048,6 @@ class JarvisSystemTray:
             status = "stopped" if self._daemon_stop_expected else "crashed"
             self._notifications.reset_downloads()
             self.is_listening = False
-            self._chat_submit_fn = None
             self._show_listening_state(False)
             self.update_icon()
             self.daemon_thread = None
@@ -3211,7 +3076,7 @@ class JarvisSystemTray:
         if not process.stdout:
             return
 
-        from jarvis.daemon import CHAT_IPC_PREFIX, WEB_CHAT_EVENT_PREFIX
+        from jarvis.daemon import WEB_CHAT_EVENT_PREFIX
         from jarvis.tools.confirmation_pipe import CONFIRM_IPC_PREFIX
 
         try:
@@ -3224,19 +3089,13 @@ class JarvisSystemTray:
                 # Debug: log IPC events specifically
                 if "__DIARY__:" in line:
                     debug_log(f"log reader: IPC event read: {line[:80]}...", "desktop")
-                # Route chat events to the main thread via the IPC signal
-                # bridge. The line is parsed and the chat window is created
-                # on the Qt main thread, never here on the log reader thread
-                # (Qt widgets must be created on the GUI thread).
                 # Confirmation and web chat events are found anywhere in the line: output printed by
                 # another daemon thread at the same moment can end up in front of them.
                 confirm_at = line.find(CONFIRM_IPC_PREFIX)
                 web_chat_at = line.find(WEB_CHAT_EVENT_PREFIX)
-                if line.startswith(CHAT_IPC_PREFIX):
-                    self._chat_ipc_signals.line_received.emit(line)
-                elif confirm_at >= 0:
+                if confirm_at >= 0:
                     self._confirm_ipc_signals.line_received.emit(line[confirm_at:], relay)
-                elif web_chat_at >= 0:
+                elif web_chat_at >= 0 and self.daemon_process is process:
                     self._take_web_chat_announcement(line[web_chat_at:])
                 face_state = _face_state_from_line(line)
                 # Lines still buffered from a daemon that was stopped or replaced must not wake the
@@ -3251,26 +3110,6 @@ class JarvisSystemTray:
             debug_log(f"log reader error: {e}", "desktop")
             self.log_signals.new_log.emit(f"⚠️ Log reader error: {e}\n")
 
-    def _on_chat_ipc_line(self, line: str) -> None:
-        """Handle a ``__CHAT__:`` event line on the Qt main thread.
-
-        Creates the chat window lazily (safe on the GUI thread) and forwards
-        the line to ``ChatWindow.process_ipc_line`` for parsing + signal emit.
-        """
-        if self.chat_window is None:
-            if _is_confirmed_chat_event(line):
-                # A confirmed outcome for a chat that is not open (e.g. the web chat, which shows it
-                # from the shared memory) needs no hidden window.
-                return
-            from desktop_app.chat_window import ChatWindow
-            self.chat_window = ChatWindow(
-                submit_fn=self._chat_submit_fn,
-                daemon_available=self.is_listening,
-                cancel_fn=getattr(self, "_chat_cancel_fn", None),
-                control_fn=getattr(self, "_chat_control_fn", None),
-            )
-        self.chat_window.process_ipc_line(line)
-
     def _take_web_chat_announcement(self, line: str) -> None:
         """Keep the web chat identity token a daemon announced: the first one of the run, for our port.
 
@@ -3279,10 +3118,11 @@ class JarvisSystemTray:
         if getattr(self, "_web_chat_token", None) is not None:
             debug_log("web chat identity: a later announcement was ignored", "desktop")
             return
-        token, port = _web_chat_token_from_line(line)
-        if token is None or port != getattr(self, "_web_chat_port", None):
+        token, port = _web_chat_token_from_line(line, self._web_chat_port)
+        if token is None:
             debug_log("web chat identity: malformed or for another port, ignored", "desktop")
             return
+        self._web_chat_port = port
         self._web_chat_token = token
         debug_log("web chat identity received", "desktop")
 
@@ -3526,7 +3366,6 @@ class JarvisSystemTray:
                     diary_dialog.close()
 
                 self.daemon_process = None
-                self._chat_submit_fn = None
 
             self._daemon_stop_expected = False
             self.is_listening = False
@@ -3569,7 +3408,6 @@ class JarvisSystemTray:
             if poll is not None:
                 # Process has terminated
                 self.daemon_process = None
-                self._chat_submit_fn = None
                 if self.is_listening:
                     self._notifications.reset_downloads()
                     self.is_listening = False

@@ -98,23 +98,6 @@ query_handoff = threading.RLock()
 # assistant.
 _chat_cancel_event: Optional[threading.Event] = None
 
-# Chat IPC protocol prefixes - desktop app intercepts lines starting with these.
-# __CHAT__:        daemon -> desktop (event stream, mirrors DIARY_IPC_PREFIX)
-# __CHAT_QUERY__:  desktop -> daemon (query submission, read from stdin)
-CHAT_IPC_PREFIX = "__CHAT__:"
-CHAT_QUERY_IPC_PREFIX = "__CHAT_QUERY__:"
-# Cancellation travels the same way a submission does. In subprocess
-# mode the query runs here, in the daemon, whose module globals are a
-# different instance from the desktop app's: calling the cancel
-# function over there sets a flag nobody in this process reads.
-CHAT_CANCEL_IPC_PREFIX = "__CHAT_CANCEL__"
-# Session control (subprocess mode): new session (bare line), rewind to a
-# typed message and regenerate its reply, and restore an archived session.
-# All operate on the daemon's shared dialogue memory, which is where the
-# conversation actually lives.
-CHAT_NEW_SESSION_IPC_PREFIX = "__CHAT_NEW_SESSION__"
-CHAT_REWIND_IPC_PREFIX = "__CHAT_REWIND__:"
-CHAT_RESTORE_IPC_PREFIX = "__CHAT_RESTORE__:"
 # Tray click (subprocess mode): wake as if the wake word were spoken.
 WAKE_IPC_PREFIX = "__WAKE__"
 # Reply mode (subprocess mode): the tray asks for a switch with ``{"mode": ...}``; the daemon reports
@@ -298,21 +281,6 @@ def get_pending_diary_chunks() -> list:
     return _global_dialogue_memory.get_pending_chunks()
 
 
-def get_hot_window_messages() -> list:
-    """Return the turns in context (the hot window and any kept turns) as
-    ``[{"role": "user"|"assistant", "content": str}, ...]``.
-
-    The chat window seeds its transcript from this on first open so a user who
-    has been talking by voice sees recent turns instead of a blank panel. The
-    content is already redacted (redaction runs before a turn is added to the
-    dialogue memory), so this never leaks raw sensitive input. Returns an empty
-    list when the daemon has not booted or the hot window is empty.
-    """
-    if _global_dialogue_memory is None:
-        return []
-    return _global_dialogue_memory.get_recent_messages()
-
-
 def get_dialogue_memory():
     """The shared dialogue memory, or ``None`` before the daemon has booted (phone access mirrors it)."""
     return _global_dialogue_memory
@@ -326,61 +294,6 @@ def get_settings():
 def is_query_running() -> bool:
     """True while a voice or text query holds the reply engine."""
     return _chat_query_lock.locked()
-
-
-def new_chat_session() -> bool:
-    """Start a fresh conversation: clear the shared dialogue memory.
-
-    Voice and text share this memory, so a new session resets both. The
-    previous conversation is not lost anywhere else — the chat window
-    keeps an in-memory archive of its transcript for the session list.
-    Nothing is written to disk. Returns False when a query is currently
-    running (the engine appends its turns after we clear, resurrecting
-    the conversation); the caller should retry after the query finishes.
-    """
-    global _global_dialogue_memory
-    if _global_dialogue_memory is None:
-        return False
-    if not _chat_query_lock.acquire(blocking=False):
-        debug_log("new chat session rejected: a query is in flight", "chat")
-        return False
-    try:
-        _global_dialogue_memory.clear()
-        return True
-    finally:
-        _chat_query_lock.release()
-
-
-def set_chat_messages(messages: list) -> bool:
-    """Restore an archived session into the shared dialogue memory.
-
-    Used when the chat window switches back to a session from its
-    in-memory list. Redaction is applied here, on the daemon side, so the
-    diary (written at session end from this memory) never sees raw user
-    text even if the window's archive holds it. Returns False when a
-    query is currently running (see ``new_chat_session``).
-    """
-    global _global_dialogue_memory
-    if _global_dialogue_memory is None:
-        return False
-    if not _chat_query_lock.acquire(blocking=False):
-        debug_log("chat restore rejected: a query is in flight", "chat")
-        return False
-    try:
-        from .utils.redact import redact
-
-        scrubbed = []
-        for m in messages:
-            if not isinstance(m, dict):
-                continue
-            role = m.get("role")
-            content = m.get("content")
-            if isinstance(role, str) and isinstance(content, str) and role in ("user", "assistant"):
-                scrubbed.append({"role": role, "content": redact(content)})
-        _global_dialogue_memory.set_messages(scrubbed)
-        return True
-    finally:
-        _chat_query_lock.release()
 
 
 def switch_chat_conversation(messages: list) -> Optional[float]:
@@ -618,15 +531,6 @@ def _emit_diary_event(event_type: str, data) -> None:
     _emit_ipc_event(DIARY_IPC_PREFIX, event_type, data, "diary_ipc")
 
 
-def _emit_chat_event(event_type: str, data) -> None:
-    """Emit a chat event to stdout for IPC with the desktop app (subprocess mode).
-
-    The payload never carries unredacted user text: the caller passes the
-    already-redacted query to the ``start`` event.
-    """
-    _emit_ipc_event(CHAT_IPC_PREFIX, event_type, data, "chat_ipc")
-
-
 def _desktop_owns_stdio() -> bool:
     """Whether the desktop app started this daemon and reads its stdout and writes its stdin.
 
@@ -663,11 +567,6 @@ def open_assistant_state_channel():
     return close
 
 
-def _emit_confirmed_chat_event(reply: str) -> None:
-    """Forward a confirmed typed action's (redacted) outcome to the desktop chat (subprocess mode)."""
-    _emit_chat_event("confirmed", reply)
-
-
 # The dialog presenter that asks the desktop app over the pipes (subprocess mode only).
 _pipe_dialog_presenter = None
 
@@ -686,7 +585,6 @@ def install_desktop_confirmations() -> None:
     from .tools.confirmation_pipe import PipeDialogPresenter
     _pipe_dialog_presenter = PipeDialogPresenter(_write_stdout_line)
     set_dialog_callback(_pipe_dialog_presenter)
-    add_chat_result_listener(_emit_confirmed_chat_event)
     debug_log("desktop confirmations: dialogs are shown by the desktop app over the pipes", "safety")
 
 
@@ -698,7 +596,6 @@ def uninstall_desktop_confirmations() -> None:
     from .tools.confirmation import get_dialog_callback, set_dialog_callback
     if get_dialog_callback() is _pipe_dialog_presenter:
         set_dialog_callback(None)
-    remove_chat_result_listener(_emit_confirmed_chat_event)
     _pipe_dialog_presenter = None
 
 
@@ -710,8 +607,11 @@ def announce_web_chat(server) -> None:
     """
     if server is None or not _desktop_owns_stdio():
         return
-    _emit_ipc_event(WEB_CHAT_EVENT_PREFIX, "ready",
-                    {"port": server.port, "token": server.identity_token}, "webchat")
+    data = {"port": server.port, "token": server.identity_token}
+    requested = getattr(server, "requested_port", server.port)
+    if requested != server.port:
+        data["requested_port"] = requested
+    _emit_ipc_event(WEB_CHAT_EVENT_PREFIX, "ready", data, "webchat")
 
 
 def handle_confirm_answer_stdin_line(line: str) -> bool:
@@ -730,14 +630,13 @@ def handle_confirm_answer_stdin_line(line: str) -> bool:
     return presenter.handle_answer_line(line)
 
 
-def _notify_chat(event_type: str, data, *, callbacks: dict, use_ipc: bool) -> None:
-    """Dispatch a chat event to per-call callbacks and/or the IPC stream.
+def _notify_chat(event_type: str, data, *, callbacks: dict) -> None:
+    """Dispatch a chat event to per-call callbacks.
 
     ``callbacks`` is the dict of caller-supplied callables (``on_start`` etc.),
     not a module global. ``busy`` takes no argument; all others take ``data``.
     """
     callback_map = {
-        "rewind": "on_rewind",
         "start": "on_start",
         "token": "on_token",
         "tool": "on_tool_call",
@@ -755,31 +654,6 @@ def _notify_chat(event_type: str, data, *, callbacks: dict, use_ipc: bool) -> No
                     cb(data)
             except Exception:
                 pass
-    if use_ipc:
-        _emit_chat_event(event_type, data)
-
-
-_chat_result_listeners: list = []
-_chat_result_listeners_lock = threading.Lock()
-
-
-def add_chat_result_listener(callback) -> None:
-    """Register a chat view's receiver for confirmed-action results.
-
-    ``callback(reply: str)`` fires from the confirmed-action worker thread, so
-    the desktop app passes a Qt signal emitter and the UI update happens on the
-    main thread. Every registered view receives each result.
-    """
-    with _chat_result_listeners_lock:
-        if callback not in _chat_result_listeners:
-            _chat_result_listeners.append(callback)
-
-
-def remove_chat_result_listener(callback) -> None:
-    """Unregister a receiver added by ``add_chat_result_listener``; unknown receivers are ignored."""
-    with _chat_result_listeners_lock:
-        if callback in _chat_result_listeners:
-            _chat_result_listeners.remove(callback)
 
 
 def deliver_chat_confirmed_result(reply: str, success: Optional[bool], private_sources: Iterable[str] = ()) -> None:
@@ -798,21 +672,13 @@ def deliver_chat_confirmed_result(reply: str, success: Optional[bool], private_s
             dm.add_message("assistant", safe_reply, diary=not private, private_sources=private)
         except Exception as exc:
             debug_log(f"recording confirmed chat result failed: {exc}", "chat")
-    with _chat_result_listeners_lock:
-        listeners = list(_chat_result_listeners)
-    for callback in listeners:
-        try:
-            callback(safe_reply)
-        except Exception as exc:
-            # e.g. the window's signal bridge was destroyed during shutdown
-            debug_log(f"chat result delivery failed: {exc}", "chat")
 
 
 def deliver_announcement(text: str, *, private_sources: Iterable[str] = ()) -> None:
     """Say something Jarvis brings up on its own (a timer, alarm, reminder or scheduled routine).
 
     Printed to the console, recorded in the shared conversation (so "what was that?" works), shown in
-    the chat (bundled listeners, or a ``notice`` IPC event in subprocess mode) and spoken through the
+    the chat through its shared conversation and spoken through the
     voice listener's reply path, so stop and barge-in cut it like any reply. Without a listener the TTS
     engine speaks it directly.
 
@@ -834,15 +700,6 @@ def deliver_announcement(text: str, *, private_sources: Iterable[str] = ()) -> N
             dm.add_message("assistant", safe, diary=not private, private_sources=private)
         except Exception as exc:
             debug_log(f"recording announcement failed: {type(exc).__name__}", "scheduler")
-    with _chat_result_listeners_lock:
-        listeners = list(_chat_result_listeners)
-    for callback in listeners:
-        try:
-            callback(safe)
-        except Exception as exc:
-            debug_log(f"announcement chat delivery failed: {type(exc).__name__}", "scheduler")
-    if _stdin_ipc_enabled():
-        _emit_chat_event("notice", safe)
     listener = _global_voice_listener
     tts = _global_tts_engine
     try:
@@ -920,7 +777,6 @@ def submit_text_query(
     on_tool_call=None,
     on_complete=None,
     on_busy=None,
-    use_ipc: bool = False,
     origin: str = "chat",
     attachments: tuple = (),
     dialogue_memory=None,
@@ -930,8 +786,7 @@ def submit_text_query(
 
     Runs ``run_reply_engine`` on a worker thread with ``tts=None`` and the
     shared global dialogue memory, so text and voice are one conversation.
-    Results are delivered via the per-call callbacks (bundled mode) and/or
-    ``__CHAT__:`` IPC events (subprocess mode). See ``chat_window.spec.md``.
+    The web chat, phone and voice link receive results through per-call callbacks.
 
     A second submission while one is running is rejected with a ``busy``
     event rather than queued. A running query can be cancelled with
@@ -967,85 +822,23 @@ def submit_text_query(
     if dm is None or cfg is None or db is None:
         # Daemon not initialised (e.g. tests that don't boot main()). Fail
         # open with a None complete so the UI doesn't hang.
-        _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
+        _notify_chat("complete", None, callbacks=callbacks)
         return
 
     if is_stop_requested():
         # Daemon is shutting down. Don't spawn a worker that may use db after
         # close (bundled) or write to a dead pipe (subprocess).
-        _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
+        _notify_chat("complete", None, callbacks=callbacks)
         return
 
     # One query at a time: voice and text share the lock.
     if not _chat_query_lock.acquire(blocking=False):
-        _notify_chat("busy", None, callbacks=callbacks, use_ipc=use_ipc)
+        _notify_chat("busy", None, callbacks=callbacks)
         debug_log("chat query rejected: another query is running", "chat")
         return
 
-    _start_text_query_worker(text, dm, cfg, db, callbacks=callbacks, use_ipc=use_ipc, origin=origin,
+    _start_text_query_worker(text, dm, cfg, db, callbacks=callbacks, origin=origin,
                              attachments=tuple(attachments or ()), cancel_event=cancel_event)
-
-
-def regenerate_chat_reply(
-    text: str,
-    *,
-    occurrence: int = 0,
-    on_rewind=None,
-    on_start=None,
-    on_token=None,
-    on_tool_call=None,
-    on_complete=None,
-    on_busy=None,
-    use_ipc: bool = False,
-) -> None:
-    """Rewind the conversation to before a typed message and ask it again (chat Rewind).
-
-    The message is found in the shared dialogue memory by its redacted
-    content (or as given, for a turn the window seeded already redacted),
-    ``occurrence`` counting back from the latest user turn with that content
-    (``DialogueMemory.rewind_before_user_text``). The turn and
-    everything after it are dropped, then ``text`` is run again as a fresh
-    query, all under one hold of the query lock so no other query can slip
-    in between. A ``rewind`` event reports first whether the turn was found:
-    ``True`` is followed by the usual ``start`` / ``complete`` events, and
-    ``False`` (the turn is no longer in memory, or the daemon is not
-    running) changes nothing. A query already running answers ``busy``.
-    """
-    callbacks = {
-        "on_rewind": on_rewind,
-        "on_start": on_start,
-        "on_token": on_token,
-        "on_tool_call": on_tool_call,
-        "on_complete": on_complete,
-        "on_busy": on_busy,
-    }
-    dm = _global_dialogue_memory
-    cfg = _global_cfg
-    db = _global_db
-    if not text or not text.strip() or dm is None or cfg is None or db is None or is_stop_requested():
-        _notify_chat("rewind", False, callbacks=callbacks, use_ipc=use_ipc)
-        return
-    if not _chat_query_lock.acquire(blocking=False):
-        _notify_chat("busy", None, callbacks=callbacks, use_ipc=use_ipc)
-        debug_log("chat rewind rejected: a query is in flight", "chat")
-        return
-    try:
-        from .utils.redact import redact
-        # Memory holds turns redacted. A typed message is matched by its
-        # redaction; one the window seeded from the hot window is shown as
-        # stored, already redacted, and redaction is not idempotent.
-        rewound = (dm.rewind_before_user_text(redact(text), occurrence)
-                   or dm.rewind_before_user_text(text, occurrence))
-    except Exception as exc:
-        debug_log(f"chat rewind failed: {exc}", "chat")
-        rewound = False
-    _notify_chat("rewind", rewound, callbacks=callbacks, use_ipc=use_ipc)
-    if not rewound:
-        debug_log("chat rewind: the message is no longer in memory", "chat")
-        _chat_query_lock.release()
-        return
-    debug_log("chat rewind applied, regenerating the reply", "chat")
-    _start_text_query_worker(text, dm, cfg, db, callbacks=callbacks, use_ipc=use_ipc, origin="chat")
 
 
 def rewind_chat_conversation(
@@ -1095,7 +888,7 @@ def rewind_chat_conversation(
         report(None)
         return
     if not _chat_query_lock.acquire(blocking=False):
-        _notify_chat("busy", None, callbacks=callbacks, use_ipc=False)
+        _notify_chat("busy", None, callbacks=callbacks)
         debug_log("chat rewind rejected: a query is in flight", "chat")
         return
     try:
@@ -1116,7 +909,7 @@ def rewind_chat_conversation(
             _chat_query_lock.release()
         return
     debug_log(f"chat rewind applied ({len(history) - keep} turns taken back), asking again", "chat")
-    _start_text_query_worker(text, dm, cfg, db, callbacks=callbacks, use_ipc=False, origin=origin)
+    _start_text_query_worker(text, dm, cfg, db, callbacks=callbacks, origin=origin)
 
 
 def _rewind_memory(dm, history: list, keep: int):
@@ -1145,7 +938,7 @@ def _rewind_memory(dm, history: list, keep: int):
     return dm.take_back(chat_turns, keep, restored)
 
 
-def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc: bool, origin: str,
+def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, origin: str,
                              attachments: tuple = (), cancel_event: Optional[threading.Event] = None) -> None:
     """Run one text query on a worker thread. The caller holds ``_chat_query_lock``; the worker releases it
     before ``complete`` is delivered, so a caller can send its next query from that callback."""
@@ -1160,14 +953,14 @@ def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc
         reply = None
         try:
             # Snapshot the redacted query for the start event. ``run_reply_engine``
-            # redacts internally too; we mirror that here so the IPC stream and
-            # the UI never carry raw user text even if the engine hasn't run yet.
+            # redacts internally too; we mirror that here so the client and
+            # its UI never carry raw user text even if the engine hasn't run yet.
             # Done inside the worker's try/except so a redaction failure fails
             # open (complete(None)) and the shared lock is released in finally
             # rather than leaking and blocking every future submission.
             from .utils.redact import redact
             display_query = redact(text)
-            _notify_chat("start", display_query, callbacks=callbacks, use_ipc=use_ipc)
+            _notify_chat("start", display_query, callbacks=callbacks)
             from .reply.cancellation import cancel_scope
             from .reply.engine import run_reply_engine
             try:
@@ -1199,7 +992,7 @@ def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc
                     _chat_cancel_event = None
                 _chat_query_lock.release()
         try:
-            _notify_chat("complete", reply, callbacks=callbacks, use_ipc=use_ipc)
+            _notify_chat("complete", reply, callbacks=callbacks)
         except Exception as exc:
             debug_log(f"chat query complete callback failed: {type(exc).__name__}", "chat")
 
@@ -1209,48 +1002,7 @@ def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc
         # If thread spawning fails, release the lock so future queries work.
         _chat_cancel_event = None
         _chat_query_lock.release()
-        _notify_chat("complete", None, callbacks=callbacks, use_ipc=use_ipc)
-
-
-def handle_chat_query_stdin_line(line: str) -> bool:
-    """Parse a stdin line as a chat-query submission (subprocess mode).
-
-    Returns True if the line was a ``__CHAT_QUERY__:`` line and was handled
-    (whether or not the query was accepted). Returns False for any other
-    line, so the caller can still apply SHUTDOWN / EOF semantics.
-    """
-    line = line.strip()
-    if not line.startswith(CHAT_QUERY_IPC_PREFIX):
-        return False
-    import json
-    try:
-        payload = json.loads(line[len(CHAT_QUERY_IPC_PREFIX):])
-        text = payload.get("text", "")
-    except Exception:
-        debug_log("malformed __CHAT_QUERY__ line ignored", "chat_ipc")
-        return True
-    # Reject non-string payloads (e.g. {"text":[1]}) so a hostile or buggy
-    # writer can't crash the stdin monitor via submit_text_query's str API.
-    if not isinstance(text, str):
-        debug_log("__CHAT_QUERY__ text payload is not a string, ignored", "chat_ipc")
-        return True
-    # In subprocess mode the reply comes back via __CHAT__: events on stdout.
-    submit_text_query(text, use_ipc=True)
-    return True
-
-
-def handle_chat_cancel_stdin_line(line: str) -> bool:
-    """Parse a stdin line as a chat-query cancellation (subprocess mode).
-
-    Returns True when the line was a cancel instruction and was handled,
-    False for anything else so the caller can apply its own semantics.
-    Cancelling with nothing in flight is a no-op, not an error: the user
-    can press Stop after the engine has already returned.
-    """
-    if line.strip() != CHAT_CANCEL_IPC_PREFIX:
-        return False
-    cancel_active_chat_query()
-    return True
+        _notify_chat("complete", None, callbacks=callbacks)
 
 
 def toggle_manual_wake() -> None:
@@ -1442,69 +1194,6 @@ def handle_wake_stdin_line(line: str) -> bool:
     return True
 
 
-def handle_chat_new_session_stdin_line(line: str) -> bool:
-    """Parse a stdin line as a chat new-session instruction (subprocess mode).
-
-    Returns True when the line was the new-session instruction and was
-    handled, False otherwise so the caller can apply its own semantics.
-    """
-    if line.strip() != CHAT_NEW_SESSION_IPC_PREFIX:
-        return False
-    new_chat_session()
-    return True
-
-
-def handle_chat_rewind_stdin_line(line: str) -> bool:
-    """Parse a stdin line as a chat rewind instruction (subprocess mode).
-
-    Payload is ``{"text": "<the message>", "occurrence": N}`` (``occurrence``
-    optional, 0 by default; see ``regenerate_chat_reply``). The outcome comes
-    back as ``__CHAT__:`` events. Returns True when the line was a rewind
-    instruction and was handled (whether or not a rewind actually happened),
-    False for anything else.
-    """
-    line = line.strip()
-    if not line.startswith(CHAT_REWIND_IPC_PREFIX):
-        return False
-    import json
-    try:
-        payload = json.loads(line[len(CHAT_REWIND_IPC_PREFIX):])
-        text = payload.get("text")
-        occurrence = payload.get("occurrence", 0)
-    except Exception:
-        debug_log("malformed __CHAT_REWIND__ line ignored", "chat_ipc")
-        return True
-    if not isinstance(text, str) or not isinstance(occurrence, int) or isinstance(occurrence, bool) or occurrence < 0:
-        debug_log("__CHAT_REWIND__ payload not usable, ignored", "chat_ipc")
-        return True
-    regenerate_chat_reply(text, occurrence=occurrence, use_ipc=True)
-    return True
-
-
-def handle_chat_restore_stdin_line(line: str) -> bool:
-    """Parse a stdin line as a session-restore instruction (subprocess mode).
-
-    Payload is ``{"messages": [{"role", "content"}, ...]}``. Returns True
-    when the line was a restore instruction and was handled (even if the
-    payload was malformed), False for anything else.
-    """
-    line = line.strip()
-    if not line.startswith(CHAT_RESTORE_IPC_PREFIX):
-        return False
-    import json
-    try:
-        payload = json.loads(line[len(CHAT_RESTORE_IPC_PREFIX):])
-        messages = payload.get("messages", [])
-    except Exception:
-        debug_log("malformed __CHAT_RESTORE__ line ignored", "chat_ipc")
-        return True
-    if not isinstance(messages, list):
-        debug_log("__CHAT_RESTORE__ messages not a list, ignored", "chat_ipc")
-        return True
-    set_chat_messages(messages)
-    return True
-
-
 def handle_ipc_stdin_line(line: str) -> bool:
     """Route one stripped stdin line from the desktop app (subprocess mode) to its handler.
 
@@ -1513,15 +1202,10 @@ def handle_ipc_stdin_line(line: str) -> bool:
     """
     handlers = (
         handle_confirm_answer_stdin_line,
-        handle_chat_cancel_stdin_line,
         handle_wake_stdin_line,
         handle_reply_mode_stdin_line,
         handle_activity_stdin_line,
         handle_documents_stdin_line,
-        handle_chat_new_session_stdin_line,
-        handle_chat_rewind_stdin_line,
-        handle_chat_restore_stdin_line,
-        handle_chat_query_stdin_line,
     )
     return any(handler(line) for handler in handlers)
 
@@ -2098,15 +1782,7 @@ def main(smoke_test: bool = False) -> None:
     last_diary_check = time.time()
     diary_check_interval = 60.0
 
-    # Start stdin monitor thread.
-    # Two jobs:
-    #   1. Windows shutdown signal: CTRL_BREAK_EVENT doesn't work reliably with
-    #      CREATE_NO_WINDOW, so we treat stdin EOF / a bare "SHUTDOWN" line as a
-    #      stop request (unchanged behaviour).
-    #   2. Subprocess chat query-in: the desktop app writes
-    #      ``__CHAT_QUERY__:{"text":"..."}`` lines so the chat window can submit
-    #      text when the daemon runs as a separate process. Non-chat lines are
-    #      ignored so the monitor is a no-op for users who never open the chat.
+    # Stdin carries shutdown requests and desktop controls, including confirmation answers.
     def stdin_monitor():
         try:
             # When parent closes our stdin, readline returns empty

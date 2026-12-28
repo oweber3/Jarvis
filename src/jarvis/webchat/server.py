@@ -77,6 +77,7 @@ class WebChatServer:
     def __init__(self, hub, settings: ServerSettings) -> None:
         self.hub = hub
         self.settings = settings
+        self.requested_port = settings.port
         # Known only to the daemon and the desktop app; the server proves it holds it (``/api/identity``).
         self.identity_token = identity.new_token()
         # Same-origin page capability, never the daemon identity used by the Qt host.

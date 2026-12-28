@@ -250,8 +250,8 @@ class TestStylingGoesThroughTheTheme:
 
     def test_every_role_a_window_sets_is_styled(self):
         import ast
-        from desktop_app.themes import CHAT_THEME_STYLESHEET, HUD_THEME_STYLESHEET
-        sheets = HUD_THEME_STYLESHEET + CHAT_THEME_STYLESHEET
+        from desktop_app.themes import HUD_THEME_STYLESHEET
+        sheets = HUD_THEME_STYLESHEET
         missing = []
         for path in sorted(SRC.glob("*.py")):
             for call in _calls(path, "set_role"):

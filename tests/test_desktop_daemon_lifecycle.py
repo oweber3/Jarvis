@@ -27,11 +27,7 @@ def _bare_tray(app_mod):
     tray._show_configured_reply_mode = MagicMock()
     tray._set_face_asleep = MagicMock()
     tray._daemon_stop_expected = False
-    tray.chat_window = None
     tray.web_chat_window = None
-    tray._chat_submit_fn = None
-    tray._chat_cancel_fn = None
-    tray._chat_control_fn = None
     tray._reply_mode = "local"
     return tray
 
@@ -56,51 +52,21 @@ def startable_tray(qapp, monkeypatch):
     tray.show_web_chat = MagicMock()
     monkeypatch.setattr(app_mod.subprocess, "Popen", MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(app_mod.threading, "Thread", MagicMock())
-    monkeypatch.setattr("desktop_app.chat_window.ChatWindow", MagicMock())
     return app_mod, tray
-
-
-def test_tray_chat_opens_the_web_chat_once_a_restart_picks_up_the_switch(startable_tray, monkeypatch):
-    """webchat.spec.md: the tray's Chat opens the web chat while
-    web_chat_enabled is on. Turning it on in Settings and restarting the
-    daemon (the tray's "Restart Jarvis now") is enough."""
-    app_mod, tray = startable_tray
-    tray._web_chat_port = None  # off when the app launched
-    monkeypatch.setattr(app_mod, "web_chat_port_if_enabled", lambda: 8766)
-
-    tray.start_daemon()
-    tray.show_chat()
-
-    tray.show_web_chat.assert_called_once_with(8766)
-
-
-def test_turning_the_web_chat_off_returns_the_tray_to_the_classic_chat(startable_tray, monkeypatch):
-    app_mod, tray = startable_tray
-    tray._web_chat_port = 8766
-    old_window = MagicMock()
-    tray.web_chat_window = old_window
-    monkeypatch.setattr(app_mod, "web_chat_port_if_enabled", lambda: None)
-
-    tray.start_daemon()
-    tray.show_chat()
-
-    tray.show_web_chat.assert_not_called()
-    assert tray.chat_window is not None, "the classic chat opens"
-    old_window.close.assert_called_once()
-    assert tray.web_chat_window is None
 
 
 def test_a_new_web_chat_port_is_used_after_restart(startable_tray, monkeypatch):
     app_mod, tray = startable_tray
     tray._web_chat_port = 8766
-    tray.web_chat_window = MagicMock()
-    monkeypatch.setattr(app_mod, "web_chat_port_if_enabled", lambda: 9001)
+    tray.web_chat_window = existing = MagicMock()
+    monkeypatch.setattr(app_mod, "configured_web_chat_port", lambda: 9001)
 
     tray.start_daemon()
     tray.show_chat()
 
     tray.show_web_chat.assert_called_once_with(9001)
-    assert tray.web_chat_window is None, "the window on the old port is dropped"
+    assert tray.web_chat_window is existing
+    existing.set_server_port.assert_called_with(9001)
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +97,6 @@ def test_subprocess_stop_is_not_reported_as_a_crash_when_the_status_poll_fires(q
     tray.is_bundled = False
     tray.is_listening = True
     tray.daemon_thread = None
-    tray._chat_submit_fn = lambda text: None
 
     exited = {"value": False}
     proc = MagicMock()

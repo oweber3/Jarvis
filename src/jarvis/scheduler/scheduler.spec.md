@@ -41,7 +41,7 @@ When the scheduler starts, every pending item that came due more than 2 minutes 
 
 - prints the sentence (`⏰`) to the console;
 - records it in the shared dialogue memory as an assistant message, so "what was that?" works;
-- shows it in the chat: bundled chat views get it through `add_chat_result_listener`, and in subprocess mode the daemon emits a `notice` chat IPC event (`desktop_app/chat_window.spec.md`);
+- shows it in chat through the shared dialogue memory mirrored by `ChatHub` (`webchat/webchat.spec.md`),
 - speaks it through `VoiceListener.speak_announcement`, which uses the listener's normal reply output (`_speak_reply`), so a voice stop, the orb or barge-in interrupt it as they interrupt a reply, and the hot window opens after it for a follow-up. While the user is in the middle of a request or a reply is being generated, the announcement is only queued for speech after it: it never ends that engagement, changes the face or opens the hot window. Without a listener the TTS engine speaks it directly; with TTS off it is printed and shown only.
 
 The text is redacted before it goes anywhere. An announcement is spoken once; alarms do not repeat.

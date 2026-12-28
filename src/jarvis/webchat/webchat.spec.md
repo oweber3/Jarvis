@@ -1,10 +1,10 @@
 # Web Chat Specification
 
-A second chat interface for Jarvis, built on assistant-ui (React, MIT licence) and shown inside the desktop app. It adds a model selector and projects (named groups of chats). The Qt chat window (`src/desktop_app/chat_window.spec.md`) stays; the tray's `Open Chat` entry opens the web chat while `web_chat_enabled` is on and the Qt chat otherwise.
+The tray's **Open Chat** opens Jarvis's conversation, model selector and projects in an embedded assistant-ui page (React, MIT licence).
 
 ## Principles
 
-- **Off by default.** `web_chat_enabled` is `false`. When it is off, no socket is opened and nothing in this package runs.
+- **Available with the daemon.** The server starts with Jarvis. An embedded browser is only created on demand. Configuration migration discards `web_chat_enabled` in either state.
 - **Offline and local.** The React app is built once into static files shipped with Jarvis. Running Jarvis needs no Node, no CDN and no hosted service (no assistant-ui Cloud). The page loads nothing from the network, and there is no telemetry or analytics.
 - **Loopback only.** The server listens on `127.0.0.1` and applies the Memory Viewer's Host and Origin checks to every request. It adds no network exposure.
 - **Same text path.** Every message runs through `jarvis.daemon.submit_text_query`, so redaction, the fast path, the one-query-at-a-time lock, central safety and desktop confirmations apply unchanged. The web chat never runs tools itself.
@@ -43,10 +43,9 @@ The server runs in the daemon process, like Phone Access (`remote/remote.spec.md
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `web_chat_enabled` | `false` | Serve the web chat and let the tray open it. Takes effect at the next daemon start (the tray's "Restart Jarvis now" after saving Settings) |
 | `web_chat_port` | `8766` | Loopback TCP port, 1024 to 65535 |
 
-A port that cannot be bound prints one warning at start-up and the web chat stays off; the Qt chat and the rest of Jarvis are unaffected.
+When the preferred port is unavailable, bind port zero on 127.0.0.1 for an operating system allocation. Keep the preference unchanged. Failure to open the store or both ports leaves the rest of Jarvis running.
 
 ## Server guards
 
@@ -207,11 +206,11 @@ Only the loopback web server offers `/api/appearance`. GET returns just the pref
 
 **No outside calls.** The page calls only its own origin. `tests/test_webchat_bundle.py` fails if the build or the copied source names an outside address, a hosted service (assistant-ui Cloud included) or any analytics, beacon, socket or event-stream use.
 
-Desktop confirmations still appear as the desktop dialog, as in the Qt chat, whether the daemon is bundled in the desktop app or runs as its subprocess (`desktop_app.spec.md`, Action Confirmation Dialog). A daemon the desktop app did not start has no dialog and refuses those actions. The reply reads "Please confirm on your desktop" and the outcome arrives as a normal assistant message.
+Desktop confirmations use the desktop dialog whether the daemon is bundled in the desktop app or runs as its subprocess (`desktop_app.spec.md`, Action Confirmation Dialog). A daemon the desktop app did not start has no dialog and refuses those actions. The reply reads "Please confirm on your desktop" and the outcome arrives as a normal assistant message.
 
 ## Edit, Ask again and Rewind
 
-The desktop chat's Rewind (`desktop_app/chat_window.spec.md`) in the web chat: a message the owner sent is asked again, as it was or reworded, and it and everything after it are replaced by the new exchange.
+The owner can edit a message or ask again. The new exchange replaces that message and everything after it.
 
 - **Edit** is on each of the owner's messages, typed or spoken. It opens the message in a box in its place (Enter or **Send** sends, Esc or **Cancel** leaves it as it was) with a line that says what sending does: Jarvis answers the new wording in place of its last answer, or forgets the N stored messages after this one. A message that was never stored (one whose request failed or was stopped, shown with its notice) is sent as edited as a new message.
 - **Ask again** is on the latest reply when the owner's message before it is stored and carried no attachment (attachments belong to the one message that carried them, **Attachments**). It asks that message again as it was.
@@ -317,9 +316,9 @@ A refused send (`no_vision`, `cloud_no_images`, `cloud_not_ready`) keeps the upl
 
 ## Desktop window
 
-`WebChatWindow` is a `QMainWindow` with a neutral dark waiting page and a `QWebEngineView` on `http://127.0.0.1:<web_chat_port>/`. While the daemon is starting, stopping, stopped or crashed it shows a status page instead of the chat, and when the daemon is up but the page is not served yet it says so and retries every two seconds until it loads.
+`WebChatWindow` displays a themed status page until the verified page has loaded, with both a mounted React root and its style sheet. A load error, 15 second timeout or renderer crash shows **Try again** and retries automatically. Setup, stopping, stopped and crash messages explain how to get connected. On restart the same window follows the new server.
 
-**Only Jarvis's own server is shown.** Each server run makes a random identity token (`secrets.token_hex(32)`) that only the daemon and the desktop app know: the bundled app reads it from the running server (`runtime.current()`), and a daemon subprocess started by the desktop app announces it once the server is up with `__WEB_CHAT__:{"type": "ready", "data": {"port", "token"}}` on its stdout, which never reaches the log viewer. The tray keeps only the first announcement of a run, and only for the configured port. A daemon started from a console prints no token. Before every load, off the GUI thread and with a two-second limit, the window sends a fresh nonce to `/api/identity` directly (never through a proxy) and loads the page only when the answer is the right proof; the token itself never travels over HTTP. Only a load started by the current check is shown, so a load still in flight across a daemon restart is not. While no token is known, or nothing answers, it shows the waiting page, which also names another program on the port as a cause, and retries. That is what the owner sees when another program held the port first, because Jarvis then cannot bind it and announces no token. When something answers but cannot prove the token the window shows "Another program is using the chat's port" and retries. In every case that program's page is never shown. When the embedded browser is missing, the default browser is opened only after the same check. The token is forgotten whenever the daemon stops, so the next run's server must prove itself again. It never leaves the chat: any other address, and any link that asks for a new window, opens in the default browser. The platform's close keys (Ctrl+W, Cmd+W) hide the window, as in the desktop chat; the tray opens the same window again. When Qt WebEngine is unavailable the tray opens the page in the default browser. The tray entry reads the setting once at start-up, so a change needs a restart, as the server does.
+**Only Jarvis's own server is shown.** Each run generates a secret identity token. The bundled app reads it from `runtime.current()`. A subprocess started by the desktop app announces it with `__WEB_CHAT__:` on its private stdout, filtered from logs. The tray accepts the first ready message matching the configured port, or a valid fallback port with that configured `requested_port`. Console runs emit no token. Before each load the window verifies a fresh nonce at `/api/identity` without a proxy, with a two-second timeout. No token crosses HTTP. Only the current attempt can reveal the page. An unavailable or foreign server keeps the status page visible. If Qt WebEngine is missing, the default browser can open the same verified URL. Stopping discards the identity. External links open in the default browser. Ctrl+W or Cmd+W hides the window until reopened.
 
 ## Privacy and logging
 

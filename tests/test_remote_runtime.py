@@ -17,7 +17,7 @@ def settings(tmp_path, **values):
     base = dict(remote_access_enabled=True, remote_access_host="127.0.0.1", remote_access_port=0,
                 remote_access_allow_confirm=True, remote_access_quick_actions=["Next song"],
                 remote_access_tls_cert="", remote_access_tls_key="", remote_access_tls_host="",
-                web_chat_enabled=False, web_chat_port=0, db_path=str(tmp_path / "jarvis.db"))
+                web_chat_port=0, db_path=str(tmp_path / "jarvis.db"))
     base.update(values)
     return SimpleNamespace(**base)
 
@@ -105,19 +105,19 @@ class TestHttps:
 
 @pytest.mark.unit
 class TestSharedHub:
-    def test_with_the_web_chat_off_phone_access_runs_its_own_hub(self, tmp_path):
+    def test_phone_access_can_start_before_the_desktop_chat(self, tmp_path):
         server = start(settings(tmp_path))
         assert web_runtime.current() is None
         assert server.hub._thread is not None and server.hub._thread.is_alive()
 
     def test_with_both_on_they_share_one_hub_and_one_store(self, tmp_path):
-        cfg = settings(tmp_path, web_chat_enabled=True)
+        cfg = settings(tmp_path)
         web = web_runtime.start(cfg, backend=FakeWebChatBackend())
         phone = start(cfg)
         assert phone.hub is web.hub and phone.hub.store is web.hub.store
 
     def test_the_web_chats_own_server_never_serves_the_phones_routes(self, tmp_path):
-        cfg = settings(tmp_path, web_chat_enabled=True)
+        cfg = settings(tmp_path)
         web = web_runtime.start(cfg, backend=FakeWebChatBackend())
         start(cfg)
         for method, path in (("POST", "/api/voice"), ("POST", "/api/confirm"), ("POST", "/api/pair")):
@@ -128,7 +128,7 @@ class TestSharedHub:
         assert web._httpd.server_address[0] == "127.0.0.1"
 
     def test_stopping_phone_access_leaves_the_web_chat_running(self, tmp_path):
-        cfg = settings(tmp_path, web_chat_enabled=True)
+        cfg = settings(tmp_path)
         web = web_runtime.start(cfg, backend=FakeWebChatBackend())
         start(cfg)
         runtime.stop()
@@ -139,7 +139,7 @@ class TestSharedHub:
         conn.close()
 
     def test_stopping_the_web_chat_leaves_phone_access_running(self, tmp_path):
-        cfg = settings(tmp_path, web_chat_enabled=True)
+        cfg = settings(tmp_path)
         web_runtime.start(cfg, backend=FakeWebChatBackend())
         phone = start(cfg)
         web_runtime.stop()
@@ -147,7 +147,7 @@ class TestSharedHub:
         phone.hub.library()   # the store is still open
 
     def test_the_store_closes_with_the_last_user(self, tmp_path):
-        cfg = settings(tmp_path, web_chat_enabled=True)
+        cfg = settings(tmp_path)
         web_runtime.start(cfg, backend=FakeWebChatBackend())
         start(cfg)
         web_runtime.stop()

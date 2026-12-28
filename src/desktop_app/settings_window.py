@@ -785,11 +785,6 @@ def _build_field_metadata() -> List[FieldMeta]:
       "The port Home Assistant connects to.",
       "connections", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=link)
     heading("Web chat")
-    f("web_chat_enabled", "Use Web Chat",
-      "A chat window with projects and a model picker. Jarvis serves the page itself on this computer, on the "
-      "loopback address only, and keeps your chats (redacted text) in its own database. The tray's Chat "
-      "entry opens it instead of the classic chat. Restart Jarvis after changing it.",
-      "general", "bool")
     f("web_chat_port", "Web chat port",
       "The local port the page is served on (127.0.0.1 only).",
       "general", "int", min_val=1024, max_val=65535, step=1, advanced=True)

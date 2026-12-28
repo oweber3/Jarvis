@@ -3,7 +3,7 @@
 The daemon asks the desktop app to show the dialog with a ``__CONFIRM__:`` line on its stdout and
 reads the answer as a ``__CONFIRM_ANSWER__:`` line on its stdin, the pipes the chat already uses.
 No answer is a refusal. A daemon the desktop app did not start keeps refusing dialog actions.
-See ``desktop_app.spec.md`` (Action Confirmation Dialog) and ``chat_window.spec.md``.
+See ``desktop_app.spec.md`` (Action Confirmation Dialog) and ``webchat.spec.md``.
 """
 
 from __future__ import annotations
@@ -100,13 +100,11 @@ def clean_state():
     set_dialog_callback(None)
     set_result_handler(None)
     set_result_handler(None, origin=confirmation.ORIGIN_CHAT)
-    daemon._chat_result_listeners.clear()
     yield
     store.clear_pending()
     set_dialog_callback(None)
     set_result_handler(None)
     set_result_handler(None, origin=confirmation.ORIGIN_CHAT)
-    daemon._chat_result_listeners.clear()
 
 
 @pytest.fixture
@@ -234,22 +232,11 @@ class TestDaemonAsksTheDesktop:
         assert handle is not None
         assert presenter.handle_answer_line(_answer("r1", True)) is True
 
-    @pytest.mark.parametrize("line, handler", [
-        ("__CHAT_CANCEL__", "cancel_active_chat_query"),
-        ("__WAKE__", "toggle_manual_wake"),
-        ("__CHAT_NEW_SESSION__", "new_chat_session"),
-    ])
-    def test_the_other_requests_still_reach_their_handlers(self, monkeypatch, line, handler):
+    def test_wake_requests_still_reach_the_handler(self, monkeypatch):
         seen = []
-        monkeypatch.setattr(daemon, handler, lambda *a, **k: seen.append(line))
-        assert daemon.handle_ipc_stdin_line(line) is True
-        assert seen == [line]
-
-    def test_a_typed_query_still_reaches_the_reply_engine(self, monkeypatch):
-        seen = []
-        monkeypatch.setattr(daemon, "submit_text_query", lambda text, **k: seen.append(text))
-        assert daemon.handle_ipc_stdin_line(daemon.CHAT_QUERY_IPC_PREFIX + json.dumps({"text": "hello"})) is True
-        assert seen == ["hello"]
+        monkeypatch.setattr(daemon, "toggle_manual_wake", lambda: seen.append(True))
+        assert daemon.handle_ipc_stdin_line("__WAKE__") is True
+        assert seen == [True]
 
     def test_unknown_lines_are_ignored(self):
         assert daemon.handle_ipc_stdin_line("just some text") is False
@@ -316,10 +303,12 @@ class TestWhoGetsTheDialog:
 
 
 class TestTypedRequestsHearTheOutcome:
-    def test_a_confirmed_typed_action_reports_back_as_a_chat_event(self, tool, monkeypatch, capsys):
+    def test_a_confirmed_typed_action_reaches_the_shared_conversation(self, tool, monkeypatch, capsys):
         monkeypatch.setenv("JARVIS_STDIN_IPC", "1")
         monkeypatch.delattr(sys, "frozen", raising=False)
-        monkeypatch.setattr(daemon, "_global_dialogue_memory", None)
+        from jarvis.memory.conversation import DialogueMemory
+        memory = DialogueMemory()
+        monkeypatch.setattr(daemon, "_global_dialogue_memory", memory)
         daemon.install_chat_result_delivery()
         daemon.install_desktop_confirmations()
         seen = []
@@ -333,9 +322,9 @@ class TestTypedRequestsHearTheOutcome:
             request_id = events(CONFIRM_IPC_PREFIX)[0]["data"]["id"]
             daemon.handle_ipc_stdin_line(_answer(request_id, True))
             assert tool.ran.wait(3)
-            assert _wait(lambda: [e for e in events(daemon.CHAT_IPC_PREFIX) if e["type"] == "confirmed"])
-            assert [e for e in events(daemon.CHAT_IPC_PREFIX) if e["type"] == "confirmed"] == [
-                {"type": "confirmed", "data": "Uninstalled Example App."}]
+            assert _wait(memory.all_messages)
+            assert [m["content"] for m in memory.all_messages()] == ["Uninstalled Example App."]
+            assert "Uninstalled Example App." not in capsys.readouterr().out
         finally:
             daemon.uninstall_desktop_confirmations()
 
@@ -601,11 +590,7 @@ class TestTrayWiring:
         tray.daemon_process = None
         tray.daemon_thread = None
         tray.is_listening = False
-        tray.chat_window = None
         tray.web_chat_window = None
-        tray._chat_submit_fn = None
-        tray._chat_cancel_fn = None
-        tray._chat_control_fn = None
         tray.log_reader_threads = []
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
@@ -615,7 +600,7 @@ class TestTrayWiring:
         tray.status_action = MagicMock()
         tray._daemon_stop_expected = False
         tray._web_chat_port = None
-        monkeypatch.setattr(app_mod, "web_chat_port_if_enabled", lambda: None)
+        monkeypatch.setattr(app_mod, "configured_web_chat_port", lambda: 9988)
         tray._confirm_ipc_signals = app_mod.ConfirmIpcSignals()
         tray._confirm_ipc_signals.line_received.connect(tray._on_confirm_ipc_line)
         proc = MagicMock()
@@ -679,25 +664,3 @@ class TestTrayWiring:
         assert tray.dialogs.shown[0].handle.closed is True
         tray.dialogs.shown[0].resolve(True)
         assert tray.proc.stdin.getvalue() == before
-
-
-class TestQtChatHearsTheOutcome:
-    def test_an_outcome_with_no_chat_window_open_creates_no_window(self, qapp):
-        import desktop_app.app as app_mod
-        tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
-        tray.chat_window = None
-        tray._chat_submit_fn = None
-        tray.is_listening = True
-        tray._on_chat_ipc_line(daemon.CHAT_IPC_PREFIX + json.dumps({"type": "confirmed", "data": "done"}))
-        assert tray.chat_window is None
-
-    def test_a_confirmed_event_shows_the_outcome_in_the_chat(self, qapp):
-        from desktop_app.chat_window import ChatWindow
-        win = ChatWindow(submit_fn=lambda text: None)
-        try:
-            line = daemon.CHAT_IPC_PREFIX + json.dumps({"type": "confirmed", "data": "Uninstalled Example App."})
-            assert win.process_ipc_line(line) is True
-            qapp.processEvents()
-            assert [m["text"] for m in win._messages if m["kind"] == "assistant"] == ["Uninstalled Example App."]
-        finally:
-            win.close()

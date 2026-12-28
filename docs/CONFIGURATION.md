@@ -408,7 +408,7 @@ Run the test suite using the project environment:
 .\.mamba_env\python.exe -m pytest -o cache_dir=.tmp/pytest_cache tests/test_fastpath.py tests/test_fastpath_integration.py tests/test_fastpath_workspaces.py tests/test_action_safety.py tests/windows_control/ tests/test_windows_workspaces.py tests/test_windows_workspace_tool.py tests/test_config_windows_workspaces.py tests/test_llm_request_shape.py tests/test_settings_window.py
 
 # Full custom regression test group
-.\.mamba_env\python.exe -m pytest -o cache_dir=.tmp/pytest_cache tests/test_tools.py tests/test_action_safety.py tests/windows_control/ tests/test_fastpath.py tests/test_fastpath_integration.py tests/test_llm_request_shape.py tests/test_settings_window.py tests/test_intent_judge.py tests/test_dialogue_memory.py tests/test_windows_control.py tests/test_chat_submission.py tests/test_chat_window.py tests/test_desktop_app.py tests/test_planner.py tests/test_system_prompt.py tests/test_voice_listener.py
+.\.mamba_env\python.exe -m pytest -o cache_dir=.tmp/pytest_cache tests/test_tools.py tests/test_action_safety.py tests/windows_control/ tests/test_fastpath.py tests/test_fastpath_integration.py tests/test_llm_request_shape.py tests/test_settings_window.py tests/test_intent_judge.py tests/test_dialogue_memory.py tests/test_windows_control.py tests/test_chat_submission.py tests/test_web_chat_window.py tests/test_desktop_app.py tests/test_planner.py tests/test_system_prompt.py tests/test_voice_listener.py
 ```
 
 ## Voice recognition and talking over Jarvis
@@ -1006,16 +1006,15 @@ Details: [`src/jarvis/voice_link/voice_link.spec.md`](../src/jarvis/voice_link/v
 
 ## Web chat
 
-An opt-in chat window with projects and a model picker, served by the daemon on the loopback interface only. It is off by default; restart Jarvis after turning it on. The tray's **Chat** opens it instead of the classic chat while it is on.
+The daemon serves **Open Chat** on this computer only. Projects, reply modes and models are available in the chat. Finish setup and start listening to connect. Changing the preferred port under **General** takes effect when Jarvis restarts.
 
 ```json
 {
-  "web_chat_enabled": true,
   "web_chat_port": 8766
 }
 ```
 
-- `web_chat_port` must be from 1024 to 65535 and differ from `remote_access_port`. If it is taken, Jarvis prints a warning and runs without the web chat.
+- `web_chat_port` must be from 1024 to 65535 and differ from `remote_access_port`. If it is taken, the operating system chooses a free loopback port for this run.
 - Chats, projects and messages (redacted text) live in the Jarvis database file, in the tables `chat_projects`, `chats`, `chat_messages` and `chat_state`. Delete one chat from its menu in the chat.
 - The reply mode dropdown lists Local and the cloud modes allowed by `codex_enabled`, `claude_enabled` and `api_enabled`. The model menu lists local models or the active provider’s models. API uses its configured model only. Choosing a local model saves `ollama_chat_model`; choosing a reply mode saves `reply_mode`, as the tray does. While Claude or Codex is active the model menu lists the models that runtime reports for your account, and an effort menu lists the levels the chosen model offers. Choosing one saves `claude_model` and `claude_effort`, or `codex_model` and `codex_reasoning_effort`, and applies from the next request (voice too). The same keys are in Settings; a value the runtime does not offer is refused, never substituted.
 - Open **Chat settings** in the sidebar to choose Light, Dark or Match system for all desktop windows and see keyboard shortcuts.

@@ -21,6 +21,9 @@ class FakeWebChatWindow:
         self.verified = True
         FakeWebChatWindow.created.append(self)
 
+    def set_server_port(self, port):
+        self.port = port
+
     def verified_browser_url(self):
         return self.url if self.verified else None
 
@@ -45,10 +48,8 @@ def fake_window(monkeypatch):
 
 def make_tray(port, *, listening=True):
     tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
-    tray.chat_window = None
     tray.web_chat_window = None
     tray._web_chat_port = port
-    tray._chat_submit_fn = None
     tray._reply_mode = "local"
     tray.is_listening = listening
     return tray
@@ -56,11 +57,10 @@ def make_tray(port, *, listening=True):
 
 @pytest.mark.unit
 class TestChatEntry:
-    def test_the_web_chat_opens_when_it_is_turned_on(self, qapp):
+    def test_the_web_chat_opens_from_the_tray(self, qapp):
         tray = make_tray(8766)
         tray.show_chat()
         assert len(FakeWebChatWindow.created) == 1 and FakeWebChatWindow.created[0].port == 8766
-        assert tray.chat_window is None
         assert FakeWebChatWindow.created[0].shown == 1
 
     def test_the_window_starts_in_the_daemons_state(self, qapp):
@@ -75,12 +75,6 @@ class TestChatEntry:
         assert len(FakeWebChatWindow.created) == 1
         assert FakeWebChatWindow.created[0].shown == 2
 
-    def test_the_classic_chat_opens_when_the_web_chat_is_off(self, qapp):
-        tray = make_tray(None, listening=False)
-        tray.show_chat()
-        assert FakeWebChatWindow.created == []
-        assert tray.chat_window is not None
-
     def test_daemon_state_changes_reach_the_web_chat_window(self, qapp):
         tray = make_tray(8766)
         tray.show_chat()
@@ -90,7 +84,7 @@ class TestChatEntry:
 
     def test_a_missing_embedded_browser_opens_the_default_browser(self, qapp, monkeypatch):
         opened = []
-        monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+        monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
         tray = make_tray(8766)
         tray.web_chat_window = FakeWebChatWindow(8766, "running")
         tray.web_chat_window.has_embedded_view = False
@@ -100,7 +94,7 @@ class TestChatEntry:
 
     def test_the_default_browser_is_not_sent_to_a_server_that_is_not_jarvis(self, qapp, monkeypatch):
         opened = []
-        monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+        monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
         tray = make_tray(8766)
         tray.web_chat_window = FakeWebChatWindow(8766, "running")
         tray.web_chat_window.has_embedded_view = False
@@ -119,19 +113,15 @@ class TestChatEntry:
 
 @pytest.mark.unit
 class TestReadingTheSetting:
-    def test_off_means_no_port(self, monkeypatch):
+    def test_settings_give_the_configured_port(self, monkeypatch):
         monkeypatch.setattr("jarvis.config.load_settings",
-                            lambda: type("S", (), {"web_chat_enabled": False, "web_chat_port": 8766})())
-        assert app_mod.web_chat_port_if_enabled() is None
+                            lambda: type("S", (), {"web_chat_port": 9200})())
+        assert app_mod.configured_web_chat_port() == 9200
 
-    def test_on_gives_the_configured_port(self, monkeypatch):
-        monkeypatch.setattr("jarvis.config.load_settings",
-                            lambda: type("S", (), {"web_chat_enabled": True, "web_chat_port": 9200})())
-        assert app_mod.web_chat_port_if_enabled() == 9200
-
-    def test_an_unreadable_configuration_means_off(self, monkeypatch):
+    def test_an_unreadable_configuration_uses_the_default_port(self, monkeypatch):
         def boom():
             raise OSError
 
         monkeypatch.setattr("jarvis.config.load_settings", boom)
-        assert app_mod.web_chat_port_if_enabled() is None
+        from jarvis.config import get_default_config
+        assert app_mod.configured_web_chat_port() == get_default_config()["web_chat_port"]

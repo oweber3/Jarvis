@@ -41,9 +41,9 @@ Jarvis can be reached from the user's phone through a web app served by the daem
 
 ### One hub, two servers
 
-The web chat's hub (`ChatHub`) owns the open chat, the mirror of the dialogue memory into it and the query tracking. Phone access uses that same hub, whether or not `web_chat_enabled` is on:
+Desktop and phone access share one `ChatHub` for the open chat, dialogue memory and query tracking.
 
-- `webchat.runtime.acquire_hub(cfg)` creates the hub and its `ChatStore` on first use, starts it, and counts users. The web chat's runtime and phone access each acquire it at start and release it at stop; the last release stops the hub and closes the store. Starting phone access with the web chat off therefore starts a hub and no web chat server, and the other way round.
+- `webchat.runtime.acquire_hub(cfg)` creates the hub and its `ChatStore` on first use, starts it, and counts users. The web chat's runtime and phone access each acquire it at start and release it at stop; the last release stops the hub and closes the store.
 - The web chat's loopback server stays loopback only and has no device tokens. Phone access never opens a route on it, and the phone's routes are served only by `RemoteServer`, behind the checks above and a device token.
 - Phone requests are submitted with the origin `phone` and the source `typed` or `voice`, so the stored turn shows as typed or spoken in every view of the chat.
 - The hub accepts extra change signals (`ChatHub.watch`), so a confirmation appearing or resolving, or reply audio becoming ready, wakes the phone's long poll within half a second.
@@ -199,7 +199,7 @@ These are requirements, not defaults:
 
 ## Transcript
 
-The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, the desktop chat, the web chat and the phone share one conversation. The desktop can opt out of saving desktop voice exchanges per chat. Phone speech always joins the open chat. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
+The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, desktop chat and the phone share one conversation. The desktop can opt out of saving desktop voice exchanges per chat. Phone speech always joins the open chat. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
 
 ## The phone app
 

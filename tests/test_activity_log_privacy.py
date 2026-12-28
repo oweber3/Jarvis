@@ -128,7 +128,7 @@ class TestRestoreFromTheChatWindowsOwnArchive:
         memory.clear()
         monkeypatch.setattr(daemon, "_global_dialogue_memory", memory)
 
-        assert daemon.set_chat_messages(archived) is True
+        assert daemon.switch_chat_conversation(archived) is not None
 
         assert memory.get_pending_chunks() == []
         assert len(memory.get_recent_messages()) == 2

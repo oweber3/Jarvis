@@ -1,7 +1,7 @@
 import { useId, type FC } from "react"
 import { cn } from "@/lib/utils"
 
-// Jarvis's mark: the cyan core the desktop chat draws for its contact (desktop_app/chat_window.py, JarvisOrb), as
+// Jarvis's mark: the cyan orb, as
 // an SVG in the page's palette, so it follows light and dark. Decorative: it carries no name of its own.
 
 export const JarvisMark: FC<{ className?: string }> = ({ className }) => {
