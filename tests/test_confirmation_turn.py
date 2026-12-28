@@ -145,7 +145,7 @@ def _answer_yes(cfg, db, dialogue_memory):
 
 
 @pytest.mark.parametrize("route", ["native", "planner", "tool model"])
-def test_an_unknown_action_ends_tool_execution_even_if_the_model_repeats_it(
+def test_an_unknown_action_ends_the_reply_without_another_model_call(
     cfg, db, dialogue_memory, monkeypatch, route,
 ):
     from jarvis.tools.builtin.windows._common import unknown_outcome
@@ -163,14 +163,11 @@ def test_an_unknown_action_ends_tool_execution_even_if_the_model_repeats_it(
     cfg.llm_chat_model = "gemma4:e2b" if route == "planner" else "gpt-oss:20b"
     if route == "tool model":
         cfg.llm_chat_model, cfg.tool_model = "qwen3.5:9b", "gpt-oss:20b"
-    seen = []
-    models = []
+    calls_after_the_action = []
 
-    def chat(*args, messages, tools, model=None, **kwargs):
-        models.append(model or cfg.llm_chat_model)
-        note = [m for m in messages if m.get("tool_name") == tool.name]
-        if note:
-            seen.append((note[-1]["content"], tools))
+    def chat(*args, **kwargs):
+        if runs:
+            calls_after_the_action.append(1)
         return _tool_call(tool.name, "draft")
 
     reply, _ = _run(
@@ -180,11 +177,8 @@ def test_an_unknown_action_ends_tool_execution_even_if_the_model_repeats_it(
         resolve=(lambda *a, **k: (tool.name, {"target": "draft"})) if route == "planner" else None,
     )
     assert runs == ["draft"]
-    assert len(seen) == 1 and seen[0][1] is None
-    assert "may still complete" in seen[0][0] and "Do not repeat" in seen[0][0]
+    assert calls_after_the_action == []
     assert reply == result.reply_text
-    if route == "tool model":
-        assert models == [cfg.tool_model, cfg.llm_chat_model]
 
 
 def test_confirmed_action_reports_the_unknown_outcome_once(held_tool, cfg, db, dialogue_memory, monkeypatch):

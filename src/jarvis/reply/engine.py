@@ -2152,11 +2152,10 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         else:
             message.update(role="tool", tool_call_id=tool_call_id, content=model_text)
         messages.append(message)
-        debug_log(f"{tool_name} outcome unknown; tool execution ends", "planning")
+        debug_log(f"{tool_name} outcome unknown; reply ends with the tool report", "planning")
         return redact(result.reply_text or OUTCOME_UNKNOWN_REPLY)
 
     reply: Optional[str] = None
-    unknown_reply: Optional[str] = None
     # The latest plausible natural-language candidate. Used by the max-turns
     # digest backstop when the loop exhausts without producing a reply.
     last_candidate_reply: Optional[str] = None
@@ -2205,26 +2204,6 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         turn += 1
         debug_log(f"🔁 messages loop turn {turn}", "planning")
         print(f"  🔁 Turn {turn}/{max_turns}", flush=True)
-
-        if unknown_reply is not None:
-            # The model receives the tool result without any tool schema. Delivery
-            # uses the tool's own wording even if the model attempts another call.
-            try:
-                response = chat_with_messages(
-                    cfg=cfg, messages=messages, tools=None,
-                    timeout_sec=float(getattr(cfg, "llm_chat_timeout_sec", 45.0)),
-                    extra_options=None, thinking=getattr(cfg, "llm_thinking_enabled", False),
-                )
-                _dump_turn(
-                    session_id=_dump_session_id, turn=turn, query=text, model=cfg.llm_chat_model,
-                    messages=messages, tools_schema=None, use_text_tools=use_text_tools, response=response,
-                )
-            except RequestCancelled:
-                raise
-            except Exception as exc:
-                debug_log(f"unknown outcome acknowledgement unavailable ({type(exc).__name__})", "planning")
-            check_cancelled()
-            break
 
         # Plan-driven direct-exec. When a pre-loop action plan exists and
         # has more tool steps than tool results seen so far, resolve the
@@ -2336,8 +2315,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                 reply = _question
                                 break
                             if _plan_result.outcome_unknown:
-                                reply = unknown_reply = _unknown_action(_name, _plan_call_id, _plan_result, True)
-                                continue
+                                reply = _unknown_action(_name, _plan_call_id, _plan_result, True)
+                                break
                             if _plan_result.reply_text:
                                 _plan_text = _maybe_digest_tool_result(
                                     cfg=cfg,
@@ -2710,8 +2689,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                 reply = _question
                 break
             if result.outcome_unknown:
-                reply = unknown_reply = _unknown_action(tool_name, tool_call_id, result, use_text_tools)
-                continue
+                reply = _unknown_action(tool_name, tool_call_id, result, use_text_tools)
+                break
 
             # Handle stop tool - end conversation without response
             if result.reply_text == STOP_SIGNAL:
