@@ -1,4 +1,5 @@
 """Voice-path latency behaviours: when audio starts and what the turn reports."""
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -9,6 +10,60 @@ import pytest
 sd = pytest.importorskip("sounddevice")
 
 from jarvis.output.tts import PiperTTS
+
+
+def test_latency_recording_uses_only_known_stages_and_correlates_the_speech_anchor(tmp_path, monkeypatch):
+    from jarvis.listening import latency
+
+    trace = tmp_path / 'trace.jsonl'
+    monkeypatch.setattr(latency, 'debug_log', lambda *_: None)
+    monkeypatch.delenv('JARVIS_VOICE_LATENCY_FILE', raising=False)
+    anchor = time.time()
+    latency.TurnLatency(anchor).mark('dispatch')
+    assert not list(tmp_path.iterdir())
+
+    monkeypatch.setenv('JARVIS_VOICE_LATENCY_FILE', str(trace))
+    latency.TurnLatency(anchor).mark('Whisper (queued 3 ms, private device)', 12)
+    turn = latency.TurnLatency(anchor)
+    turn.mark('intent judge', 5)
+    turn.mark('private transcript')
+    latency.TurnLatency(anchor + 1).mark('first TTS audio')
+
+    records = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert [record['stage'] for record in records] == [
+        'speech end', 'transcript', 'judge', 'speech end', 'first audio',
+    ]
+    assert len({record['turn_id'] for record in records[:3]}) == 1
+    assert records[0]['turn_id'] != records[-1]['turn_id']
+    assert records[0]['elapsed_ms'] == 0
+    assert records[1]['duration_ms'] == 12
+    for record in records:
+        assert record.keys() <= {'stage', 'turn_id', 'elapsed_ms', 'duration_ms'}
+    assert 'private' not in trace.read_text()
+
+
+def test_an_unwritable_trace_keeps_voice_timing_available(tmp_path, monkeypatch):
+    from jarvis.listening import latency
+
+    messages = []
+    monkeypatch.setattr(latency, 'debug_log', lambda message, _: messages.append(message))
+    monkeypatch.setenv('JARVIS_VOICE_LATENCY_FILE', str(tmp_path))
+    latency.TurnLatency(time.time()).mark('dispatch')
+    assert any('dispatch' in message for message in messages)
+    assert any('could not be written' in message for message in messages)
+    assert all(str(tmp_path) not in message for message in messages)
+
+
+def test_reply_engine_duration_locates_reply_start(tmp_path, monkeypatch):
+    from jarvis.listening import latency
+
+    trace = tmp_path / 'trace.jsonl'
+    monkeypatch.setenv('JARVIS_VOICE_LATENCY_FILE', str(trace))
+    monkeypatch.setattr(latency, 'debug_log', lambda *_: None)
+    monkeypatch.setattr(latency.time, 'time', lambda: 100.25)
+    latency.TurnLatency(100.0).mark('reply engine', 100.0)
+    timings = {row['stage']: row['elapsed_ms'] for row in map(json.loads, trace.read_text().splitlines())}
+    assert timings == {'speech end': 0.0, 'reply start': 150.0, 'reply complete': 250.0}
 
 
 class FakeOutputStream:
