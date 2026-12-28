@@ -1025,6 +1025,12 @@ def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None, *
                     data.pop(key, None)
                 else:
                     data[key] = value
+            # Distinguish a deliberate return to Dark from a first visit that can import the browser choice.
+            if "appearance" in updates:
+                if updates["appearance"] == "dark":
+                    data["_appearance_chosen"] = True
+                else:
+                    data.pop("_appearance_chosen", None)
             saved = _save_json(path, data)
     except (OSError, ValueError):
         saved = False

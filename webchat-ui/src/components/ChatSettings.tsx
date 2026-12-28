@@ -1,10 +1,10 @@
 import { ChevronDownIcon, SettingsIcon, Trash2Icon } from "lucide-react"
-import { useState, type FC } from "react"
+import { useState, useSyncExternalStore, type FC } from "react"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { CONFIRM_WORD } from "@/confirm"
 import { COMPOSER_KEYS, SHORTCUTS } from "@/shortcuts"
-import { toggleWebTheme, webTheme } from "@/webTheme"
+import { saveAppearance, subscribeAppearance, webTheme, type Appearance } from "@/webTheme"
 import { useJarvis } from "@/useJarvis"
 import { api, describeError } from "@/api"
 
@@ -28,7 +28,7 @@ const Toggle: FC<{ label: string; checked: boolean; disabled?: boolean; onChange
 
 export const ChatSettings: FC = () => {
   const { chat, reachable } = useJarvis()
-  const [theme, setTheme] = useState(webTheme)
+  const theme = useSyncExternalStore(subscribeAppearance, webTheme)
   const [shortcuts, setShortcuts] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
@@ -62,7 +62,23 @@ export const ChatSettings: FC = () => {
           <DialogTitle>Chat settings</DialogTitle>
           <DialogDescription className="sr-only">Appearance, voice and keyboard shortcuts</DialogDescription>
         </DialogHeader>
-        <Toggle label="Light mode" checked={theme === "light"} onChange={() => setTheme(toggleWebTheme())} />
+        <label className="flex items-center justify-between gap-4 font-medium">
+          Appearance
+          <select value={theme} aria-label="Appearance" disabled={saving || !reachable}
+            className="border-border bg-background rounded-md border px-2 py-1.5"
+            onChange={async (event) => {
+              const value = event.currentTarget.value as Appearance
+              setError("")
+              setSaving(true)
+              try { await saveAppearance(value) }
+              catch { setError("Could not save the appearance. Check the current choice and try again.") }
+              finally { setSaving(false) }
+            }}>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="system">Match system</option>
+          </select>
+        </label>
         <div>
           <Toggle label="Voice joins this chat" checked={chat?.voice_joins ?? false}
             disabled={!chat || !reachable || saving} onChange={toggleVoice} />

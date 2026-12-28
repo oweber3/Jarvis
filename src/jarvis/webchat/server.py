@@ -7,6 +7,7 @@ See ``webchat.spec.md``.
 from __future__ import annotations
 
 import json
+import secrets
 import socket
 import threading
 from dataclasses import dataclass
@@ -78,6 +79,8 @@ class WebChatServer:
         self.settings = settings
         # Known only to the daemon and the desktop app; the server proves it holds it (``/api/identity``).
         self.identity_token = identity.new_token()
+        # Same-origin page capability, never the daemon identity used by the Qt host.
+        self.page_key = secrets.token_hex(24)
         self._httpd: Optional[_HTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -210,8 +213,34 @@ def _make_handler(server: WebChatServer):
                 raise _Refused(404, "not_found")
             # Parsed first so a bad body is refused whatever the route.
             body = self._upload_body() if api.is_upload(self.command, path) else self._body()
+            if path == "/api/appearance":
+                self._appearance(body)
+                return
             status, payload = api.dispatch(self.command, path, parse_qs(urlsplit(self.path).query), body)
             self._json(status, payload)
+
+        def _appearance(self, body: dict) -> None:
+            from ..config import appearance_choice, read_config_file, update_config_values
+            if self.command == "GET":
+                self._json(200, {"appearance": appearance_choice(read_config_file().get("appearance"))})
+                return
+            if self.command != "POST":
+                raise _Refused(405, "method_not_allowed")
+            host = self.headers.get("Host", "")
+            key = body.get("page")
+            if (host not in {f"127.0.0.1:{server.port}", f"localhost:{server.port}"}
+                    or self.headers.get("Origin") != "http://" + host or not isinstance(key, str)
+                    or not key.isascii() or not secrets.compare_digest(key, server.page_key)):
+                raise _Refused(403, "forbidden")
+            value, before = body.get("appearance"), body.get("previous")
+            if (set(body) != {"appearance", "previous", "page"} or value != appearance_choice(value)
+                    or (before != "unset" and before != appearance_choice(before))):
+                raise _Refused(400, "bad_appearance")
+            expected = ({"appearance": "dark", "_appearance_chosen": None}
+                        if before == "unset" else {"appearance": before})
+            if not update_config_values({"appearance": value}, expected=expected):
+                raise _Refused(409, "appearance_changed")
+            self._json(200, {"appearance": value})
 
         def _run(self) -> None:
             try:
@@ -245,6 +274,16 @@ def _make_handler(server: WebChatServer):
             if not target.is_file():
                 raise _Refused(404, "not_found")
             content_type = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
+            if target == root / "index.html":
+                from ..config import appearance_choice, read_config_file
+                saved = read_config_file()
+                appearance = appearance_choice(saved.get("appearance"))
+                if "appearance" not in saved and not saved.get("_appearance_chosen"):
+                    appearance = "unset"
+                attrs = f'<html data-appearance="{appearance}" data-page-key="{server.page_key}" '
+                page = target.read_bytes().replace(b"<html ", attrs.encode("ascii"), 1)
+                self._send(200, page, content_type, api=False)
+                return
             body, encoding = files.body(target, self.headers.get("Accept-Encoding"))
             self._send(200, body, content_type, api=False, cache=cache_control(path), encoding=encoding,
                        varies=files.varies(target))

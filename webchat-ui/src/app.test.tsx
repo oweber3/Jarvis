@@ -104,10 +104,13 @@ describe("the page", () => {
     mount(fake)
     await screen.findByText("Answer 0")
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Chat settings" })))
-    const light = screen.getByRole("switch", { name: "Light mode" })
-    const wasLight = light.getAttribute("aria-checked") === "true"
-    await act(async () => fireEvent.click(light))
-    expect(document.documentElement.dataset.theme).toBe(wasLight ? "dark" : "light")
+    const choice = screen.getByRole("combobox", { name: "Appearance" })
+    await act(async () => fireEvent.change(choice, { target: { value: "light" } }))
+    expect(fake.requests).toContainEqual({ method: "POST", path: "/api/appearance",
+      body: { page: "", previous: "dark", appearance: "light" } })
+    expect(document.documentElement.dataset.theme).toBe("light")
+    await act(async () => fireEvent.change(choice, { target: { value: "system" } }))
+    expect((choice as HTMLSelectElement).value).toBe("system")
     const voice = screen.getByRole("switch", { name: "Voice joins this chat" })
     await act(async () => fireEvent.click(voice))
     await waitFor(() => expect(voice.getAttribute("aria-checked")).toBe("false"))

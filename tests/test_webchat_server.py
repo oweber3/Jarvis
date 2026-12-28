@@ -511,3 +511,47 @@ class TestPinAndSearch:
     def test_search_is_guarded_like_every_route(self, parts):
         status, _, _ = call(parts, "GET", "/api/search?q=x", headers={"Host": "evil.example"})
         assert status == 403
+
+
+def test_desktop_appearance_is_prepared_before_render_and_only_this_preference_can_be_changed(parts):
+    import re
+    from jarvis.config import read_config_file, update_config_values
+    page = parts.server.settings.static_dir / "index.html"
+    page.write_text('<html lang="en"><head><title>Jarvis Chat</title></head></html>')
+    assert update_config_values({"appearance": "light", "future": 7})
+    html = call(parts, "GET", "/")[1].decode()
+    assert 'data-appearance="light"' in html
+    key = re.search(r'data-page-key="([a-f0-9]+)"', html)[1]
+    assert parts.server.identity_token not in html
+    origin = {"Origin": f"http://127.0.0.1:{parts.server.port}"}
+    edit = {"page": key, "appearance": "system", "previous": "light"}
+    for bad in (None, {"Origin": "http://localhost:1234"}, {"Origin": "null"}):
+        assert call(parts, "POST", "/api/appearance", edit, bad)[0] == 403
+    assert call(parts, "POST", "/api/appearance", {**edit, "page": "bad"}, origin)[0] == 403
+    for invalid in ({"codex_enabled": True}, {"appearance": "day"}, {"appearance": True}):
+        assert call(parts, "POST", "/api/appearance", {**edit, **invalid}, origin)[0] == 400
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 200
+    assert call(parts, "GET", "/api/appearance")[1] == {"appearance": "system"}
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 409
+    assert read_config_file()["future"] == 7 and "codex_enabled" not in read_config_file()
+    assert update_config_values({"appearance": "dark"})
+    assert call(parts, "GET", "/api/appearance")[1] == {"appearance": "dark"}
+    assert "appearance" not in read_config_file()
+    assert b'data-appearance="dark"' in call(parts, "GET", "/")[1]
+
+
+def test_browser_import_is_only_offered_before_a_desktop_choice(parts):
+    import re
+    from jarvis.config import read_config_file, update_config_values
+    page = parts.server.settings.static_dir / "index.html"
+    page.write_text('<html lang="en"></html>')
+    html = call(parts, "GET", "/")[1].decode()
+    assert 'data-appearance="unset"' in html
+    key = re.search(r'data-page-key="([a-f0-9]+)"', html)[1]
+    origin = {"Origin": f"http://127.0.0.1:{parts.server.port}"}
+    edit = {"page": key, "appearance": "light", "previous": "unset"}
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 200
+    assert read_config_file()["appearance"] == "light"
+    assert update_config_values({"appearance": "dark"})
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 409
+    assert call(parts, "GET", "/api/appearance")[1]["appearance"] == "dark"

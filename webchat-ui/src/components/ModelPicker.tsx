@@ -36,7 +36,7 @@ const ModeSwitch: FC<{ phone: boolean }> = ({ phone }) => {
           id,
           name: MODE_SHORT_LABELS[id] ?? id,
           icon: id === "local" ? <CpuIcon /> : <CloudIcon />,
-          description: id === "local" ? "Runs on this PC" : "Sends requests to the cloud",
+          description: id === "local" ? "Runs on this computer" : "Sends requests to the cloud",
         }))}
         onChoose={(id) => void actions.chooseModel(modeValue(id))}
         trigger={<span>{label}</span>}
@@ -129,7 +129,7 @@ const ModelMenu: FC = () => {
       const local: Option[] = models.map((m) => ({
         id: localValue(m.id),
         name: m.name,
-        description: m.installed ? "Runs on this PC" : "Not installed",
+        description: m.installed ? "Runs on this computer" : "Not installed",
         icon: <CpuIcon />,
         disabled: !m.installed || !modelState.switchable,
       }))
@@ -137,7 +137,7 @@ const ModelMenu: FC = () => {
         local.unshift({
           id: localValue(modelState.current),
           name: modelState.current,
-          description: "Runs on this PC",
+          description: "Runs on this computer",
           icon: <CpuIcon />,
           disabled: !modelState.switchable,
         })

@@ -143,6 +143,7 @@ export class FakeJarvis {
     const refuse = (status: number, error: string) => json(status, { error })
 
     if (route === "GET /api/poll") return json(200, await this.poll(url, init.signal ?? undefined))
+    if (route === "POST /api/appearance") return json(200, { appearance: body.appearance })
     if (route === "GET /api/library") return json(200, this.library())
     if (route === "GET /api/models")
       return json(200, {
