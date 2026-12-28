@@ -20,6 +20,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional
@@ -29,6 +30,9 @@ import requests
 
 from ..debug import debug_log
 from .errors import RequestCancelled
+
+# Bound by reply.cancellation.cancel_scope, including model calls inside tools and memory lookups.
+request_cancel: ContextVar[Optional[threading.Event]] = ContextVar("jarvis_request_cancel", default=None)
 
 
 # Fields allowed per message ``role`` in the OpenAI Chat Completions schema.
@@ -331,13 +335,15 @@ class LLMBackend(ABC):
     def _headers(self) -> Dict[str, str]:
         return {"Content-Type": "application/json"}
 
-    def _direct_json(self, payload: Dict[str, Any], timeout_sec: float,
-                     cancel: Optional[threading.Event]) -> Dict[str, Any]:
+    def _post_json(self, url: str, payload: Dict[str, Any], timeout_sec: float,
+                   cancel: Optional[threading.Event] = None) -> Dict[str, Any]:
         if cancel is None:
-            with requests.post(self._chat_url, json=payload, headers=self._headers(), timeout=timeout_sec) as resp:
-                resp.raise_for_status()
-                return resp.json()
-        with _post(self._chat_url, payload, self._headers(), cancel, time.monotonic() + timeout_sec) as response:
+            cancel = request_cancel.get()
+        if cancel is None:
+            resp = requests.post(url, json=payload, headers=self._headers(), timeout=timeout_sec)
+            resp.raise_for_status()
+            return resp.json()
+        with _post(url, payload, self._headers(), cancel, time.monotonic() + timeout_sec) as response:
             return json.load(response)
 
     @abstractmethod

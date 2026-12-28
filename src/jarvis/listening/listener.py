@@ -456,10 +456,11 @@ class VoiceListener(threading.Thread):
     _BARGE_IN_CONFIRMATIONS = 2  # windows in a row, so one lucky mixture cannot duck Jarvis
 
     # Reply generation runs on one serial worker so the listener keeps hearing.
+    _should_stop = False
     _reply_executor: Optional[ThreadPoolExecutor] = None
     _pending_replies: tuple = ()  # Cancel flags of replies queued or being generated
     _latest_spoken_reply: Optional[threading.Event] = None  # The reply most recently handed to TTS
-    _reply_lock = threading.Lock()
+    _reply_lock = threading.RLock()
     _engagement_lock = threading.RLock()  # Engagement starts and ends on listener and reply threads
 
     def __init__(self, db: "Database", cfg, tts: Optional[Any],
@@ -485,7 +486,6 @@ class VoiceListener(threading.Thread):
         self.tts = tts
         self.dialogue_memory = dialogue_memory
         self.on_low_confidence = on_low_confidence
-        self._should_stop = False
         self._dictation_is_active = False
         self._dictation_generation = 0
         self._first_utterance = True  # Suppress turn separator before the very first transcription
@@ -596,12 +596,14 @@ class VoiceListener(threading.Thread):
 
     def stop(self) -> None:
         """Stop the voice listener."""
-        self._should_stop = True
-        self.state_manager.stop()
+        from ..reply.cancellation import stop_request
         with self._reply_lock:
+            self._should_stop = True
             for cancelled in self._pending_replies:
-                cancelled.set()
+                stop_request(cancelled)
+            self._pending_replies = ()
             executor, self._reply_executor = self._reply_executor, None
+        self.state_manager.stop()
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
         self._end_engagement()
@@ -769,6 +771,7 @@ class VoiceListener(threading.Thread):
 
         # A queued transcript keeps the TTS context from audio capture.
         received_during_tts = captured_during_tts
+        spoken = self._latest_spoken_reply
         same_tts_context = self.echo_detector._tts_start_time == captured_tts_start_time
         active_tts_overlapped = (
             received_during_tts
@@ -782,9 +785,9 @@ class VoiceListener(threading.Thread):
         # started since the capture is not stopped by it.
         if (received_during_tts and same_tts_context and self.tts and self.tts.enabled
                 and self._is_spoken_stop(text_lower, utterance_start_time)):
-            debug_log(f"stop command heard during TTS: {text_lower} (energy: {utterance_energy:.4f})", "voice")
+            debug_log("stop command heard during TTS", "voice")
             self._transcript_buffer.mark_segment_processed(text_lower)
-            self._stop_after_spoken_stop()
+            self._stop_after_spoken_stop(captured_tts_start_time, spoken)
             return
 
         # Echo is acoustic: only speech captured while the reply played, or
@@ -973,12 +976,6 @@ class VoiceListener(threading.Thread):
         # Check hot window expiry
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
-        # A pending voice confirmation consumes only a reply addressed to Jarvis.
-        if self._handle_pending_confirmation(
-            text_lower, utterance_start_time, utterance_end_time
-        ):
-            return
-
         # Intent judge handles utterances that need conversational interpretation.
         # Gets full transcript context, last TTS text, and hot window state.
         # Handles: echo detection, wake word queries, hot window follow-ups.
@@ -1005,7 +1002,8 @@ class VoiceListener(threading.Thread):
         from ..bridge import runtime as _bridge_runtime
         from ..routines import runner as _routines
         _collecting = self.state_manager.is_collecting()
-        if self._pending_replies or _collecting or _bridge_runtime.request_active() or _routines.is_running():
+        pending = self._pending_replies
+        if pending or _collecting or _bridge_runtime.request_active() or _routines.is_running():
             _wake_word = getattr(self.cfg, 'wake_word', 'jarvis')
             _aliases = list(getattr(self.cfg, 'wake_aliases', []))
             _addressed = (
@@ -1018,16 +1016,15 @@ class VoiceListener(threading.Thread):
             if _addressed:
                 _stop_query = extract_query_after_wake(text_lower, _wake_word, _aliases)
                 if self._is_bare_stop(_stop_query):
-                    debug_log('stop command cancels the reply in flight', 'voice')
-                    print("  🛑 Stopped", flush=True)
                     if _collecting:
                         self.state_manager.clear_collection()
-                    self._cancel_pending_replies()
-                    _bridge_runtime.cancel_active_request("stop")
-                    _routines.stop_running()
-                    self.state_manager.cancel_hot_window_activation()
+                    self._stop_reply_in_progress(collected=_collecting, pending=pending)
                     self._transcript_buffer.mark_segment_processed(text_lower)
                     return
+
+        # A stop for a running request must not answer an unrelated pending question.
+        if self._handle_pending_confirmation(text_lower, utterance_start_time, utterance_end_time):
+            return
 
         # A complete routine command reuses normal dispatch, output and query lock.
         # Active/queued TTS and collection fragments need the existing judge path.
@@ -1143,7 +1140,7 @@ class VoiceListener(threading.Thread):
                 # If judge says stop command, stop like a spoken stop
                 if intent_judgment.stop and active_tts_overlapped:
                     debug_log(f"🛑 Intent judge detected stop command", "voice")
-                    self._stop_after_spoken_stop()
+                    self._stop_after_spoken_stop(captured_tts_start_time, spoken)
                     return
 
                 # If directed with query, process it
@@ -1544,21 +1541,21 @@ class VoiceListener(threading.Thread):
         Args:
             query: Complete user query to process
         """
-        debug_log(f"dispatching query: '{query}'", "voice")
-        turn = self._turn
-        self._mark_turn("dispatch")
-
-        set_state(AssistantState.THINKING)
-
-        cancelled = threading.Event()
+        # Submit under the same lock as shutdown so a late transcript cannot restart the worker.
         with self._reply_lock:
-            self._pending_replies = self._pending_replies + (cancelled,)
+            if self._should_stop:
+                return
+            debug_log("dispatching voice query", "voice")
+            turn = self._turn
+            self._mark_turn("dispatch")
+            set_state(AssistantState.THINKING)
+            cancelled = threading.Event()
             if self._reply_executor is None:
                 self._reply_executor = ThreadPoolExecutor(
                     max_workers=1, thread_name_prefix="jarvis-reply")
-            executor = self._reply_executor
-        executor.submit(self._generate_reply, query, self._last_detected_language, turn, cancelled,
-                        self._request_addressed)
+            self._pending_replies += (cancelled,)
+            self._reply_executor.submit(self._generate_reply, query, self._last_detected_language, turn,
+                                        cancelled, self._request_addressed)
 
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
                         cancelled: threading.Event, addressed: bool = True) -> None:
@@ -1566,6 +1563,7 @@ class VoiceListener(threading.Thread):
         try:
             if cancelled.is_set():
                 return
+            from ..reply.cancellation import cancel_scope
             from ..reply.engine import run_reply_engine
             from ..daemon import query_lock
 
@@ -1573,7 +1571,7 @@ class VoiceListener(threading.Thread):
             # running the engine concurrently against the same dialogue memory.
             # Voice waits for a text query rather than being dropped.
             try:
-                with query_lock():
+                with query_lock(), cancel_scope(cancelled):
                     if cancelled.is_set():
                         return
                     engine_started = time.perf_counter()
@@ -1588,7 +1586,7 @@ class VoiceListener(threading.Thread):
                     return
                 # Log the error visibly - this should never happen silently
                 print(f"\n  ❌ Reply engine error: {e}", flush=True)
-                debug_log(f"reply engine exception: {e}", "voice")
+                debug_log(f"reply engine exception: {type(e).__name__}", "voice")
                 # Spoken like any reply, so echo timing, the face and the hot window follow it
                 self._speak_reply("Sorry, I encountered an error processing your request.",
                                   reply_flag=cancelled)
@@ -1602,13 +1600,6 @@ class VoiceListener(threading.Thread):
             with self._reply_lock:
                 self._pending_replies = tuple(
                     flag for flag in self._pending_replies if flag is not cancelled)
-
-    def _cancel_pending_replies(self) -> None:
-        """Drop every reply that is queued or being generated."""
-        with self._reply_lock:
-            for cancelled in self._pending_replies:
-                cancelled.set()
-        self._end_engagement()
 
     def _begin_collection(self, query: str, text_lower: str, addressed: Optional[bool] = None) -> None:
         """Accept an engaged utterance and collect the request it starts.
@@ -1686,9 +1677,6 @@ class VoiceListener(threading.Thread):
         if reply and self.tts and self.tts.enabled:
             # End the engagement when TTS starts
             self._end_engagement()
-            with self._reply_lock:
-                self._latest_spoken_reply = spoken
-
             # TTS completion callback for hot window
             def _on_tts_complete():
                 import time as _time
@@ -1705,15 +1693,19 @@ class VoiceListener(threading.Thread):
                 if turn is not None:
                     turn.mark("first TTS audio")
 
-            # Track TTS start for echo detection with actual text
-            self.track_tts_start(reply)
-            debug_log(f"starting TTS for reply ({len(reply)} chars)", "voice")
-            if turn is not None:
-                turn.mark("TTS requested")
-
+            # TTS checks the same flag under its queue lock. Never hold the listener lock while
+            # loading a voice, so Stop can interrupt the queued utterance during a slow load.
+            with self._reply_lock:
+                if spoken.is_set():
+                    return
+                self._latest_spoken_reply = spoken
+                self.track_tts_start(reply)
+                debug_log(f"starting TTS for reply ({len(reply)} chars)", "voice")
+                if turn is not None:
+                    turn.mark("TTS requested")
             self.tts.speak(reply, completion_callback=_on_tts_complete,
-                          duration_callback=_on_duration_known,
-                          first_audio_callback=_on_first_audio)
+                           duration_callback=_on_duration_known,
+                           first_audio_callback=_on_first_audio, cancel=spoken)
         else:
             debug_log(f"no TTS output: reply={bool(reply)}, tts={bool(self.tts)}, enabled={getattr(self.tts, 'enabled', False) if self.tts else False}", "voice")
             # Another reply still to come (generating, or queued and playing in
@@ -1990,26 +1982,41 @@ class VoiceListener(threading.Thread):
         self._turn = None
         self._begin_collection("", "", addressed=True)
 
-    def _stop_reply_in_progress(self) -> bool:
+    def _stop_reply_in_progress(self, *, collected: bool = False, pending: Optional[tuple] = None) -> bool:
         """Stop whatever reply is being generated or spoken at once. Returns whether there was one."""
         from ..bridge import runtime as bridge_runtime
+        from ..daemon import query_handoff
+        from ..reply.cancellation import stop_request
         from ..routines import runner as routines
-        speaking = self.tts is not None and self.tts.is_speaking()
-        bridge_active = bridge_runtime.request_active()
-        routine_active = routines.is_running()
-        if not (self._pending_replies or speaking or bridge_active or routine_active):
-            return False
-        debug_log("manual wake: stopping the reply in progress", "voice")
+        with self._reply_lock, query_handoff:
+            if pending is not None and any(flag not in pending for flag in self._pending_replies):
+                # A dispatch raced with stop detection. Only the original jobs may be cancelled.
+                for flag in pending:
+                    stop_request(flag)
+                return True
+            if pending and not self._pending_replies and self._latest_spoken_reply not in pending:
+                return True  # The original jobs finished before Stop. Leave any later work alone.
+            speaking = self.tts is not None and (self.tts.is_speaking() or self._latest_spoken_reply is not None)
+            bridge_active = bridge_runtime.request_active()
+            routine_active = routines.is_running()
+            if not (collected or self._pending_replies or speaking or bridge_active or routine_active):
+                return False
+            for cancelled in self._pending_replies:
+                stop_request(cancelled)
+            if speaking:
+                if self._latest_spoken_reply is not None:
+                    stop_request(self._latest_spoken_reply)
+                    self._latest_spoken_reply = None
+                self.tts.interrupt()
+                self._barge_in_reset()  # interrupt() also restores a ducked volume
+                self.echo_detector.track_tts_finish()  # the echo tail after the cut is still Jarvis
+            if bridge_active:
+                bridge_runtime.cancel_active_request("stop")
+            if routine_active:
+                routines.stop_running()
+        debug_log("stopped the reply in progress", "voice")
         print("  🛑 Stopped", flush=True)
-        self._cancel_pending_replies()
-        if bridge_active:
-            bridge_runtime.cancel_active_request("stop")
-        if routine_active:
-            routines.stop_running()
-        if speaking:
-            self.tts.interrupt()
-            self._barge_in_reset()  # interrupt() also restores a ducked volume
-            self.echo_detector.track_tts_finish()  # the echo tail after the cut is still Jarvis
+        self._end_engagement()
         self.state_manager.cancel_hot_window_activation()
         set_state(AssistantState.IDLE)
         return True
@@ -2062,17 +2069,22 @@ class VoiceListener(threading.Thread):
             return False
         return True
 
-    def _stop_after_spoken_stop(self) -> None:
+    def _stop_after_spoken_stop(self, captured_tts_start_time: float, spoken: Optional[threading.Event]) -> None:
         """Act on a stop heard during TTS, whether or not playback has ended since.
 
         Jarvis falls silent, replies queued behind this one are dropped and the
         follow-up window does not open (or closes if it already has).
         """
-        if not self._stop_reply_in_progress():
-            print("  🛑 Stopped", flush=True)
-            self.state_manager.cancel_hot_window_activation()
-            set_state(AssistantState.IDLE)
-        self.state_manager.close_hot_window()
+        with self._reply_lock:
+            latest = self._latest_spoken_reply
+            if (self.echo_detector._tts_start_time != captured_tts_start_time
+                    or (latest is not None and latest is not spoken)):
+                return  # A later reply started while the intent judge was working.
+            if not self._stop_reply_in_progress():
+                print("  🛑 Stopped", flush=True)
+                self.state_manager.cancel_hot_window_activation()
+                set_state(AssistantState.IDLE)
+            self.state_manager.close_hot_window()
 
     def _apply_manual_wake_toggle(self) -> None:
         """Wake if idle; drop back to idle if waiting for a request or in the hot window."""

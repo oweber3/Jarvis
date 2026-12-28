@@ -5,6 +5,7 @@ Handles memory enrichment, tool planning and execution.
 """
 
 from __future__ import annotations
+from functools import partial
 from typing import Optional, TYPE_CHECKING
 
 from ..utils.redact import redact
@@ -20,7 +21,7 @@ from ..tools.builtin.stop import STOP_SIGNAL
 from ..tools.schema_validation import validate_arguments
 from ..assistant_state import AssistantState, set_state
 from ..debug import debug_log
-from .cancellation import check_cancelled, current_cancel
+from .cancellation import check_cancelled, current_cancel, run_query
 from ..llm import (
     extract_text_from_response,
     get_embedding_backend,
@@ -42,6 +43,7 @@ def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
     Kept as a module-level function so tests can patch this single symbol
     to capture every chat call rather than reaching into the backend ABC.
     """
+    check_cancelled()
     backend = get_llm_backend(cfg)
     chat_model = model or cfg.llm_chat_model
     visible = _with_visible_images(backend, chat_model, messages)
@@ -990,6 +992,7 @@ def _console_tool_error(tool_name: str, error: str) -> str:
 def _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet, *,
                    record_tools=None, error=False):
     """Shared reply output and dialogue recording for every engine route."""
+    check_cancelled()
     safe_reply = reply.strip()
     # A reply that quoted an opt-in private source (the activity log, documents, a calendar or email) stays out
     # of the diary and the console log.
@@ -1062,18 +1065,29 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         Generated reply text or None
     """
     from ..tools.request_scope import request_scope
-    try:
-        with request_scope(origin):
-            return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                                     attachments)
-    except RequestCancelled:
-        # Stop was pressed: nothing is delivered and nothing is added to the conversation.
-        debug_log("reply stopped by the user", "planning")
-        return None
+
+    def generate():
+        confirmation_ref = f"reply-{uuid.uuid4().hex}"
+        try:
+            with request_scope(origin):
+                check_cancelled()
+                return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
+                                         attachments, confirmation_ref)
+        except RequestCancelled:
+            from ..tools.confirmation import get_confirmation_store
+            store = get_confirmation_store()
+            pending = store.pending_for_ref(confirmation_ref)
+            if pending is not None:
+                store.discard_pending(pending.request.id, "cancelled")
+                debug_log("confirmation of a stopped reply discarded", "safety")
+            debug_log("reply stopped by the user", "planning")
+            return None
+
+    return run_query(generate)
 
 
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                      attachments=()) -> Optional[str]:
+                      attachments, _confirmation_ref) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
     policy = current_policy()  # None for the owner's own requests
     # Step 1: Redact sensitive information
@@ -1117,8 +1131,10 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     else:
         fast_match = match_command(redacted, cfg, language, addressed=addressed)
     if fast_match is not None:
+        check_cancelled()
         fast_reply = dispatch(fast_match, db, cfg, redacted, language,
-                              executor=run_tool_with_retries, quiet=quiet)
+                              executor=partial(run_tool_with_retries, request_ref=_confirmation_ref), quiet=quiet)
+        check_cancelled()
         if fast_match.silent and not fast_reply:
             debug_log(f'FAST_ROUTE {fast_match.command_id} done silently', 'routing')
             return ''
@@ -1137,12 +1153,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         debug_log(f'BRIDGE_ROUTE mode={reply_mode}', 'routing')
         check_cancelled()  # Stop pressed before the hand-off: nothing is sent
 
-        def _deliver_unless_stopped(*args, **kwargs):
-            check_cancelled()  # Stop pressed while the bridge worked: nothing is delivered or recorded
-            return _deliver_reply(*args, **kwargs)
-
         return run_bridge_reply(reply_mode, db, cfg, tts, redacted, dialogue_memory, language, quiet,
-                                deliver=_deliver_unless_stopped, origin=origin,
+                                deliver=_deliver_reply, origin=origin,
                                 read_foreground=lambda: _foreground_window(cfg, origin),
                                 attachments=attachments)
     debug_log('LLM_ROUTE', 'routing')
@@ -1398,6 +1410,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         and _query_word_count <= 8
         and getattr(cfg, "planner_enabled", True)
     )
+    check_cancelled()
     if _tool_mode:
         # The tool model calls tools itself and asks for memory through recallMemory.
         debug_log("planner skipped: tool-model mode", "planning")
@@ -1426,6 +1439,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         except Exception as _plan_exc:  # pragma: no cover — defensive
             debug_log(f"planner step failed (non-fatal): {_plan_exc}", "planning")
             action_plan = []
+    check_cancelled()
     if action_plan:
         _plan_preview = " | ".join(s[:50] for s in action_plan)
         print(
@@ -1600,6 +1614,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         debug_log("memory enrichment skipped: planner did not request it", "memory")
 
     # Steps 4a and 4b: diary (episodic history) and graph (structured knowledge) lookups.
+    check_cancelled()
     raw_diary_entries, raw_graph_parts = _recall_memory(
         db, cfg, keywords, questions, search_params.get('from'), search_params.get('to'))
     conversation_context = "\n".join(raw_diary_entries)
@@ -1624,6 +1639,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     else:
         digest_enabled = bool(digest_cfg)
 
+    check_cancelled()
     if digest_enabled and (raw_diary_entries or raw_graph_parts):
         try:
             digest = digest_memory_for_query(
@@ -2117,10 +2133,6 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     except (TypeError, ValueError):
         tool_search_cap = 3
 
-    # Every tool call of this reply carries this reference, so the confirmation a call raises is
-    # found exactly (``ConfirmationStore.pending_for_ref``).
-    _confirmation_ref = f"reply-{uuid.uuid4().hex}"
-
     def _held_question(tool_name: str, tool_call_id: str, result, text_mode: bool) -> Optional[str]:
         """The gate's own question when the call now waits for the user's confirmation, else None.
 
@@ -2298,6 +2310,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                     }
                                 ],
                             })
+                            check_cancelled()
                             _plan_result = run_tool_with_retries(
                                 db=db,
                                 cfg=cfg,
@@ -2310,6 +2323,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                 language=language,
                                 request_ref=_confirmation_ref,
                             )
+                            check_cancelled()
                             _question = _held_question(_name, _plan_call_id, _plan_result, True)
                             if _question:
                                 reply = _question
@@ -2684,6 +2698,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                 language=language,
                 request_ref=_confirmation_ref,
             )
+            check_cancelled()
             _question = _held_question(tool_name, tool_call_id, result, use_text_tools)
             if _question:
                 reply = _question
@@ -2936,6 +2951,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         break
 
     # Step 9: Handle error case - return error message if no reply
+    check_cancelled()
     if not reply or not reply.strip():
         # Max-turn backstop: the loop exhausted its turns without producing
         # a natural-language reply (e.g. pure tool-call loop). Run a cheap

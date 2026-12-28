@@ -303,7 +303,7 @@ def test_normal_voice_dispatch_speaks_reply_and_schedules_hot_window(mock_config
     obj._recent_audio_energy = deque([.1])
     obj._dispatch_query = VoiceListener._dispatch_query.__get__(obj)
     spoken = []
-    def speak(reply, completion_callback=None, duration_callback=None, first_audio_callback=None):
+    def speak(reply, completion_callback=None, duration_callback=None, first_audio_callback=None, *, cancel=None):
         spoken.append(reply)
         duration_callback(.5)
         completion_callback()

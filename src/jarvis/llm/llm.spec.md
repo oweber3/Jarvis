@@ -72,7 +72,7 @@ Ollama completes with `done: true`. An OpenAI-compatible SSE stream completes wi
 
 ### Cancelling a chat call
 
-`stream_chat`, `chat_cancellable` and `direct` accept a per-request `threading.Event`. A pre-set signal prevents contact with the server. Stop raises `RequestCancelled`, a `BaseException` that ordinary `except Exception` guards cannot swallow. No further events are delivered, even if a later piece or end is already buffered.
+`stream_chat`, `chat_cancellable` and `direct` accept a per-request `threading.Event`. A pre-set signal prevents contact with the server. Stop raises `RequestCancelled`, a `BaseException` that ordinary `except Exception` guards cannot swallow. No further events are delivered, even if a later piece or end is already buffered. Within a reply, direct calls, embeddings and image capability checks inherit the request's Stop signal and use the same interruptible HTTP transport.
 
 Both backends own one connection per HTTP request. The caller reads it. A watcher closes the connection within 0.5 seconds of Stop, including during TLS negotiation, before response headers, mid-read or while the consumer is paused. This signals the server to stop generation. The watcher also enforces the deadline while data keeps arriving and is joined on exit. Consumers leaving a stream early must close the iterator. The transport is released before tool and end events.
 
