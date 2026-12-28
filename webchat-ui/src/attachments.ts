@@ -86,7 +86,7 @@ export function sendGate(
   return { blocked: false, message: null }
 }
 
-const CLOUD_NAMES: Record<string, string> = { claude: "Claude", codex: "ChatGPT (Codex)" }
+const CLOUD_NAMES: Record<string, string> = { claude: "Claude", codex: "ChatGPT (Codex)", api: "your API provider" }
 
 // Attaching to a cloud mode sends it to that provider with the message.
 export function cloudNote(mode: string | null | undefined): string | null {

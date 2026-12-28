@@ -31,6 +31,7 @@ describe("the status details", () => {
   })
 
   it("name the cloud modes as the page does", () => {
+    expect(statusDetails({ ...base, mode: "api", pc: null })[1]).toEqual({ term: "Replies", text: "API" })
     expect(statusDetails({ ...base, mode: "claude", pc: null })[1]).toEqual({ term: "Replies", text: MODE_LABELS["claude"] })
   })
 

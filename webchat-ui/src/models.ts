@@ -6,6 +6,7 @@ export const MODE_LABELS: Record<string, string> = {
   local: "Local",
   codex: "ChatGPT (Codex)",
   claude: "Claude",
+  api: "API",
 }
 
 // The short names on the mode switch; the full name is its tooltip.
@@ -13,10 +14,11 @@ export const MODE_SHORT_LABELS: Record<string, string> = {
   local: "Local",
   codex: "Codex",
   claude: "Claude",
+  api: "API",
 }
 
 // Local first, then the cloud modes in the order people read them.
-export const MODE_ORDER = ["local", "codex", "claude"]
+export const MODE_ORDER = ["local", "codex", "claude", "api"]
 
 const WELL_KNOWN_EFFORTS: Record<string, string> = { xhigh: "Extra high", max: "Max", minimal: "Minimal", none: "None" }
 

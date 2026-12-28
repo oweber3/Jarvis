@@ -38,14 +38,14 @@ class TestDefaults:
         assert (cfg.claude_model, cfg.claude_effort, cfg.claude_executable) == (
             defaults["claude_model"], defaults["claude_effort"], defaults["claude_executable"])
 
-    @pytest.mark.parametrize("mode", ["codex", "claude"])
+    @pytest.mark.parametrize("mode", ["codex", "claude", "api"])
     def test_the_foreground_window_is_shared_unless_turned_off(self, tmp_path, monkeypatch, mode):
         write(tmp_path, monkeypatch, {})
         assert getattr(load_settings(), f"{mode}_share_foreground_window") is True
         write(tmp_path, monkeypatch, {"_config_version": 6, f"{mode}_share_foreground_window": False})
         assert getattr(load_settings(), f"{mode}_share_foreground_window") is False
 
-    @pytest.mark.parametrize("mode", ["codex", "claude"])
+    @pytest.mark.parametrize("mode", ["codex", "claude", "api"])
     def test_lists_and_reminders_are_shared_unless_turned_off(self, tmp_path, monkeypatch, mode):
         write(tmp_path, monkeypatch, {})
         assert get_default_config()[f"{mode}_share_lists_reminders"] is True

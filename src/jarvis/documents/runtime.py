@@ -134,15 +134,15 @@ _sharing_stopped = False
 
 
 def stop_cloud_sharing() -> None:
-    """Withhold document search from Codex and Claude from now on, before the saved setting is reloaded."""
+    """Withhold document search from cloud modes from now on, before the saved setting is reloaded."""
     global _sharing_stopped
     _sharing_stopped = True
-    print("🔒 Document search no longer shared with Codex or Claude", flush=True)
+    print("🔒 Document search no longer shared with cloud modes", flush=True)
     debug_log("document search cloud sharing stopped", "documents")
 
 
 def shared_with_cloud(cfg: Any) -> bool:
-    """Whether Codex and Claude may search the documents: only a real ``True``, and not stopped since."""
+    """Whether cloud modes may search the documents: only a real ``True``, and not stopped since."""
     return getattr(cfg, "document_search_share_with_cloud", False) is True and not _sharing_stopped
 
 

@@ -41,6 +41,9 @@ class TestFieldMetadata:
         """Every field key must exist in get_default_config()."""
         defaults = get_default_config()
         for fm in FIELD_METADATA:
+            if fm.key == "api_key":
+                assert fm.field_type == "secret" and fm.key not in defaults
+                continue
             assert fm.key in defaults, (
                 f"Field '{fm.key}' not found in default config"
             )

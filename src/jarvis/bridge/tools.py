@@ -31,7 +31,7 @@ def _switch(key: str) -> Callable[[Any], bool]:
 
 @dataclass(frozen=True)
 class CloudGatedSource:
-    """An opt-in personal source. ``shared``: whether Codex and Claude are offered its tool (only a real
+    """An opt-in personal source. ``shared``: whether cloud modes are offered its tool (only a real
     ``True`` counts). ``enabled``: whether it is turned on. A private turn that quoted it is shared only
     while it is both (``bridge.settings.share_private_turn``)."""
     enabled: Callable[[Any], bool]

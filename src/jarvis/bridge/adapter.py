@@ -1,4 +1,4 @@
-"""Background reply path used by the reply engine in a cloud reply mode (``codex`` or ``claude``).
+"""Background reply path used by the reply engine in a cloud reply mode.
 
 Runs after redaction, pending-confirmation handling and the fast-command path, and replaces the
 local planner, router, enrichment and chat loop. Failures are explicit and never fall back to the

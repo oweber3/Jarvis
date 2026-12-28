@@ -71,6 +71,7 @@ CATEGORIES = [
     ("speaking", "Speaking"),
     ("models", "AI Models"),
     ("cloud", "Cloud Modes"),
+    ("api", "API Replies"),
     ("privacy", "Privacy"),
     ("accounts", "Calendar & Email"),
     ("smarthome", "Smart Home"),
@@ -225,11 +226,11 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Reply mode")
     f("reply_mode", "Reply Mode",
       "Who answers when Jarvis starts. Local keeps everything on this PC and works offline. Switch at any "
-      "time from the tray or by saying \"use Claude\", \"use ChatGPT\" or \"go local\"; a cloud mode must "
-      "also be allowed on the Cloud Modes page, otherwise Jarvis stays local.",
+      "time from the tray or by saying \"use Claude\", \"use ChatGPT\", \"use API mode\" or \"go local\". A cloud mode must "
+      "also be allowed on Cloud Modes or API Replies, otherwise Jarvis stays local.",
       "general", "choice",
       choices=[("local", "Local (offline, default)"), ("codex", "ChatGPT through Codex (cloud)"),
-               ("claude", "Claude through Claude Code (cloud)")])
+               ("claude", "Claude through Claude Code (cloud)"), ("api", "API (chosen provider)")])
     heading("Personality")
     f("personality", "Personality",
       "How Jarvis talks, in every reply mode. Butler is dry and lightly witty, Plain gives the shortest "
@@ -473,6 +474,49 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Credential Manager, never in config.json; only whether one is stored is shown.",
       "models", "secret", shown_when=openai_embeddings)
 
+    def sharing_and_limits(mode, cloud, allowed):
+        heading("What it may see")
+        cloud("share_recent_dialogue", "Recent Conversation",
+              "Send the last few messages so follow-ups make sense. They are redacted and bounded. When off, "
+              "every request starts with no earlier conversation.",
+              "bool", shown_when=allowed)
+        cloud("recent_dialogue_messages", "Messages Shared",
+              "How many recent messages are shared.",
+              "int", min_val=0, max_val=20, step=1,
+              shown_when=_all(allowed, _on(f"{mode}_share_recent_dialogue")))
+        cloud("share_foreground_window", "The Window You're Looking At",
+              "With each request you make at the PC, send which window is in front (application, window handle, "
+              "display, state), so \"close this\" acts on it. Never its title, and never for requests from your "
+              "phone. When off, the model has to ask or look the window up with a tool.",
+              "bool", shown_when=allowed)
+        cloud("share_desktop_referents", "Recent Desktop Actions",
+              "Send Jarvis's own record of what it acted on in this conversation: the last few windows it "
+              "opened, focused or placed (application, window handle, display, zone, state), the device it "
+              "controlled, the media player and what kind of thing is on the clipboard, so \"move it\" or "
+              "\"pause it\" acts on the right thing. No window titles, paths, track names, clipboard contents "
+              "or conversation text. When off, follow-ups need the name of what they are about.",
+              "bool", shown_when=allowed)
+        cloud("share_long_term_memory", "Your Memories",
+              "Off by default: nothing from your diary, memory graph or meal log is ever disclosed. Turn on "
+              "to let the model use the tools that read them.",
+              "bool", shown_when=allowed)
+        provider = {"codex": "OpenAI", "claude": "Anthropic", "api": "your API provider"}[mode]
+        cloud("share_lists_reminders", "Timers, Reminders, Lists and Notes",
+              f"On by default: lets the model set and read your timers, reminders, lists and notes. Reading a "
+              f"list, a note or your reminders sends it to {provider}. When off, the model cannot use them; "
+              f"local mode is unaffected.",
+              "bool", shown_when=allowed)
+        heading("Limits")
+        cloud("timeout_sec", "Answer Time Limit",
+              "How long to wait for a request to finish.",
+              "float", min_val=5, max_val=600, step=5, suffix="s", advanced=True, shown_when=allowed)
+        cloud("queue_limit", "Queued Requests",
+              "Requests allowed to wait behind the one in progress. More are refused as busy.",
+              "int", min_val=0, max_val=5, step=1, advanced=True, shown_when=allowed)
+        cloud("max_tool_calls", "Tool Calls per Request",
+              "The most tool calls the model may make for one request.",
+              "int", min_val=1, max_val=20, step=1, advanced=True, shown_when=allowed)
+
     # --- Cloud Modes: Codex and Claude side by side, one description per row ---
     for mode, name in (("codex", "Codex"), ("claude", "Claude")):
         def cloud(key, label, desc, ftype, **kw):
@@ -504,58 +548,38 @@ def _build_field_metadata() -> List[FieldMeta]:
               "Fast uses more of your Codex allowance and requires a model that offers it. "
               "Takes effect after Jarvis restarts.", "cloud", "choice",
               choices=[("", "Standard"), ("priority", "Fast")], shown_when=allowed)
-        heading("What it may see")
-        cloud("share_recent_dialogue", "Recent Conversation",
-              "Send the last few messages so follow-ups make sense. They are redacted and bounded. When off, "
-              "every request starts with no earlier conversation.",
-              "bool", shown_when=allowed)
-        cloud("recent_dialogue_messages", "Messages Shared",
-              "How many recent messages are shared.",
-              "int", min_val=0, max_val=20, step=1,
-              shown_when=_all(allowed, _on(f"{mode}_share_recent_dialogue")))
-        cloud("share_foreground_window", "The Window You're Looking At",
-              "With each request you make at the PC, send which window is in front (application, window handle, "
-              "display, state), so \"close this\" acts on it. Never its title, and never for requests from your "
-              "phone. When off, the model has to ask or look the window up with a tool.",
-              "bool", shown_when=allowed)
-        cloud("share_desktop_referents", "Recent Desktop Actions",
-              "Send Jarvis's own record of what it acted on in this conversation: the last few windows it "
-              "opened, focused or placed (application, window handle, display, zone, state), the device it "
-              "controlled, the media player and what kind of thing is on the clipboard, so \"move it\" or "
-              "\"pause it\" acts on the right thing. No window titles, paths, track names, clipboard contents "
-              "or conversation text. When off, follow-ups need the name of what they are about.",
-              "bool", shown_when=allowed)
-        cloud("share_long_term_memory", "Your Memories",
-              "Off by default: nothing from your diary, memory graph or meal log is ever disclosed. Turn on "
-              "to let the model use the tools that read them.",
-              "bool", shown_when=allowed)
-        provider = "OpenAI" if mode == "codex" else "Anthropic"
-        cloud("share_lists_reminders", "Timers, Reminders, Lists and Notes",
-              f"On by default: lets the model set and read your timers, reminders, lists and notes. Reading a "
-              f"list, a note or your reminders sends it to {provider}. When off, the model cannot use them; "
-              f"local mode is unaffected.",
-              "bool", shown_when=allowed)
-        heading("Limits")
-        cloud("timeout_sec", "Answer Time Limit",
-              "How long to wait for a request to finish.",
-              "float", min_val=5, max_val=600, step=5, suffix="s", advanced=True, shown_when=allowed)
-        cloud("queue_limit", "Queued Requests",
-              "Requests allowed to wait behind the one in progress. More are refused as busy.",
-              "int", min_val=0, max_val=5, step=1, advanced=True, shown_when=allowed)
-        cloud("max_tool_calls", "Tool Calls per Request",
-              "The most tool calls the model may make for one request.",
-              "int", min_val=1, max_val=20, step=1, advanced=True, shown_when=allowed)
+        sharing_and_limits(mode, cloud, allowed)
         cloud("executable", "Program",
               "Leave as codex or claude to use the installed program (on PATH, or where the Codex app or the "
               "Claude Code installer put it), or enter the full path to codex.exe or claude.exe.",
               "str", advanced=True, shown_when=allowed)
+
+    def api(key, label, desc, ftype, **kw):
+        f(f"api_{key}", label, desc, "api", ftype, **kw)
+
+    allowed = _on("api_enabled")
+    heading("Access")
+    api("enabled", "Allow API Replies",
+        "In API mode your chosen provider receives accepted requests, the context you allow and tool results. "
+        "It bills you separately from ChatGPT or Claude plans. Say \"use API mode\" or choose API in the tray.",
+        "bool")
+    heading("Connection")
+    api("display_name", "Display Name", "The name shown for this connection in chat.", "str", shown_when=allowed)
+    api("base_url", "Base Address",
+        "Enter the HTTPS address including any /v1 prefix, without /chat/completions. HTTP works only on "
+        "loopback. Changing the address requires the key again.", "str", shown_when=allowed)
+    api("model", "Model", "The provider's model identifier. It must support streaming Chat Completions and tools.",
+        "str", shown_when=allowed)
+    api("key", "API Key", "Save one key for this address in Windows Credential Manager. "
+        "A replacement or removal takes effect on Save.", "secret", shown_when=allowed)
+    sharing_and_limits("api", api, allowed)
 
     # --- Privacy ---
     heading("Screen and files")
     f("screen_awareness_enabled", "Screen Awareness",
       "Let Jarvis look at your screen when you ask about it (\"what's on my screen?\", \"what does this "
       "error mean?\"). It captures the screen only for that request, reads its text on this PC and never "
-      "stores it. In Codex or Claude mode the screen you asked about is sent to that model. Turn this off "
+      "stores it. In a cloud mode the screen you asked about is sent to that model. Turn this off "
       "and Jarvis never looks at the screen. Takes effect after Jarvis restarts.",
       "privacy", "bool")
     f("file_delete_enabled", "Allow File Deletion",
@@ -591,10 +615,10 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Window titles containing any of these words are never recorded. Defaults to the private-browsing "
       "markers of common browsers in many languages.",
       "privacy", "list", shown_when=logging)
-    f("activity_log_share_with_cloud", "Share With Codex and Claude",
+    f("activity_log_share_with_cloud", "Share With Cloud Modes",
       "Off by default: the activity log is available only to the local model, and never leaves this PC. "
-      "Turn on to let the Codex and Claude reply modes read it, which sends the parts they ask for "
-      "(application names and window titles) to OpenAI or Anthropic.",
+      "Turn on to let the cloud reply modes read it, which sends the parts they ask for "
+      "(application names and window titles) to the active provider (OpenAI, Anthropic or your chosen API).",
       "privacy", "bool", shown_when=logging)
     f("activity_log_idle_after_sec", "Idle After",
       "Time without keyboard or mouse input before time is recorded as idle instead of as the "
@@ -614,10 +638,10 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Folders inside your home folder: Documents, Desktop, a path such as Documents/University, or a full "
       "path. Folders outside your home folder are skipped.",
       "privacy", "list", shown_when=documents)
-    f("document_search_share_with_cloud", "Share With Codex and Claude",
+    f("document_search_share_with_cloud", "Share With Cloud Modes",
       "Off by default: document search is available only to the local model, and your documents never leave "
-      "this PC. Turn on to let the Codex and Claude reply modes search them, which sends the passages they "
-      "ask for (with file names and paths) to OpenAI or Anthropic.",
+      "this PC. Turn on to let the cloud reply modes search them, which sends the passages they "
+      "ask for (with file names and paths) to the active provider (OpenAI, Anthropic or your chosen API).",
       "privacy", "bool", shown_when=documents)
     f("document_search_max_file_mb", "Largest File",
       "Files bigger than this are not indexed.",
@@ -643,13 +667,13 @@ def _build_field_metadata() -> List[FieldMeta]:
       "from the last copy and says so.",
       "accounts", "int", min_val=0, max_val=1440, step=5, suffix="min", advanced=True, shown_when=calendar_on)
     heading("Sharing")
-    f("calendar_share_with_cloud", "Share Calendar With Codex and Claude",
-      "Off by default: your calendar is available only to the local model. Turn on to let the Codex and Claude "
-      "reply modes read it, which sends the events they ask for to OpenAI or Anthropic.",
+    f("calendar_share_with_cloud", "Share Calendar With Cloud Modes",
+      "Off by default: your calendar is available only to the local model. Turn on to let the cloud "
+      "reply modes read it, which sends the events they ask for to the active provider (OpenAI, Anthropic or your chosen API).",
       "accounts", "bool", shown_when=calendar_on)
-    f("email_share_with_cloud", "Share Email With Codex and Claude",
-      "Off by default: your email is available only to the local model. Turn on to let the Codex and Claude "
-      "reply modes read it, which sends the messages they ask for to OpenAI or Anthropic.",
+    f("email_share_with_cloud", "Share Email With Cloud Modes",
+      "Off by default: your email is available only to the local model. Turn on to let the cloud "
+      "reply modes read it, which sends the messages they ask for to the active provider (OpenAI, Anthropic or your chosen API).",
       "accounts", "bool", shown_when=email_on)
     heading("Smart home")
     smart_home = _on("smarthome_enabled")
@@ -687,9 +711,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       "The topic devices announce themselves under. Home Assistant's default is homeassistant.",
       "smarthome", "str", advanced=True, shown_when=smart_home)
     heading("Sharing")
-    f("smarthome_share_with_cloud", "Share Smart Home With Codex and Claude",
-      "Off by default: your devices are available only to the local model. Turn on to let the Codex and Claude "
-      "reply modes control them, which sends device names, rooms and states to OpenAI or Anthropic.",
+    f("smarthome_share_with_cloud", "Share Smart Home With Cloud Modes",
+      "Off by default: your devices are available only to the local model. Turn on to let the cloud "
+      "reply modes control them, which sends device names, rooms and states to the active provider (OpenAI, Anthropic or your chosen API).",
       "smarthome", "bool", shown_when=smart_home)
     heading("Location")
     located = _on("location_enabled")
@@ -1516,7 +1540,12 @@ class SettingsWindow(QDialog):
         layout.addWidget(edit, stretch=1)
         layout.addWidget(remove)
         container._status, container._edit, container._remove = status, edit, remove
-        container._stored = credentials.has_secret(fm.key)
+        if fm.key == "api_key":
+            from jarvis import api_connection
+            address = self._widgets["api_base_url"]
+            container._stored = bool(api_connection.read_key(address.text().strip()))
+        else:
+            container._stored = credentials.has_secret(fm.key)
         container._remove_pending = False
 
         def refresh() -> None:
@@ -1533,6 +1562,15 @@ class SettingsWindow(QDialog):
             edit.clear()
             refresh()
 
+        if fm.key == "api_key":
+            def address_changed(value):
+                # A typed replacement belongs only to the address shown when it was entered.
+                edit.clear()
+                container._stored = bool(api_connection.read_key(value.strip()))
+                refresh()
+
+            address.textChanged.connect(address_changed)
+
         remove.clicked.connect(remove_key)
         container._refresh = refresh
         refresh()
@@ -1547,7 +1585,15 @@ class SettingsWindow(QDialog):
                 continue
             w = self._widgets[fm.key]
             text = w._edit.text().strip()
-            if text:
+            if fm.key == "api_key":
+                from jarvis import api_connection
+                if text:
+                    ok = api_connection.store_key(self._widgets["api_base_url"].text().strip(), text)
+                elif w._remove_pending:
+                    ok = api_connection.remove_key()
+                else:
+                    continue
+            elif text:
                 ok = credentials.set_secret(fm.key, text)
             elif w._remove_pending:
                 ok = credentials.delete_secret(fm.key)
@@ -2065,6 +2111,19 @@ class SettingsWindow(QDialog):
                                 f"{blank[0].label} cannot be empty. Enter a value, then save again.")
             return
 
+        from jarvis import api_connection
+        address = self._widgets["api_base_url"].text().strip()
+        new_key = self._widgets["api_key"]._edit.text().strip()
+        if (address or new_key) and not api_connection.base_address(address):
+            self._sidebar.setCurrentItem(self._page_items["api"])
+            QMessageBox.warning(self, "Settings not saved",
+                                "Enter a valid HTTPS API base address without credentials, a query or a fragment. "
+                                "HTTP is allowed only on loopback.")
+            return
+        if new_key and not api_connection.valid_key(new_key):
+            QMessageBox.warning(self, "Settings not saved", "Enter a valid API key.")
+            return
+
         # Smart home connection settings are saved only once a test with those values has passed.
         smart_home = getattr(self, "smart_home_page", None)
         untested = smart_home.save_problem() if smart_home is not None else None
@@ -2086,7 +2145,10 @@ class SettingsWindow(QDialog):
             if fm.field_type == "secret":
                 # API keys never go into config.json (see _apply_secret_changes); one that could not
                 # move to the store stays where it is rather than being lost.
-                credentials.drop_stored_plaintext(config, fm.key)
+                if fm.key == "api_key":
+                    config.pop(fm.key, None)
+                else:
+                    credentials.drop_stored_plaintext(config, fm.key)
                 continue
             val = self._get_value(fm)
             if fm.key in self._initial_values and val == self._initial_values[fm.key]:

@@ -55,7 +55,7 @@ def account_key(kind: str, name: str) -> str:
 
 
 def _check(key: str) -> None:
-    if key in SECRET_KEYS or key in DEVICE_SECRET_KEYS:
+    if key in SECRET_KEYS or key in DEVICE_SECRET_KEYS or key == "api.connection":
         return
     kind, _, name = key.partition(":")
     if kind not in ACCOUNT_SECRET_KINDS or not name.strip() or "#" in name:

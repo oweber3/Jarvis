@@ -154,7 +154,8 @@ class TestReplies:
         system = self._system_prompt(mock_config, db, dialogue_memory)
         assert character_section("plain", "", "Jarvis") in system
 
-    @pytest.mark.parametrize("module", ["jarvis.claude_bridge.prompts", "jarvis.codex_bridge.prompts"])
+    @pytest.mark.parametrize("module", ["jarvis.claude_bridge.prompts", "jarvis.codex_bridge.prompts",
+                                        "jarvis.api_bridge.prompts"])
     def test_cloud_sessions_get_the_contract_then_the_character(self, module):
         import importlib
         prompts = importlib.import_module(module)
@@ -163,7 +164,8 @@ class TestReplies:
         assert text.startswith(prompts.assistant_instructions())
         assert _words(character_section("friendly", "", "Friday")) in _words(text)
 
-    @pytest.mark.parametrize("module", ["jarvis.claude_bridge.prompts", "jarvis.codex_bridge.prompts"])
+    @pytest.mark.parametrize("module", ["jarvis.claude_bridge.prompts", "jarvis.codex_bridge.prompts",
+                                        "jarvis.api_bridge.prompts"])
     def test_cloud_sessions_follow_a_switch(self, module):
         import importlib
         prompts = importlib.import_module(module)
@@ -181,7 +183,8 @@ class TestReplies:
         assert "\n" not in text and "\r" not in text and '"' not in text and "%" not in text
         assert "cheers" in text and "PATH" in text
 
-    @pytest.mark.parametrize("module", ["jarvis.claude_bridge.prompts", "jarvis.codex_bridge.prompts"])
+    @pytest.mark.parametrize("module", ["jarvis.claude_bridge.prompts", "jarvis.codex_bridge.prompts",
+                                        "jarvis.api_bridge.prompts"])
     def test_custom_text_reaches_the_cloud_fenced(self, module):
         import importlib
         prompts = importlib.import_module(module)

@@ -434,6 +434,19 @@ class Settings:
     claude_share_long_term_memory: bool = False
     claude_share_lists_reminders: bool = True
     claude_max_tool_calls: int = 8
+    api_enabled: bool = False
+    api_display_name: str = ""
+    api_base_url: str = ""
+    api_model: str = ""
+    api_timeout_sec: float = 90.0
+    api_queue_limit: int = 1
+    api_share_recent_dialogue: bool = True
+    api_recent_dialogue_messages: int = 6
+    api_share_desktop_referents: bool = True
+    api_share_foreground_window: bool = True
+    api_share_long_term_memory: bool = False
+    api_share_lists_reminders: bool = True
+    api_max_tool_calls: int = 8
 
     # Opt-in activity log (see src/jarvis/memory/activity_log.spec.md): foreground application and
     # redacted window title over time, kept in the local database. Off by default.
@@ -443,7 +456,7 @@ class Settings:
     activity_log_idle_after_sec: float = 300.0
     activity_log_excluded_processes: list[str] = field(default_factory=lambda: _activity_defaults()[0])
     activity_log_private_title_markers: list[str] = field(default_factory=lambda: _activity_defaults()[1])
-    # Whether Codex and Claude reply modes may use the activityLog tool. Off means activity data never
+    # Whether cloud reply modes may use the activityLog tool. Off means activity data never
     # leaves this PC.
     activity_log_share_with_cloud: bool = False
 
@@ -451,7 +464,7 @@ class Settings:
     # listed folders inside the home folder, kept in the local database. Off by default.
     document_search_enabled: bool = False
     document_search_folders: list[str] = field(default_factory=lambda: list(DOCUMENT_SEARCH_FOLDERS))
-    # Whether Codex and Claude reply modes may use the documentSearch tool. Off means passages never
+    # Whether cloud reply modes may use the documentSearch tool. Off means passages never
     # leave this PC.
     document_search_share_with_cloud: bool = False
     document_search_max_file_mb: int = 20
@@ -572,7 +585,7 @@ def _save_json(path: Path, data: Dict[str, Any]) -> bool:
         tmp_path = Path(tmp_name)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                json.dump({k: v for k, v in data.items() if k not in {"api_key", "api.connection"}}, f, indent=2)
             try:
                 tmp_path.chmod(0o600)
             except OSError:
@@ -589,7 +602,7 @@ def _save_json(path: Path, data: Dict[str, Any]) -> bool:
         return False
 
 
-REPLY_MODES = ("local", "codex", "claude")
+REPLY_MODES = ("local", "codex", "claude", "api")
 
 
 def _reply_mode(value: Any) -> str:
@@ -932,7 +945,7 @@ def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None) -
     the write is atomic. Returns True on success.
     """
     from .credentials import SECRET_KEYS
-    secret = [key for key in updates if key in SECRET_KEYS]
+    secret = [key for key in updates if key in SECRET_KEYS or key in {"api_key", "api.connection"}]
     if secret:
         raise ValueError(f"API keys are stored with jarvis.credentials, not in config.json: {secret}")
     path = path or _config_path()
@@ -1093,6 +1106,19 @@ def get_default_config() -> Dict[str, Any]:
         "claude_share_long_term_memory": False,
         "claude_share_lists_reminders": True,
         "claude_max_tool_calls": 8,
+        "api_enabled": False,
+        "api_display_name": "",
+        "api_base_url": "",
+        "api_model": "",
+        "api_timeout_sec": 90.0,
+        "api_queue_limit": 1,
+        "api_share_recent_dialogue": True,
+        "api_recent_dialogue_messages": 6,
+        "api_share_desktop_referents": True,
+        "api_share_foreground_window": True,
+        "api_share_long_term_memory": False,
+        "api_share_lists_reminders": True,
+        "api_max_tool_calls": 8,
         "activity_log_enabled": False,
         "activity_log_paused": False,
         "activity_log_retention_days": 30,
@@ -1621,6 +1647,19 @@ def load_settings() -> Settings:
         claude_share_long_term_memory=bool(merged.get("claude_share_long_term_memory", False)),
         claude_share_lists_reminders=bool(merged.get("claude_share_lists_reminders", True)),
         claude_max_tool_calls=_bounded_number(merged.get("claude_max_tool_calls", 8), 8, 1, int),
+        api_enabled=merged.get("api_enabled") is True,
+        api_display_name=_text(merged.get("api_display_name"), ""),
+        api_base_url=_text(merged.get("api_base_url"), ""),
+        api_model=_text(merged.get("api_model"), ""),
+        api_timeout_sec=_bounded_number(merged.get("api_timeout_sec", 90.0), 90.0, 5.0),
+        api_queue_limit=_bounded_number(merged.get("api_queue_limit", 1), 1, 0, int),
+        api_share_recent_dialogue=merged.get("api_share_recent_dialogue", True) is True,
+        api_recent_dialogue_messages=_bounded_number(merged.get("api_recent_dialogue_messages", 6), 6, 0, int),
+        api_share_desktop_referents=merged.get("api_share_desktop_referents", True) is True,
+        api_share_foreground_window=merged.get("api_share_foreground_window", True) is True,
+        api_share_long_term_memory=merged.get("api_share_long_term_memory", False) is True,
+        api_share_lists_reminders=merged.get("api_share_lists_reminders", True) is True,
+        api_max_tool_calls=_bounded_number(merged.get("api_max_tool_calls", 8), 8, 1, int),
         codex_model=_text(merged.get("codex_model"), defaults["codex_model"]),
         codex_reasoning_effort=_text(merged.get("codex_reasoning_effort"),
                                      defaults["codex_reasoning_effort"]).lower(),

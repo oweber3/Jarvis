@@ -17,7 +17,7 @@ from desktop_app.themes import apply_theme, line_icon
 from jarvis.bridge.modes import LABELS, LOCAL, MODES
 
 # Line icons: the PC for local replies, a cloud for the cloud modes.
-_ICONS = {"local": "home", "codex": "cloud", "claude": "cloud"}
+_ICONS = {mode: "home" if mode == LOCAL else "cloud" for mode in MODES}
 
 
 def request_line(mode: str) -> str:

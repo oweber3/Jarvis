@@ -279,7 +279,7 @@ A workspace is a named desk set-up that Jarvis opens in one go: "open my study w
 - `aliases` are other names for the same workspace. A name or alias shared by two workspaces is ignored.
 - Everything is checked before anything opens: every file must exist, every URL must be `http(s)`, and every monitor and zone must exist on your current displays. If one item is wrong, nothing opens and the error names that item.
 - Each item is launched once and never launched again if placing it fails. The result lists, per item, `opened_and_placed`, `placed_existing` or `failed` with a reason, and one failed item does not stop the others. A workspace that has not finished within about 45 seconds reports the remaining items as not started. Only one workspace opens at a time.
-- Your paths and URLs stay in `config.json`. They are never written to the debug log, and results shown to the assistant (including a cloud model's, in Codex or Claude mode) carry only labels and outcomes. Opening a workspace is a routine action and does not ask for confirmation.
+- Your paths and URLs stay in `config.json`. They are never written to the debug log, and results shown to the assistant (including a cloud model's, in a cloud mode) carry only labels and outcomes. Opening a workspace is a routine action and does not ask for confirmation.
 - "Open my study workspace", "set up study" and similar phrases are recognised without a model (see Fast local commands); anything less clear goes to the assistant, which can list your workspaces and open one. The `workspaceControl` tool is only offered when `windows_workspaces` has at least one valid entry. Invalid workspaces are ignored, and the file is never rewritten.
 - There is no Settings screen for workspaces. Restart Jarvis after editing them.
 
@@ -317,7 +317,7 @@ Spec: `src/jarvis/devices/roku.spec.md`.
 | `smarthome_mqtt_discovery_prefix` | `"homeassistant"` | Topic prefix devices announce themselves under |
 | `smarthome_mqtt_hidden` | `[]` | MQTT device ids (`mqtt:<unique_id>`) Jarvis never lists or controls |
 | `smarthome_confirm_devices` | `[]` | Device ids that always ask before any change |
-| `smarthome_share_with_cloud` | `false` | Offer the tool to the Codex and Claude reply modes (sends device names, rooms and states to them) |
+| `smarthome_share_with_cloud` | `false` | Offer the tool to the cloud reply modes (sends device names, rooms and states to them) |
 
 - The Home Assistant access token and MQTT password are stored in Windows Credential Manager (`smarthome.ha_token`, `smarthome.mqtt_password`), never in `config.json`.
 - Addresses must be on your home network or this PC (loopback, `10.x`, `172.16` to `172.31`, `192.168.x`, link-local). A hostname such as `homeassistant.local` is accepted only if every address it resolves to is on that list. Redirects and proxies are never followed.
@@ -374,7 +374,7 @@ Gestures are recognised by counting your raised fingers (index, middle, ring and
 
 While no hand has been in view for a few seconds, Jarvis checks the camera only a few times a second to save power, and goes back to full speed the moment a hand appears.
 
-To check the camera and tune the thresholds, `python -m jarvis.gestures --snap --preview` runs gesture snapping with a window showing what the camera sees, your hand's landmarks and the live finger curl values; with two hands in view the console also shows how far apart the wrists are and how each hand leans, to check crossed wrists. Hand tracking runs on this PC with MediaPipe; frames are never stored and nothing is sent anywhere. Codex and Claude modes cannot turn the camera on. Spec: `src/jarvis/gestures/gestures.spec.md`.
+To check the camera and tune the thresholds, `python -m jarvis.gestures --snap --preview` runs gesture snapping with a window showing what the camera sees, your hand's landmarks and the live finger curl values; with two hands in view the console also shows how far apart the wrists are and how each hand leans, to check crossed wrists. Hand tracking runs on this PC with MediaPipe; frames are never stored and nothing is sent anywhere. Cloud modes cannot turn the camera on. Spec: `src/jarvis/gestures/gestures.spec.md`.
 
 ### Safety and Confirmation Policy
 
@@ -721,7 +721,7 @@ A routine is a named chain of things Jarvis can already do, run in one request: 
 - **Schedule it** with "run my morning briefing every weekday at 7". Jarvis reads the time and days back and changes nothing until you say yes; "stop running the morning briefing on its own" turns it off. Routines never run on their own unless you schedule them. A scheduled routine runs only if every step is a routine action: one with a step that needs confirmation is not run, and Jarvis tells you so instead of approving anything for you. If the computer was asleep or Jarvis was off at the time, the run is skipped rather than done late.
 - **Make a briefing.** Ask for the weather, the time and the news, then say "save that as my morning briefing and read out the results" (the `report` setting below). A briefing reads out what its steps found instead of just saying they were done; on its schedule the local model puts the results into a few spoken sentences. It uses whatever tools its steps name.
 - Steps run in order, each through the same safety checks as when you ask for it alone. A failed step is reported and the next one still runs. One routine runs at a time, for at most two minutes, and a stop (spoken, the chat Stop button or a click on the orb) ends it between steps.
-- In Codex or Claude mode a routine may use only the tools that mode offers, so a step such as switching the reply mode stops the routine before anything runs. Results sent to the model carry step labels and outcomes, never step arguments.
+- In a cloud mode a routine may use only the tools that mode offers, so a step such as switching the reply mode stops the routine before anything runs. Results sent to the model carry step labels and outcomes, never step arguments.
 - Routines live in `config.json` under `routines` and can also be edited there. Each step names a tool and its arguments (at most 20 steps); `label` is optional and is what results and read-backs show. A routine that is not well formed is ignored and left untouched in the file. Changes made through Jarvis take effect at once; restart Jarvis after editing the file by hand.
 
 ```json
@@ -758,7 +758,7 @@ No setup needed. Say "set a 10 minute pasta timer", "how long left on the pasta 
 
 - Timer phrasings are recognised without a model; times of day go through the model, which works out the exact time.
 - Alarms and reminders are kept in the local Jarvis database, so they survive a restart. Anything that came due while Jarvis was off is announced once, as missed, when it starts again.
-- In local mode nothing leaves the computer. In Codex or Claude mode the model can set and read timers and reminders while that mode's *Timers, Reminders, Lists and Notes* switch is on (`codex_share_lists_reminders`, `claude_share_lists_reminders`, on by default); reminders it reads are sent to OpenAI or Anthropic. Timer phrasings work in every mode.
+- In local mode nothing leaves the computer. In a cloud mode the model can set and read timers and reminders while that mode's *Timers, Reminders, Lists and Notes* switch is on (`codex_share_lists_reminders`, `claude_share_lists_reminders`, on by default); reminders it reads are sent to the active provider. Timer phrasings work in every mode.
 
 Spec: `src/jarvis/scheduler/scheduler.spec.md`.
 
@@ -773,7 +773,7 @@ Your own code can extend Jarvis from `extensions/<name>/` without changing Jarvi
 - `extensions_enabled` lists the folders to load, in order. `extensions_dir` is the folder holding them; empty means `extensions/` in the Jarvis checkout.
 - Start-up prints `🧩 Extensions: ...` for those that loaded. One that fails prints a single `🧩 Extension <name> not loaded: <reason>` line and Jarvis carries on without it.
 - An extension's settings are ordinary `config.json` keys, shown on its own page at the end of **Settings** while it is enabled. Restart Jarvis after changing them.
-- Its tools go through the same safety checks and confirmations as built-in tools, and are offered to Codex and Claude like built-in tools (except ones it marks as personal data, which follow the long-term memory sharing switch).
+- Its tools go through the same safety checks and confirmations as built-in tools, and are offered to cloud modes like built-in tools (except ones it marks as personal data, which follow the long-term memory sharing switch).
 
 Spec: `src/jarvis/extensions/extensions.spec.md`.
 
@@ -791,7 +791,7 @@ in `config.json` without changing model settings.
 
 ## Personality
 
-How Jarvis talks, in every reply mode (local, Codex and Claude). Pick it in **Settings → General → Personality** or switch at any time by voice or text; a switch applies to the next reply with no restart and is written back to `personality`.
+How Jarvis talks, in every reply mode (local, Codex, Claude and API). Pick it in **Settings → General → Personality** or switch at any time by voice or text; a switch applies to the next reply with no restart and is written back to `personality`.
 
 | `personality` | Sounds like | Say |
 | :--- | :--- | :--- |
@@ -821,7 +821,7 @@ A personality changes only the voice. The rules underneath (never mean or sycoph
 
 ## Reply modes
 
-Jarvis answers with the local model unless you allow a cloud mode. `codex_enabled` and `claude_enabled` (both `false`) allow ChatGPT through Codex and Claude through Claude Code; `reply_mode` (`local`, `codex` or `claude`) is the mode Jarvis starts in, and a cloud mode that is not allowed starts as local.
+Jarvis answers with the local model unless you allow a cloud mode. `codex_enabled` and `claude_enabled` (both `false`) allow ChatGPT through Codex and Claude through Claude Code. `api_enabled` (also `false`) allows one separately billed model API. `reply_mode` (`local`, `codex`, `claude` or `api`) is the mode Jarvis starts in, and a cloud mode that is not allowed starts as local.
 
 ```json
 {
@@ -832,7 +832,17 @@ Jarvis answers with the local model unless you allow a cloud mode. `codex_enable
 }
 ```
 
-Switch at runtime by saying "use Claude", "use ChatGPT" or "go local", or from the tray's **Reply Mode** menu; the choice is written back to `reply_mode`. Each mode has its own sharing switches and bounds (`codex_*`, `claude_*`: recent conversation, Jarvis's records of what it acted on (`_share_desktop_referents`), the window you're looking at (`_share_foreground_window`, never sent for phone requests), personal-data tools (`_share_long_term_memory`, off by default), timers, reminders, lists and notes (`_share_lists_reminders`, on by default), deadline, queue and tool calls), all in its column of **Settings → Cloud Modes**. Each column picks the mode's model (`codex_model`, `claude_model`) and effort from a dropdown; a model ID set by hand in `config.json` is shown there and kept. See the README for what each mode sends and how it signs in.
+Switch at runtime by saying "use Claude", "use ChatGPT", "use API mode" or "go local", or from the tray's **Reply Mode** menu; the choice is written back to `reply_mode`. Each mode has its own sharing switches and bounds (`codex_*`, `claude_*`, `api_*`: recent conversation, Jarvis's records of what it acted on (`_share_desktop_referents`), the window you're looking at (`_share_foreground_window`, never sent for phone requests), personal-data tools (`_share_long_term_memory`, off by default), timers, reminders, lists and notes (`_share_lists_reminders`, on by default), deadline, queue and tool calls), in **Settings → Cloud Modes** or **API Replies**. Each CLI column picks the mode's model (`codex_model`, `claude_model`) and effort from a dropdown; a model ID set by hand in `config.json` is shown there and kept. See the README for what each mode sends and how it signs in.
+
+### API replies
+
+In **Settings → API Replies**, set `api_enabled` and enter `api_display_name`, `api_base_url` (for example `https://example.org/v1`), `api_model` and the key. The provider must support streaming Chat Completions and tools. Jarvis adds `/chat/completions`, verifies HTTPS certificates, allows HTTP only on loopback and refuses credentials in the address, queries, fragments and redirects. The masked key field replaces or removes the key in Windows Credential Manager on Save. Never put the key in JSON. A different address requires a matching key.
+
+In `api` mode only accepted requests, allowed context, explicit attachments and tool results go to that provider, billed separately from a ChatGPT or Claude plan. The `llm_provider` setting still controls the general model backend, including background calls. A direct API reply does not change it.
+
+- `api_share_recent_dialogue` defaults to true with `api_recent_dialogue_messages` set to 6. `api_share_desktop_referents`, `api_share_foreground_window` and `api_share_lists_reminders` default to true. Phone requests never include the foreground window.
+- `api_share_long_term_memory` defaults to false. The separate activity, document, calendar, email and smart home sharing switches also apply.
+- `api_timeout_sec` defaults to 90 seconds, `api_queue_limit` to 1 waiting request and `api_max_tool_calls` to 8. Stop closes the stream. The log viewer shows reported token counts without prices.
 
 ## Activity log
 
@@ -850,7 +860,7 @@ An opt-in record of the foreground application, a redacted window title and idle
 
 - `activity_log_excluded_processes` and `activity_log_private_title_markers` replace the built-in lists (password managers; Incognito, InPrivate and Private Browsing in many languages). An excluded application is not recorded at all, not even that it was used.
 - `activity_log_paused` is set by the tray's **Pause Activity Log**.
-- `activity_log_share_with_cloud` (default `false`) decides whether the Codex and Claude reply modes are offered the `activityLog` tool. The local model always has it while the log is on.
+- `activity_log_share_with_cloud` (default `false`) decides whether the cloud reply modes are offered the `activityLog` tool. The local model always has it while the log is on.
 - Delete the history from the tray (**Delete Activity History…**). Sessions older than `activity_log_retention_days` are pruned once a day.
 
 Details: [`src/jarvis/memory/activity_log.spec.md`](../src/jarvis/memory/activity_log.spec.md).
@@ -872,7 +882,7 @@ An opt-in local index of your own documents, so you can ask "what did my lease s
 - `document_search_folders` (default `["Documents"]`) takes the same folder names and paths as the file tools: `Documents`, `Desktop`, `Downloads`, a subfolder such as `Documents/Taxes`, `~/notes`, or a full path. Folders outside your home folder are skipped.
 - `.txt`, `.md`, `.pdf` and `.docx` files are indexed. Hidden and system folders, `node_modules`, Office lock files, OneDrive online-only files and files over `document_search_max_file_mb` are skipped.
 - Indexing uses `embedding_model` (normally `nomic-embed-text` through Ollama), runs in the background only while Jarvis is idle, and checks for new or changed files every `document_search_rescan_minutes`. Changing the embedding model rebuilds the index.
-- `document_search_share_with_cloud` (default `false`) decides whether the Codex and Claude reply modes are offered the `documentSearch` tool. The local model always has it while document search is on.
+- `document_search_share_with_cloud` (default `false`) decides whether the cloud reply modes are offered the `documentSearch` tool. The local model always has it while document search is on.
 - Rebuild or delete the index from the tray (**Rebuild Document Index**, **Delete Document Index…**). To check indexing on a test folder: `PYTHONPATH=src python -m jarvis.documents index --folder <folder> --db <file>`, then `search <words>` or `status` with the same `--db`.
 
 Details: [`src/jarvis/documents/documents.spec.md`](../src/jarvis/documents/documents.spec.md).
@@ -921,7 +931,7 @@ Each option tests the connection before saving, stores the secret (sign-in, pass
 The sign-in buttons appear only when an OAuth app is registered for that provider; the standard build has none, so they are hidden. To use your own app registration, set `microsoft_oauth_client_id`, or `google_oauth_client_id` and `google_oauth_client_secret`, in `config.json` (how to register one: [OAUTH_SETUP.md](OAUTH_SETUP.md)). A sign-in that was revoked or has expired makes Jarvis say to sign in again; click the same button again. You can also withdraw access at account.microsoft.com or myaccount.google.com/permissions.
 
 - `calendar_cache_minutes` (default 15) is how long a calendar read from a link is reused. When offline, the last copy answers and Jarvis says when it was saved. Microsoft and Google calendars are read live and need the network.
-- `calendar_share_with_cloud` and `email_share_with_cloud` (default `false`) decide whether the Codex and Claude reply modes are offered the `calendar` and `email` tools. The local model always has them while they are on. Replies that quote either are kept out of the diary and the log.
+- `calendar_share_with_cloud` and `email_share_with_cloud` (default `false`) decide whether the cloud reply modes are offered the `calendar` and `email` tools. The local model always has them while they are on. Replies that quote either are kept out of the diary and the log.
 - Email listings carry sender, subject, time and a short preview; a whole message is read only when asked. Message and event text is fenced as untrusted data.
 - A routine can list `{"tool": "calendar", "args": {}}` for today's agenda.
 
@@ -973,7 +983,7 @@ Lets a paired Home Assistant use Jarvis to listen, answer and speak for its voic
 - `voice_link_voice` is `kokoro:<voice>` or `piper:<voice>`, for example `kokoro:af_heart`, `kokoro:bm_george` or `piper:en_GB-alan-medium`. Blank follows the PC's voice when that is Kokoro or Piper, and its Piper voice otherwise. Only voices already on this PC speak.
 - `voice_link_location` is the town the speaker is in. Blank, it asks which town when asked for the weather.
 - `dictation_enabled` must be on, because speech is transcribed by the dictation model.
-- Anyone near the speaker can use it, so it can only chat, search the web, tell the time and weather, calculate and control lights. Lights in the Codex and Claude reply modes also need `smarthome_share_with_cloud`.
+- Anyone near the speaker can use it, so it can only chat, search the web, tell the time and weather, calculate and control lights. Lights in the cloud reply modes also need `smarthome_share_with_cloud`.
 - Pair with `python -m jarvis.voice_link pair`; `devices` and `revoke <id>` manage what is paired. Paired devices are kept in `voice_link_devices.json` next to the database, as hashed keys.
 
 Details: [`src/jarvis/voice_link/voice_link.spec.md`](../src/jarvis/voice_link/voice_link.spec.md).
@@ -991,7 +1001,7 @@ An opt-in chat window with projects and a model picker, served by the daemon on 
 
 - `web_chat_port` must be from 1024 to 65535 and differ from `remote_access_port`. If it is taken, Jarvis prints a warning and runs without the web chat.
 - Chats, projects and messages (redacted text) live in the Jarvis database file, in the tables `chat_projects`, `chats`, `chat_messages` and `chat_state`. Delete one chat from its menu in the chat.
-- The model picker lists the reply modes allowed by `codex_enabled` and `claude_enabled`, and the chat models Jarvis offers that Ollama has installed. Choosing a local model saves `ollama_chat_model`; choosing a reply mode saves `reply_mode`, as the tray does. A mode switch (Local, Codex, Claude) sits beside it; while Claude or Codex is active the model menu lists the models that runtime reports for your account, and an effort menu lists the levels the chosen model offers. Choosing one saves `claude_model` and `claude_effort`, or `codex_model` and `codex_reasoning_effort`, and applies from the next request (voice too). The same keys are in Settings; a value the runtime does not offer is refused, never substituted.
+- The model picker lists the reply modes allowed by `codex_enabled` and `claude_enabled`, and the chat models Jarvis offers that Ollama has installed. Choosing a local model saves `ollama_chat_model`; choosing a reply mode saves `reply_mode`, as the tray does. A mode switch (Local, Codex, Claude, API) sits beside it; while Claude or Codex is active the model menu lists the models that runtime reports for your account, and an effort menu lists the levels the chosen model offers. Choosing one saves `claude_model` and `claude_effort`, or `codex_model` and `codex_reasoning_effort`, and applies from the next request (voice too). The same keys are in Settings; a value the runtime does not offer is refused, never substituted.
 - Light or dark mode is a preference of the page, remembered in the browser; it is not a Jarvis setting.
 - Voice goes into whichever chat is open.
 

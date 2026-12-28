@@ -45,6 +45,7 @@ describe("picker values", () => {
   it("tell a local model, a cloud model and a reply mode apart", () => {
     expect(localValue("gemma4:12b")).toBe("local:gemma4:12b")
     expect(cloudValue("sonnet")).toBe("cloud:sonnet")
+    expect(describeValue(modeValue("api"), [])).toBe("API")
     expect(modeValue("claude")).toBe("mode:claude")
   })
 

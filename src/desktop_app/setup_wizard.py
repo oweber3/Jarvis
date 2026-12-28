@@ -3601,7 +3601,8 @@ class CloudModesPage(ScrollableWizardPage):
         note = QLabel(
             "Allowing a mode does not switch to it: Jarvis starts in local mode. Say \"use Claude\" "
             "or \"use ChatGPT\", or choose a mode from the tray, when you want one. You can change "
-            "this later in Settings."
+            "this later in Settings. For a separately billed model API, use Settings > API Replies. "
+            "In API mode requests, shared context and tool results go to your chosen provider."
         )
         note.setWordWrap(True)
         set_role(note, "muted")
