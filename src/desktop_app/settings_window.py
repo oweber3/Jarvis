@@ -891,7 +891,17 @@ def _build_field_metadata() -> List[FieldMeta]:
     adv("whisper_model", "Recognition Model",
         "Bigger models understand more accurately but are slower and use more memory.",
         "choice", choices=[("tiny", "Tiny"), ("base", "Base"), ("small", "Small"),
-                           ("medium", "Medium"), ("large-v3", "Large v3")])
+                           ("medium", "Medium"), ("large-v3", "Large v3"),
+                           ("large-v3-turbo", "Large v3 Turbo")])
+    adv("whisper_language", "Spoken Language",
+        "Leave blank to detect each command’s language, or enter a Whisper language code such as en.",
+        "str")
+    adv("whisper_hints_enabled", "Use Word Hints",
+        "Help Faster Whisper recognise your wake word, app aliases, workspaces and smart home devices.",
+        "bool")
+    adv("whisper_hint_words", "Extra Word Hints",
+        "Add one name or phrase per entry for Faster Whisper to recognise in commands.",
+        "list", shown_when=_on("whisper_hints_enabled"))
     # MLX runs only on Apple Silicon; a value set by hand elsewhere still shows (see the choice widget).
     whisper_backend_choices = [("auto", "Auto")]
     if sys.platform == "darwin":

@@ -335,14 +335,30 @@ def _faster_whisper_model_class():
     return WhisperModel if FASTER_WHISPER_AVAILABLE else None
 
 
-def _is_faster_whisper_turbo_supported() -> bool:
-    """Check if the installed faster-whisper supports the large-v3-turbo model."""
+def _faster_whisper_source(model_name: str) -> str:
+    """Resolve Turbo to the same local snapshot on every load, including retries."""
+    if model_name != "large-v3-turbo":
+        return model_name
+
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.utils import LocalEntryNotFoundError
+
+    debug_log("preparing pinned Whisper Turbo snapshot", "voice")
+    snapshot = dict(
+        repo_id="deepdml/faster-whisper-large-v3-turbo-ct2",
+        revision="4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
+        allow_patterns=["config.json", "model.bin", "preprocessor_config.json",
+                        "tokenizer.json", "vocabulary.json"],
+    )
+    # The Hub can return a partially downloaded directory in local-only mode.
     try:
-        import faster_whisper
-        from packaging.version import Version
-        return Version(faster_whisper.__version__) >= Version("1.1.0")
-    except Exception:
-        return False
+        cached = snapshot_download(**snapshot, local_files_only=True)
+    except LocalEntryNotFoundError:
+        pass
+    else:
+        if all(os.path.isfile(os.path.join(cached, name)) for name in snapshot["allow_patterns"]):
+            return cached
+    return snapshot_download(**snapshot)
 
 
 def _get_mlx_model_repo(model_name: str) -> str:
@@ -1794,13 +1810,12 @@ class VoiceListener(threading.Thread):
         filtered = []
         low_confidence_events = []
 
+        private = getattr(self.cfg, "whisper_hints_enabled", False) is True
         for seg in segments:
             # Hard filter: high no_speech_prob means no real speech regardless of logprob.
             if hasattr(seg, 'no_speech_prob') and is_whisper_hallucination(seg.no_speech_prob, no_speech_threshold):
-                debug_log(
-                    f"segment filtered (no_speech_prob={seg.no_speech_prob:.2f}): '{seg.text[:50]}'",
-                    "voice",
-                )
+                detail = "" if private else f": '{seg.text[:50]}'"
+                debug_log(f"segment filtered (no_speech_prob={seg.no_speech_prob:.2f}){detail}", "voice")
                 continue
 
             confidence = None
@@ -1812,12 +1827,12 @@ class VoiceListener(threading.Thread):
             if confidence is not None and confidence < min_confidence:
                 if self.on_low_confidence is not None:
                     low_confidence_events.append(LowConfidenceEvent(confidence, seg.text))
-                if confidence >= marginal_threshold:
+                if confidence >= marginal_threshold and not private:
                     # Marginal confidence - show in log viewer (not debug)
                     print(f"🔇 Low confidence ({confidence:.2f}): \"{seg.text.strip()[:50]}...\"", flush=True)
                 else:
-                    # Very low confidence - debug only
-                    debug_log(f"segment filtered (confidence={confidence:.2f}): '{seg.text}'", "voice")
+                    detail = "" if private else f": '{seg.text}'"
+                    debug_log(f"segment filtered (confidence={confidence:.2f}){detail}", "voice")
                 continue
 
             filtered.append(seg)
@@ -2994,20 +3009,6 @@ class VoiceListener(threading.Thread):
         self._whisper_backend = self._determine_whisper_backend()
         model_name = getattr(self.cfg, "whisper_model", "small")
 
-        # Validate large-v3-turbo support for faster-whisper backend
-        if model_name == "large-v3-turbo" and self._whisper_backend != "mlx":
-            if not _is_faster_whisper_turbo_supported():
-                debug_log(
-                    "faster-whisper does not support large-v3-turbo, "
-                    "falling back to medium", "voice",
-                )
-                print(
-                    "  ⚠️  large-v3-turbo is not supported by the installed Whisper engine, "
-                    "using medium instead. Change the model in Whisper settings "
-                    "or rerun the Setup Wizard.", flush=True,
-                )
-                model_name = "medium"
-
         if self._whisper_backend == "mlx":
             if not MLX_WHISPER_AVAILABLE:
                 debug_log("MLX Whisper not available", "voice")
@@ -3106,7 +3107,7 @@ class VoiceListener(threading.Thread):
                     cpu_threads = (os.cpu_count() or 4) if try_device in ("cpu", "auto") else 0
                     print(f"     🎤 Loading Whisper '{model_name}' (device={try_device}, compute={try_compute})...", flush=True)
                     self.model = WhisperModel(
-                        model_name, device=try_device, compute_type=try_compute,
+                        _faster_whisper_source(model_name), device=try_device, compute_type=try_compute,
                         cpu_threads=cpu_threads,
                     )
                     self._apply_whisper_load_success(
@@ -3146,7 +3147,7 @@ class VoiceListener(threading.Thread):
                             try:
                                 print(f"     🎤 Re-downloading Whisper '{model_name}'...", flush=True)
                                 self.model = WhisperModel(
-                                    model_name, device=try_device, compute_type=try_compute,
+                                    _faster_whisper_source(model_name), device=try_device, compute_type=try_compute,
                                     cpu_threads=cpu_threads,
                                 )
                                 self._apply_whisper_load_success(
@@ -3186,7 +3187,7 @@ class VoiceListener(threading.Thread):
                             time.sleep(wait)
                             try:
                                 self.model = WhisperModel(
-                                    model_name, device=try_device, compute_type=try_compute,
+                                    _faster_whisper_source(model_name), device=try_device, compute_type=try_compute,
                                     cpu_threads=cpu_threads,
                                 )
                                 self._apply_whisper_load_success(
@@ -3635,6 +3636,9 @@ class VoiceListener(threading.Thread):
 
     def _transcribe_audio(self, audio) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
         """Run Whisper and return filtered text, language and rejection events."""
+        language = getattr(self.cfg, "whisper_language", "")
+        language = (language.strip().lower() or None) if isinstance(language, str) else None
+        hints_enabled = getattr(self.cfg, "whisper_hints_enabled", False) is True
         detected = None
         low_confidence_events = []
         try:
@@ -3644,7 +3648,7 @@ class VoiceListener(threading.Thread):
                     result = mlx_whisper.transcribe(
                         audio,
                         path_or_hf_repo=self._mlx_model_repo,
-                        language=None,
+                        language=language,
                     )
 
                 # Capture Whisper's auto-detected language (ISO-639-1) so
@@ -3693,17 +3697,25 @@ class VoiceListener(threading.Thread):
                     text = result.get("text", "").strip()
             else:
                 # faster-whisper transcription
-                # CPU mode: skip timestamps and disable context carry-over for speed
-                cpu_mode = self._whisper_device == "cpu"
+                if language and language not in self.model.supported_languages:
+                    language = None
+                short_command = hints_enabled or self._whisper_device == "cpu"
+                options = {}
+                if hints_enabled:
+                    from .transcription_hints import command_hints
+
+                    hints = command_hints(self.cfg)
+                    debug_log(f"Whisper command hints: {len(hints)}", "voice")
+                    options.update(beam_size=5, hotwords=", ".join(hints) or None)
                 with self.transcribe_lock:
                     try:
                         segments, _info = self.model.transcribe(
-                            audio, language=None, vad_filter=False,
-                            condition_on_previous_text=not cpu_mode,
-                            without_timestamps=cpu_mode,
+                            audio, language=language, vad_filter=False,
+                            condition_on_previous_text=not short_command,
+                            without_timestamps=short_command, **options,
                         )
                     except TypeError:
-                        segments, _info = self.model.transcribe(audio, language=None)
+                        segments, _info = self.model.transcribe(audio, language=language)
                     segments_list = list(segments)
                 # Capture the detected language (faster-whisper exposes it
                 # on the info object). Guard against older API variants
@@ -3712,8 +3724,9 @@ class VoiceListener(threading.Thread):
                 filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
         except Exception as e:
-            debug_log(f"transcription error: {e}", "voice")
+            error = type(e).__name__ if hints_enabled else str(e)
+            debug_log(f"transcription error: {error}", "voice")
             if sys.platform == 'win32':
-                print(f"  ❌ Whisper error: {e}", flush=True)
+                print(f"  ❌ Whisper error: {error}", flush=True)
             return "", None, ()
         return text, detected if isinstance(detected, str) and detected else None, tuple(low_confidence_events)
