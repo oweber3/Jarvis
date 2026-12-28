@@ -612,6 +612,7 @@ class TestTrayWiring:
         tray.app = MagicMock()
         tray.update_icon = MagicMock()
         tray._show_listening_state = MagicMock()
+        tray.status_action = MagicMock()
         tray._daemon_stop_expected = False
         tray._web_chat_port = None
         monkeypatch.setattr(app_mod, "web_chat_port_if_enabled", lambda: None)
@@ -621,6 +622,7 @@ class TestTrayWiring:
         proc.stdin = io.StringIO()
         proc.stdout = io.StringIO("")  # the real log reader started below reads nothing and ends
         monkeypatch.setattr(app_mod.subprocess, "Popen", MagicMock(return_value=proc))
+        tray._notifications = MagicMock()
         tray.start_daemon()
         tray.log_reader_threads[-1].join(5)
         return SimpleNamespace(tray=tray, dialogs=dialogs, proc=proc)
@@ -629,7 +631,7 @@ class TestTrayWiring:
         tray.proc.stdout = io.StringIO("🎤 Listening..." + _open_line() + "\n")
         tray.tray.daemon_process = tray.proc
 
-        tray.tray._read_daemon_logs()
+        tray.tray._read_daemon_logs(tray.proc, tray.tray._confirm_relay)
         assert _wait(lambda: (qapp.processEvents(), tray.dialogs.shown)[1])
 
         logged = "".join(call.args[0] for call in tray.tray.log_signals.new_log.emit.call_args_list)
@@ -643,7 +645,7 @@ class TestTrayWiring:
         reader_relay = tray.tray._confirm_relay
         tray.tray._confirm_relay = SimpleNamespace(handle_line=lambda line: pytest.fail("reached the new daemon"),
                                                    close_all=lambda: None)
-        tray.tray._read_daemon_logs(relay=reader_relay)
+        tray.tray._read_daemon_logs(old_proc, reader_relay)
         _wait(lambda: (qapp.processEvents(), tray.dialogs.shown)[1])
         assert reader_relay is old_relay
         assert [s.request.id for s in tray.dialogs.shown] == ["old"]
@@ -660,7 +662,7 @@ class TestTrayWiring:
         tray.proc.stdout = io.StringIO("🚀 hello\n" + _open_line() + "\n")
         tray.tray.daemon_process = tray.proc
 
-        tray.tray._read_daemon_logs()
+        tray.tray._read_daemon_logs(tray.proc, tray.tray._confirm_relay)
         assert _wait(lambda: (qapp.processEvents(), tray.dialogs.shown)[1])
 
         logged = [call.args[0] for call in tray.tray.log_signals.new_log.emit.call_args_list]

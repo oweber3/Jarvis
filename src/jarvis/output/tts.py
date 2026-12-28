@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from ..assistant_state import AssistantState, set_state
 from .. import voice_levels
 from ..debug import debug_log
+from ..desktop_events import DesktopEvent, emit as emit_desktop_event
 from ..utils.audio_lock import portaudio_lock, stream_closed, stream_opened
 from . import kokoro
 from .model_download import download_verified
@@ -519,15 +520,19 @@ class ChatterboxTTS(_QueuedTTS):
             print(f"🚀 [TTS] Loading Chatterbox model on {actual_device.upper()}...", file=sys.stderr)
 
             # Load model with proper device specification
+            emit_desktop_event(DesktopEvent.CHATTERBOX_PREPARING)
             self._model = ChatterboxModel.from_pretrained(device=actual_device)
+            emit_desktop_event(DesktopEvent.CHATTERBOX_READY)
 
             print("✅ [TTS] Chatterbox neural voice synthesis ready!", file=sys.stderr)
 
         except ImportError as e:
+            emit_desktop_event(DesktopEvent.CHATTERBOX_UNAVAILABLE)
             self._model_error = f"Chatterbox dependencies not available: {e}"
             print(f"❌ [TTS] Missing dependencies: {self._model_error}", file=sys.stderr)
             warnings.warn(f"ChatterboxTTS initialization failed: {self._model_error}")
         except Exception as e:
+            emit_desktop_event(DesktopEvent.CHATTERBOX_UNAVAILABLE)
             self._model_error = f"Failed to load Chatterbox model: {e}"
             print(f"❌ [TTS] Model loading failed: {self._model_error}", file=sys.stderr)
             warnings.warn(f"ChatterboxTTS initialization failed: {self._model_error}")
@@ -860,6 +865,8 @@ class PiperTTS(_QueuedTTS):
 
                 downloaded_path = _download_piper_voice(voice_name, progress_callback=progress)
 
+                emit_desktop_event(DesktopEvent.PIPER_DOWNLOAD_READY if downloaded_path
+                                   else DesktopEvent.PIPER_DOWNLOAD_FAILED)
                 if not downloaded_path:
                     self._init_error = f"Failed to download voice: {voice_name}"
                     debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
@@ -1152,9 +1159,11 @@ class KokoroTTS(PiperTTS):
             print(message, file=sys.stderr, flush=True)
 
         if kokoro.download_kokoro(self.kokoro_model_dir, progress):
+            emit_desktop_event(DesktopEvent.KOKORO_DOWNLOAD_READY)
             print("✅ Kokoro voice files downloaded; Kokoro speaks from the next reply", flush=True)
             self.kokoro_downloaded.set()
         else:
+            emit_desktop_event(DesktopEvent.KOKORO_DOWNLOAD_FAILED)
             print("⚠️ Kokoro voice files could not be downloaded; Piper keeps speaking", flush=True)
             print("   Choose Kokoro again in Settings to retry", flush=True)
 

@@ -6,7 +6,7 @@ Settings is a metadata-driven Qt dialogue. The sidebar, search, pages, controls,
 
 The built-in pages, in order, are
 
-1. **General** has Appearance first (Dark by default, Light or Match system), start-up and updates, power use, wake effect and the advanced web chat port.
+1. **General** has Appearance first (Dark by default, Light or Match system), Open Logs at Start-up (off by default) and updates, power use, wake effect and the advanced web chat port.
 2. **Assistant** has Who answers, local model choices, provider settings, personality and early cloud requests.
 3. **Voice** has microphone, wake word, follow-up, speaking (including early speech), voice recognition and enrolment, interruption and dictation.
 4. **Privacy** has the provider table, memory, activity log, documents and location.
@@ -25,6 +25,8 @@ Find focuses search. Search includes names, descriptions, section names, key wor
 Who answers selects a provider for configuration. Only its settings appear. Local is available offline. A cloud provider's Allow switch names the recipient, data sent and account or usage cost. Use requires permission and is a separate decision. Revoking the active provider returns to Local. A custom API key is bound to the exact validated server address. Changing the address clears typed key text and requires a key for that address. Reported models from the installed clients populate the lists. An unlisted saved model is displayed and preserved.
 
 Privacy shows one column each for ChatGPT (OpenAI), Claude (Anthropic) and the custom API provider. Each switch and message limit names the destination for screen readers. Increasing what a provider can receive needs confirmation. Reducing access takes effect without confirmation. Calendar, email, document search, activity log and smart home are off for a newly allowed provider. Each also needs its source enabled. The bridge specification covers migration and enforcement.
+
+Deletion of activity history and deletion or rebuilding of the document index are available from Privacy. All three require confirmation with No selected. Rebuild needs document search enabled. Bundled and subprocess daemons receive the request through their normal interfaces. When stopped, the operation uses local storage and rebuilding waits for the next start. No other fields are written by these actions.
 
 ## Edits
 

@@ -45,7 +45,7 @@ Your conversation memory stays on your computer by default. Sensitive informatio
 
 > “Jarvis, help me think through my day.”
 
-Open **Chat** from the tray menu when you would rather type. Text replies are silent.
+Choose **Open Chat** from the tray menu when you would rather type. Text replies are silent.
 
 Click the orb in the Jarvis window to wake him without speaking, exactly as if you had said "Jarvis". Click it again to deactivate him.
 
@@ -85,7 +85,7 @@ Pick the highest row that fits in your GPU memory next to Whisper. When a web se
 ## What you can do
 
 - **A third person in the room.** Bring Jarvis into an ongoing conversation with friends, talk through a problem aloud, or ask it to weigh in on a decision. “Jarvis, what do you think?” draws on the recent discussion, not just that one sentence.
-- **Remember beyond one session.** Search your local diary and knowledge graph. Jarvis groups new diary entries by the local day you spoke or typed. Browse what Jarvis has stored in the Memory Viewer. If a save is in progress, the viewer may ask you to retry a deletion.
+- **Remember beyond one session.** Search your local diary and knowledge graph. Jarvis groups new diary entries by the local day you spoke or typed. Browse what Jarvis has stored under **History > Memory** in the tray. If a save is in progress, the viewer may ask you to retry a deletion.
 - **Lists and notes.** “Add milk and eggs to my shopping list”, “tick off the eggs”, “what's on my to-do list?”, “note that the wifi password is on the router”, “what notes did I take about the wifi?”. Any list name works. Kept in the local database; clearing or deleting a list and deleting a note are asked first.
 - **Learns where your things are.** Say "open my lab report template"; if several files match, Jarvis asks which one, then remembers. You can also tell it: "my school stuff is in the Fall 2026 folder", "which files have I named?", "forget that name". It follows a file you move or rename on the same drive, and asks again if it is gone. Kept in the local database.
 - **Run your Windows desktop by voice.** Apps, windows, files, settings, media and other apps' buttons, with routine actions done straight away and anything destructive asked first. See [Control your PC](#control-your-pc) for examples.
@@ -167,7 +167,7 @@ The activity timeline keeps ordinary events readable. Downloads have a separate 
 
 ### Your setup, without the JSON
 
-Open **Settings** from the tray and search by name or description. General changes the appearance of open windows. Assistant lets you set up a provider before you choose **Use**. Privacy shows exactly what each provider may see.
+Open **Settings…** from the tray and search by name or description. General changes the appearance of open windows. Assistant lets you set up a provider before you choose **Use**. Privacy shows exactly what each provider may see.
 
 Edits save automatically. Finish typing to save a text field. An invalid entry leaves the saved value intact. A single restart button appears when a change needs one.
 
@@ -187,7 +187,7 @@ Voice files come from fixed addresses and are checked before use; after that the
 
 ### A quiet companion to voice
 
-When speaking is inconvenient, open Chat from the tray. It picks up the same conversation and memory, without reading text replies aloud. Away from the desk, [phone access](#phone-access-optional) brings the same conversation, and a full-screen voice mode with the orb, to your phone's browser. For several conversations at once, turn on the [web chat](#web-chat-optional): chats grouped into projects, with a model picker.
+When speaking is inconvenient, choose **Open Chat** from the tray. It picks up the same conversation and memory, without reading text replies aloud. Away from the desk, [phone access](#phone-access-optional) brings the same conversation, and a full-screen voice mode with the orb, to your phone's browser. For several conversations at once, turn on the [web chat](#web-chat-optional): chats grouped into projects, with a model picker.
 
 <p align="center">
   <img src="docs/img/chat-window.png" alt="Jarvis companion chat in its rounded steel-blue phone-style window, showing illustrative messages in the orb's cyan and blue" width="480">
@@ -218,7 +218,7 @@ This fork is developed and tested on Windows 11, and the desktop controls are Wi
 
 ## Configuration
 
-Most people can use **Settings** from the tray. Advanced setups can edit `~/.config/jarvis/config.json`. API keys are kept in Windows Credential Manager rather than in that file; Settings shows only whether one is stored.
+Most people can use **Settings…** from the tray. Advanced setups can edit `~/.config/jarvis/config.json`. API keys are kept in Windows Credential Manager rather than in that file; Settings shows only whether one is stored.
 
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
@@ -323,7 +323,7 @@ To go back, say "go local" or choose **Local** in the tray. Jarvis stops only th
 Off by default. When you turn it on in **Settings → Privacy → Activity log** (and restart Jarvis), Jarvis records which application is in the foreground, its window title with emails, tokens and similar secrets removed, and when you are idle. It never records keystrokes, screen contents or files. Ask “what was I working on this morning?” or “how long was I in Word yesterday?” and the local model answers from that record.
 
 - **Stays on this PC.** The record lives in Jarvis's database, is kept for 30 days by default and is never added to your diary or memory graph. A reply that quotes it is not printed to the log, so it cannot end up in a bug report.
-- **You stay in control.** The tray has **Pause Activity Log** and **Delete Activity History…** (which asks first). Password managers (1Password, Bitwarden, KeePass and others) and private browsing windows are never recorded, and you can edit both lists in Settings.
+- **You stay in control.** **Pause Activity Log** is in the tray while recording is enabled. **Delete Activity History…** is under **Settings > Privacy** and asks first. Password managers (1Password, Bitwarden, KeePass and others) and private browsing windows are never recorded, and you can edit both lists in Settings.
 - **Not shared with cloud modes** unless you grant that provider access in **Settings → Privacy**. Until then those modes cannot see it at all.
 - Time with no keyboard or mouse input (five minutes by default) counts as idle, so watching a long video shows as idle.
 
@@ -332,7 +332,7 @@ Off by default. When you turn it on in **Settings → Privacy → Activity log**
 Off by default. When you turn it on in **Settings → Privacy → Document search** (and restart Jarvis), Jarvis reads the `.txt`, `.md`, `.pdf` and `.docx` files in the folders you list (your Documents folder unless you change it; only folders inside your home folder) and builds a search index with your local embedding model. Ask “what did my lease say about pets?” and the local model answers from the matching passages and names the file and page.
 
 - **Stays on this PC.** The index lives in Jarvis's database. Hidden folders, OneDrive online-only files and files over 20 MB are skipped. Answers that quote your documents are kept out of your diary, memory graph and the log.
-- **You stay in control.** The tray has **Rebuild Document Index** and **Delete Document Index…** (which asks first). Your documents themselves are never changed.
+- **You stay in control.** **Rebuild Document Index…** and **Delete Document Index…** are under **Settings > Privacy** and ask first. Your documents themselves are never changed.
 - **Not shared with cloud modes** unless you grant that provider access in **Settings → Privacy**.
 
 ### Calendar and email (optional)
@@ -355,9 +355,9 @@ Each option tests the connection before saving and turns the feature on; **Test*
 
 ### Phone access (optional)
 
-Off by default. Turn it on in **Settings → Extras → Phone access** (or from the tray's **Phone Access**) and restart Jarvis. Your PC then serves the same chat as the [web chat](#web-chat-optional) to your phone's browser, laid out like a phone chat app: your chats and projects in a drawer, the same conversation as voice and the chat window, one-tap quick actions, and Approve and Deny for actions that ask for confirmation on the desktop. With HTTPS set up you can also **talk to Jarvis from the phone** and hear the answer on the phone.
+Off by default. Turn it on in **Settings → Extras → Phone access** (or from the tray's **Phone Access…**) and restart Jarvis. Your PC then serves the same chat as the [web chat](#web-chat-optional) to your phone's browser, laid out like a phone chat app: your chats and projects in a drawer, the same conversation as voice and the chat window, one-tap quick actions, and Approve and Deny for actions that ask for confirmation on the desktop. With HTTPS set up you can also **talk to Jarvis from the phone** and hear the answer on the phone.
 
-1. Open **Phone Access** from the tray and press **Pair a phone**. It shows a six-digit code and the links to open, such as `http://192.168.1.20:8765/`.
+1. Choose **Phone Access…** from the tray and press **Pair a phone**. It shows a six-digit code and the links to open, such as `http://192.168.1.20:8765/`.
 2. Open the link on your phone, enter the code and give the phone a name. Add the page to your home screen if you like.
 
 **Talking from the phone needs HTTPS** (browsers only give a page the microphone over a secure connection). On your home Wi-Fi, run `python -m jarvis.remote cert --local`: it makes a certificate on this PC and opens a page to visit on the phone, which installs this PC's certificate once (on iPhone, then turn it on in Settings > General > About > Certificate Trust Settings). Restart Jarvis once afterwards. To use voice away from home too: with [Tailscale](https://tailscale.com) installed and signed in on the PC, and **HTTPS Certificates** enabled once on the DNS page of the Tailscale admin console, run `python -m jarvis.remote cert`. It asks your local Tailscale for a certificate for the PC's `ts.net` name, saves it and prints the `https://` link to open on the phone; run it again every few weeks to renew (no restart needed), and restart Jarvis once after the first time. Then tap the microphone button by the message box and speak one request, or tap the **voice mode** button beside it for a hands-free conversation: the live particle-sphere orb fills the screen and Jarvis listens again after each answer (turn **Conversation** off there to stop that). Tap the orb to send early or to interrupt Jarvis, and the close button to end voice mode and let go of the microphone. The phone records, your PC transcribes it with the same local Whisper model as dictation, answers, and speaks the reply in Jarvis's own voice, played on the phone and not on the PC speakers. Dictation must be on in Settings.
@@ -379,7 +379,7 @@ Off by default. A voice speaker in Home Assistant, such as an Echo running open 
 
 ### Web chat (optional)
 
-Off by default. Turn it on in **Settings → Extras → Web chat** and restart Jarvis; the tray's **Chat** then opens it in place of the classic chat. A new chat opens with a greeting above the message box. Use the sidebar to group chats into **projects**. Separate menus choose the reply mode, model and, where available, reasoning effort. Only modes allowed in Settings appear. Codex, Claude and API show **cloud** beside the selected mode. API uses the model configured in Settings.
+Off by default. Turn it on in **Settings → Extras → Web chat** and restart Jarvis; the tray's **Open Chat** then opens it in place of the classic chat. A new chat opens with a greeting above the message box. Use the sidebar to group chats into **projects**. Separate menus choose the reply mode, model and, where available, reasoning effort. Only modes allowed in Settings appear. Codex, Claude and API show **cloud** beside the selected mode. API uses the model configured in Settings.
 
 Chats show the time of each message (full date on hover), sit in Today / Yesterday / Previous 7 days groups, and can be **pinned** to the top from their menu. The search box finds words inside your messages as well as titles, and opening a result jumps to the message. **Edit** any message you sent, or press **Ask again** on the latest reply, and Jarvis answers afresh in place of what followed (the classic chat's Rewind). **Ctrl+K** searches, **Ctrl+N** starts a new chat, **Ctrl+B** hides the chat list, **↑** in an empty message box edits your last message, **Esc** stops a reply and **?** lists the shortcuts. The header says whether Jarvis is online and what it is doing. **Attach** an image (drag it in, paste it, or use the paperclip), a text, code or PDF file, or press **Screenshot** to show Jarvis your screen: the local model reads the file text, or sees the image when it is a vision model, and the active cloud provider receives them with your message. Open **Chat settings** at the bottom of the sidebar for light or dark mode, voice history, keyboard shortcuts and the option to delete all chats and projects.
 
@@ -421,7 +421,7 @@ Check Logs for missing-callback or silent-input warnings. Verify the recording s
 <details>
 <summary><strong>Downloads look paused</strong></summary>
 
-Open **Logs** from the tray. The progress card shows transfer details when available and elapsed waiting time when updates pause. After downloading, loading the model into memory is a separate step.
+Jarvis keeps logs in the background. Open **Help > Logs** from the tray, or turn on **Open Logs at Start-up** in **Settings > General**. The tray can notify you about problems that prevent voice input or stop Jarvis, and about large or slow model downloads. The progress card shows transfer details when available and elapsed waiting time when updates pause. After downloading, loading the model into memory is a separate step.
 
 </details>
 
@@ -505,8 +505,8 @@ Local AI is the default, not a paid upgrade. No cloud AI service is required.
 - **Conversation memory:** stored locally under `~/.local/share/jarvis`.
 - **Sensitive information:** redacted before model context and saved diary entries. The in-memory chat still shows what you typed.
 - **Lists and notes:** stored in the same local database. Never written to logs. Cloud modes can read and change them (and your timers and reminders) while that mode's *Timers, Reminders, Lists and Notes* switch is on, which it is by default; what they read is sent to the chosen provider.
-- **Activity log (opt-in, off by default):** foreground application names, redacted window titles and idle periods, in the same local database. Never sent anywhere unless you allow it for cloud modes, and never written to the diary or logs. Delete it any time from the tray.
-- **Document search (opt-in, off by default):** passages of the documents in the folders you choose, with their file paths and a local embedding of each, in the same local database. Never sent anywhere unless you allow it for cloud modes, and never written to the diary or logs. Delete the index any time from the tray.
+- **Activity log (opt-in, off by default):** foreground application names, redacted window titles and idle periods, in the same local database. Never sent anywhere unless you allow it for cloud modes, and never written to the diary or logs. Delete it any time under **Settings > Privacy**.
+- **Document search (opt-in, off by default):** passages of the documents in the folders you choose, with their file paths and a local embedding of each, in the same local database. Never sent anywhere unless you allow it for cloud modes, and never written to the diary or logs. Delete the index any time under **Settings > Privacy**.
 - **Calendar and email (opt-in, off by default):** read on request from the accounts you add, with read-only sign-ins; a copy of each calendar link is kept next to the database for offline answers (Microsoft and Google calendars are read live, never saved). Passwords, calendar links and sign-ins are in Windows Credential Manager. Never sent to a cloud provider unless you allow it, and never written to the diary or logs.
 - **Phone access (opt-in, off by default):** your PC serves the conversation to phones you pair, over your own network or VPN only, and refuses requests from other web pages. Paired phones are stored as hashed keys next to the database; the phone shares the web chat's conversation, and audio from the phone is only ever held in memory on the PC.
 - **Web chat (opt-in, off by default):** your chats and projects are stored in the same local database as redacted text, served only on this PC's loopback address. Delete one chat from its menu.

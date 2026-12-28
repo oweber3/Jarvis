@@ -1,6 +1,7 @@
 """Line-oriented desktop transport for plain text and terminal download bars."""
 
 import re
+import sys
 import threading
 from dataclasses import dataclass
 
@@ -70,3 +71,45 @@ class LogStream:
 
 def clean_log(text):
     return _ANSI.sub("", text)
+
+
+class _StartupStream:
+    """Copy Python output while leaving the real console or crash stream in place."""
+
+    def __init__(self, stream, emit):
+        self.stream = stream
+        self.capture = LogStream(emit)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, text):
+        self.capture.write(text)
+        if self.stream is not None:
+            self.stream.write(text)
+        return len(text)
+
+    def flush(self):
+        self.capture.flush()
+        if self.stream is not None:
+            self.stream.flush()
+
+
+class StartupLogCapture:
+    """Keep the splash and setup output until the log window is available."""
+
+    def __init__(self):
+        self.lines = []
+        self._streams = {}
+
+    def start(self):
+        for name in ("stdout", "stderr"):
+            stream = _StartupStream(getattr(sys, name), self.lines.append)
+            self._streams[name] = stream
+            setattr(sys, name, stream)
+
+    def stop(self):
+        for name, stream in self._streams.items():
+            setattr(sys, name, stream.stream)
+            stream.capture.flush()
+        self._streams.clear()

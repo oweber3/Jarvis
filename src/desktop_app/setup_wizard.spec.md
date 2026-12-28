@@ -10,7 +10,7 @@ The setup wizard is shown only when **user action is required** — it is not sh
 2. Ollama server is running but required models are missing.
 3. Ollama auto-start timed out (server still unreachable).
 
-An OpenAI-compatible user has opted out of the local Ollama stack, so `should_show_setup_wizard()` returns `False` for them regardless of Ollama state. They can still open the wizard manually from the tray to switch providers.
+An OpenAI-compatible user has opted out of the local Ollama stack, so `should_show_setup_wizard()` returns `False` for them regardless of Ollama state. They can still choose Help > Setup Wizard from the tray to switch providers.
 
 ## Design Principles
 

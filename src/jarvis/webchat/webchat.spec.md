@@ -1,6 +1,6 @@
 # Web Chat Specification
 
-A second chat interface for Jarvis, built on assistant-ui (React, MIT licence) and shown inside the desktop app. It adds a model selector and projects (named groups of chats). The Qt chat window (`src/desktop_app/chat_window.spec.md`) stays; the tray's `Chat` entry opens the web chat while `web_chat_enabled` is on and the Qt chat otherwise.
+A second chat interface for Jarvis, built on assistant-ui (React, MIT licence) and shown inside the desktop app. It adds a model selector and projects (named groups of chats). The Qt chat window (`src/desktop_app/chat_window.spec.md`) stays; the tray's `Open Chat` entry opens the web chat while `web_chat_enabled` is on and the Qt chat otherwise.
 
 ## Principles
 

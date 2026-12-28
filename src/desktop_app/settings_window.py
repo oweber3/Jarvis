@@ -302,6 +302,12 @@ def _build_field_metadata() -> List[FieldMeta]:
       "minute after use instead of keeping them ready. The first reply after a pause is slower.",
       "general", "bool")
 
+    heading("Start-up")
+    f("open_logs_on_startup", "Open Logs at Start-up",
+      "Open the Logs window when you launch the desktop app. Off by default. "
+      "Jarvis collects start-up logs either way, and Help > Logs opens the window.",
+      "general", "bool")
+
     # --- Listening ---
     heading("Microphone")
     f("voice_device", "Microphone",
@@ -568,7 +574,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Updates")
     f("update_check_on_startup", "Check for Updates at Start-up",
       "Off by default. When on, the installed app asks GitHub whether a newer version exists each time it "
-      "starts. When off, nothing is sent until you choose Check for Updates in the tray menu.",
+      "starts. When off, nothing is sent until you choose Help > Check for Updates in the tray menu.",
       "general", "bool")
     heading("Activity log")
     logging = _on("activity_log_enabled")
@@ -576,8 +582,8 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Off by default. When on, Jarvis records which application is in the foreground and its window "
       "title (with emails, tokens and similar secrets removed), and when you are idle, so you can ask "
       "what you were working on. It is stored only in Jarvis's database on this computer. It never records "
-      "keystrokes, screen contents, files, or password managers and private browsing windows. Pause or "
-      "delete it from the tray at any time. Takes effect after Jarvis restarts.",
+      "keystrokes, screen contents, files, or password managers and private browsing windows. Pause "
+      "recording from the tray, or delete the history here. Takes effect after Jarvis restarts.",
       "privacy", "bool")
     f("activity_log_paused", "Paused",
       "Stop recording without turning the log off. Also available from the tray.",
@@ -604,7 +610,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "builds a search index on this computer with your local embedding model, so you can ask what a document "
       "says (\"what did my lease say about pets?\"). The index is stored only in Jarvis's database on this "
       "PC. Hidden folders and files kept only in the cloud (OneDrive online-only files) are never read. "
-      "Indexing runs in the background while Jarvis is idle. Rebuild or delete the index from the tray. "
+      "Indexing runs in the background while Jarvis is idle. Rebuild or delete the index here. "
       "Takes effect after Jarvis restarts.",
       "privacy", "bool")
     f("document_search_folders", "Folders to Index",
@@ -1222,7 +1228,7 @@ def _summary(fm):
 
 def needs_restart(key):
     """The daemon holds startup settings except for the desktop and live controls."""
-    if key in {"appearance", "update_check_on_startup", "wake_overlay_enabled",
+    if key in {"open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
                "gesture_snap_pointer_ring", "activity_log_paused", "reply_mode"}:
         return False
     if key.partition("_")[0] in PROVIDERS and ("_share_" in key or key.endswith("_recent_dialogue_messages")):
@@ -1235,8 +1241,9 @@ class SettingsWindow(QDialog):
     setting_changed = pyqtSignal(dict)
     restart_requested = pyqtSignal()
 
-    def __init__(self, parent=None, *, running=False):
+    def __init__(self, parent=None, *, daemon_owner=None, running=False):
         super().__init__(parent)
+        self._daemon_owner = daemon_owner
         self.setWindowTitle("Jarvis Settings")
         self.setMinimumSize(720, 480)
         self.resize(940, 690)
@@ -1366,6 +1373,8 @@ class SettingsWindow(QDialog):
                 (extra if fm.advanced and category != "advanced" else basic).append(fm)
             for fm in basic:
                 layout.addWidget(self._row(fm))
+                if fm.key in ("activity_log_enabled", "document_search_enabled"):
+                    self._add_privacy_actions(layout, fm.key)
             if section == "Replies":
                 box = QWidget()
                 line = QHBoxLayout(box)
@@ -1482,6 +1491,33 @@ class SettingsWindow(QDialog):
         grid.addWidget(error, 5, 0, 1, 2)
         outer.addWidget(inner)
         return row
+
+    def _add_privacy_actions(self, layout: QVBoxLayout, key: str) -> None:
+        from desktop_app import activity_menu, documents_menu
+
+        def add_button(label, role, callback):
+            button = QPushButton(label)
+            set_role(button, role)
+            button.clicked.connect(callback)
+            layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            self._special[label] = ("privacy", button)
+            return button
+
+        if key == "activity_log_enabled":
+            def delete_activity():
+                if activity_menu.confirm_delete(self):
+                    activity_menu.send_request(self._daemon_owner, "delete")
+
+            add_button("Delete Activity History…", "danger", delete_activity)
+            return
+
+        def change_index(action):
+            if documents_menu.confirm_change(self, action):
+                documents_menu.send_request(self._daemon_owner, action)
+
+        rebuild = add_button("Rebuild Document Index…", "secondary", lambda: change_index("rebuild"))
+        self._rebuild_index = rebuild
+        add_button("Delete Document Index…", "danger", lambda: change_index("delete"))
 
     def _privacy_table(self, layout, fields):
         intro = self._hint("Only the answering provider (OpenAI, Anthropic or your API provider) receives these details. "
@@ -2021,6 +2057,7 @@ class SettingsWindow(QDialog):
         self.use_provider.setText("Use " + label)
         self.use_provider.setVisible(chosen != current)
         self.use_provider.setEnabled(allowed and chosen != current)
+        self._rebuild_index.setEnabled(self._merged.get("document_search_enabled") is True)
         self.notice.setVisible(self._running and bool(self._restart_keys))
 
     def _activate_provider(self):

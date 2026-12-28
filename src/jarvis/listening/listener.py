@@ -36,6 +36,7 @@ from .intent_judge import (
     warm_up_chat_model,
 )
 from ..assistant_state import AssistantState, set_state, replace_state
+from ..desktop_events import DesktopEvent, emit as emit_desktop_event
 from .. import voice_levels
 from ..bridge import modes as reply_modes
 from ..debug import debug_log
@@ -325,7 +326,7 @@ def _print_cuda_unavailable_hint(missing_libs: list[str]) -> None:
     if missing_libs:
         print(f"     Missing: {', '.join(missing_libs)}", flush=True)
     print(
-        "  💡 For GPU acceleration, click 'Reinstall GPU libraries' in the Jarvis tray menu",
+        "  💡 For GPU acceleration, choose Help > Reinstall GPU libraries in the Jarvis tray menu",
         flush=True,
     )
 
@@ -2964,9 +2965,12 @@ class VoiceListener(threading.Thread):
         """Run capture and release Whisper work on every exit path."""
         from ..tools.confirmation import set_result_handler
         set_result_handler(self._deliver_confirmed_result)
+        self._failure_event = DesktopEvent.MICROPHONE_UNAVAILABLE
         try:
             self._run()
         finally:
+            if not self._should_stop:
+                emit_desktop_event(self._failure_event)
             self._microphone_checked.set()
             self._finish_judge()
             set_result_handler(None)
@@ -3107,6 +3111,8 @@ class VoiceListener(threading.Thread):
             threading.Thread(target=self._load_wake_sound, name="wake-sound-load", daemon=True).start()
 
         # Determine and initialise Whisper backend
+        self._failure_event = DesktopEvent.SPEECH_UNAVAILABLE
+        emit_desktop_event(DesktopEvent.WHISPER_PREPARING)
         self._whisper_backend = self._determine_whisper_backend()
         model_name = getattr(self.cfg, "whisper_model", "small")
 
@@ -3348,6 +3354,7 @@ class VoiceListener(threading.Thread):
                 except Exception as e:
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
 
+        emit_desktop_event(DesktopEvent.WHISPER_READY)
         # Wait for LLM probes before announcing "Listening!". A single
         # 60s budget is shared across
         # all warmup threads so a slow/down Ollama can't block us from
@@ -3406,6 +3413,7 @@ class VoiceListener(threading.Thread):
             pass
 
         self._stream_samplerate = self._samplerate
+        self._failure_event = DesktopEvent.MICROPHONE_UNAVAILABLE
         open_error = None
         try:
             channels = self._start_capture(stream_kwargs)
@@ -3438,6 +3446,9 @@ class VoiceListener(threading.Thread):
         # Main audio processing loop
         try:
             self._start_transcription_worker()
+            self._failure_event = DesktopEvent.LISTENER_EXITED
+            if not self._should_stop:
+                emit_desktop_event(DesktopEvent.LISTENER_READY)
 
             # Show ready message only after stream is confirmed active
             wake_word = getattr(self.cfg, "wake_word", "jarvis").lower()

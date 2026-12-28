@@ -313,6 +313,7 @@ def _tray_menu():
     tray.tray_icon = SimpleNamespace(setContextMenu=lambda menu: None)
     tray.is_listening = False
     tray.is_bundled = False
+    tray.face_window = desktop_app.FaceWindow()
     tray.create_menu()
     tray.activity_menu.refresh_from_settings()
     tray.menu._tray = tray

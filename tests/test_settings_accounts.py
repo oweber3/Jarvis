@@ -230,6 +230,9 @@ def test_closing_settings_after_adding_an_account_offers_a_restart_even_when_can
     from desktop_app.app import JarvisSystemTray
 
     class CancelledWindow:
+        def __init__(self, *, daemon_owner):
+            pass
+
         changed_values = {}
         accounts_changed = True
 

@@ -163,6 +163,7 @@ class TestTrayContextMenu:
         tray.tray_icon = SimpleNamespace(setContextMenu=lambda menu: None)
         tray.is_listening = False
         tray.is_bundled = False
+        tray.face_window = app_mod.FaceWindow()
         tray.create_menu()
         assert not tray.menu.styleSheet()
         assert not tray.reply_mode_menu.menu.styleSheet()

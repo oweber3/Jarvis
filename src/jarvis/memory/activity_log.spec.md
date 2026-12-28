@@ -6,7 +6,7 @@ An opt-in, local record of which application was in the foreground and what its 
 
 - Nothing is recorded, hooked or stored until `activity_log_enabled` is true. A fresh install, and every user who never opens the setting, runs none of this code: no thread, no hook, no table is created, and `activityLog` is not in the tool catalogue.
 - Only the foreground application, its redacted window title and idle time are recorded. Never keystrokes, screen contents, clipboard, files, URLs beyond what the title itself says, or process command lines.
-- Core Jarvis never imports `desktop_app`. The tray talks to the daemon through the shared helpers in `memory/activity_runtime.py` (bundled) or stdin lines (subprocess).
+- Core Jarvis never imports `desktop_app`. The desktop app talks to the daemon through the shared helpers in `memory/activity_runtime.py` (bundled) or stdin lines (subprocess).
 - No telemetry and no network use. Activity data never goes into the diary, the knowledge graph, debug logs, the console log, issue reports or a cloud model's context (see Privacy).
 
 ## Layout
@@ -18,7 +18,7 @@ An opt-in, local record of which application was in the foreground and what its 
 | `memory/activity_runtime.py` | `ActivityService` (watcher events to recorder, daily pruning), the process-wide start, stop, pause and delete entry points |
 | `platform/windows/activity.py` | `ForegroundWatcher` (hook thread with its own message loop), `EventGate` (pacing), `foreground_snapshot`, `idle_seconds`. OS functions only |
 | `tools/builtin/activity_log.py` | The `activityLog` tool |
-| `desktop_app/activity_menu.py` | Tray items and the request path to the daemon |
+| `desktop_app/activity_menu.py` | Tray pause item and the request path from the tray and Settings |
 
 ## What is recorded
 
@@ -59,10 +59,10 @@ Paths, process IDs, window handles and command lines are never stored.
 - **Delete all** removes every row, including the open session (recording then carries on from the next observation). The connection uses `secure_delete`, and the write-ahead log is truncated afterwards, so deleted titles do not remain readable in the database file. It works whether or not recording is running.
 - Turning the log off stops recording at the next start. Existing history stays until deleted or pruned.
 
-## Tray
+## Desktop controls
 
-- `Pause Activity Log`: a checkable item that follows `activity_log_paused`. Disabled, with a pointer to Settings, while the log is off.
-- `Delete Activity History…`: asks for confirmation in a dialog that says what is deleted and that it cannot be undone, with No as the default. Available even while the log is off, so old history can still be removed.
+- `Pause Activity Log`: a checkable item that follows `activity_log_paused`. Shown only while the log is enabled.
+- `Delete Activity History…`, beside Record Activity in Settings > Privacy: asks for confirmation in a dialog that says what is deleted and that it cannot be undone, with No as the default. Available even while the log is off, so old history can still be removed.
 - Both only request the change: bundled mode calls `jarvis.daemon.set_activity_paused` and `delete_activity_history` on a worker thread; subprocess mode writes `__ACTIVITY__:{"action": "pause" | "resume" | "delete"}` to the daemon's stdin; with no daemon running the stored setting or the database is changed directly. The menu reads the stored state each time it opens.
 - The pause switch sends a pause or resume request. Privacy changes take effect on the next request for that provider.
 - Voice and text cannot pause, resume or delete: the `activityLog` tool is read only.
@@ -126,5 +126,5 @@ Automated tests (screen-free) assert:
 - Tool: registration only when enabled on Windows, results, redaction, input errors, the turn mark, no sensitive text in logs.
 - Cloud boundary: withheld from the Codex and Claude snapshots by default and for any value other than a real `true`; offered to both when on; a call for the withheld tool is refused; turns that quoted it are left out of the shared recent dialogue unless sharing is on; with sharing on, a cloud reply whose request carried them stays out of the diary and the console log, and one whose request did not (nothing shared, or only an old local tool result) reaches the diary.
 - Diary and console: private messages stay in the hot window but out of pending diary chunks, across restores; a private reply is not printed; the mark covers one turn and a stale mark is cleared at the start of the next request; a follow-up answered from carried-over activity data is private and its debug logs carry sizes only.
-- Desktop: tray items, confirmation default, request paths, Settings rows, menu wiring.
+- Desktop: tray pause item, Settings actions, confirmation default and request paths.
 - Evals (`evals/test_activity_log.py`, live model): "What was I working on yesterday afternoon?" against a seeded database chooses the tool, builds the right range, answers from the aggregates only and stays out of the diary; unrelated requests never touch the log.

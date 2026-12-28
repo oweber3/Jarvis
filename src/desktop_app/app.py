@@ -70,8 +70,10 @@ from desktop_app.themes import (
     set_role,
 )
 from desktop_app.repository import issue_report_url
-from desktop_app.log_output import LogStream, clean_log, parse_progress
+from desktop_app.log_output import LogStream, StartupLogCapture, clean_log, parse_progress
 from desktop_app.face_widget import FaceWindow
+from desktop_app.tray_notifications import TrayNotifications
+from jarvis.desktop_events import DesktopEvent, PREFIX as DESKTOP_EVENT_PREFIX
 
 
 _LOG_SEPARATOR = "─" * 50
@@ -1356,6 +1358,13 @@ def acquire_single_instance_lock() -> bool:
 class LogSignals(QObject):
     """Signals for thread-safe log updates."""
     new_log = pyqtSignal(str)
+    daemon_log = pyqtSignal(str, object)
+
+
+def _publish_daemon_line(signals, line: str, source) -> None:
+    if DESKTOP_EVENT_PREFIX not in line:
+        signals.new_log.emit(line)
+    signals.daemon_log.emit(line, source)
 
 
 class LogViewerWindow(QMainWindow):
@@ -1427,6 +1436,7 @@ class LogViewerWindow(QMainWindow):
         self._download_times = {}
         # Once cleared, the log no longer starts with the start-up section (see report_safe_log).
         self._cleared = False
+        self._report_start = 0
         self._last_progress_at = 0.0
         self._progress_detail = ""
         self._progress_timer = QTimer(self)
@@ -1513,6 +1523,12 @@ class LogViewerWindow(QMainWindow):
                     self.download_detail.setText(self._progress_detail + " · See details below")
             self._append_event(line)
 
+    def append_desktop_startup(self, lines: list[str]) -> None:
+        """Show local setup output outside the reportable daemon log."""
+        for line in lines:
+            self._append_event(line.rstrip("\r\n"))
+        self._report_start = len(self.log_display.toPlainText())
+
     def _append_event(self, line):
         cursor = self.log_display.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
@@ -1568,6 +1584,7 @@ class LogViewerWindow(QMainWindow):
         """Clear all logs."""
         self.log_display.clear()
         self._cleared = True
+        self._report_start = 0
         self._downloads.clear()
         self._download_times.clear()
         self._progress_timer.stop()
@@ -1586,7 +1603,8 @@ class LogViewerWindow(QMainWindow):
             version = "unknown"
 
         # The log window shows the conversation; the report carries the start-up section and the shape of the rest.
-        redacted_logs = report_safe_log(self.log_display.toPlainText(), start_up=not self._cleared)
+        report_input = self.log_display.toPlainText()[self._report_start:]
+        redacted_logs = report_safe_log(report_input, start_up=not self._cleared)
         if not self.download_card.isHidden():
             percentage = f"{self.download_bar.value()}% · " if self.download_bar.maximum() else ''
             redacted_logs += scrub_secrets(
@@ -2014,7 +2032,7 @@ class DaemonThread(KeepAliveWorker):
 
         try:
             # Redirect stdout/stderr to capture logs
-            log_writer = LogStream(self.log_signals.new_log.emit)
+            log_writer = LogStream(lambda line: _publish_daemon_line(self.log_signals, line, self))
             sys_module.stdout = log_writer
             sys_module.stderr = log_writer
 
@@ -2088,7 +2106,6 @@ class JarvisSystemTray:
         # Create log viewer window (hidden by default)
         self.log_viewer = LogViewerWindow()
         self.log_signals = LogSignals()
-        self.log_signals.new_log.connect(self.log_viewer.append_log)
 
         # Create memory viewer window (hidden by default)
         self.memory_viewer = MemoryViewerWindow()
@@ -2172,6 +2189,7 @@ class JarvisSystemTray:
 
         # Create system tray icon
         self.tray_icon = QSystemTrayIcon()
+        self._connect_tray_notifications()
         self.update_icon()
 
         # Create context menu
@@ -2309,118 +2327,69 @@ class JarvisSystemTray:
 
     def create_menu(self) -> None:
         """Create the system tray context menu."""
+        from desktop_app import activity_menu
+        from desktop_app.reply_mode_menu import ReplyModeMenu
+
         self.menu = QMenu()
         apply_theme(self.menu)
 
-        # View logs action
-        self.logs_action = QAction(line_icon("logs"), "View Logs")
-        self.logs_action.triggered.connect(self.show_log_viewer)
-        self.menu.addAction(self.logs_action)
+        def add_action(menu, label, icon, callback):
+            action = QAction(line_icon(icon), label, menu)
+            action.setMenuRole(QAction.MenuRole.NoRole)
+            action.triggered.connect(callback)
+            menu.addAction(action)
+            return action
 
-        # Memory viewer action
-        self.memory_action = QAction(line_icon("memory"), "Memory Viewer")
-        self.memory_action.triggered.connect(self.show_memory_viewer)
-        self.menu.addAction(self.memory_action)
+        def add_submenu(label, icon):
+            menu = QMenu(label, self.menu)
+            apply_theme(menu)
+            menu.setIcon(line_icon(icon))
+            self.menu.addMenu(menu)
+            return menu
 
-        # Dictation history action
-        self.dictation_history_action = QAction(line_icon("microphone"), "Dictation History")
-        self.dictation_history_action.triggered.connect(self.show_dictation_history)
-        self.menu.addAction(self.dictation_history_action)
+        self.status_action = QAction(self.menu)
+        self.status_action.setEnabled(False)
+        self.menu.addAction(self.status_action)
+        self.toggle_action = QAction(self.menu)
+        self.toggle_action.triggered.connect(self.toggle_listening)
+        self.menu.addAction(self.toggle_action)
+        self._show_listening_state(self.is_listening)
 
-        # Chat window action
-        self.chat_action = QAction(line_icon("chat"), "Chat")
-        self.chat_action.triggered.connect(self.show_chat)
-        self.menu.addAction(self.chat_action)
+        self.activity_menu = activity_menu.ActivityMenu(self.menu)
+        self.activity_menu.pause_toggled.connect(
+            lambda paused: activity_menu.send_request(self, "pause" if paused else "resume"))
+        self.menu.addAction(self.activity_menu.pause_action)
+        self.menu.aboutToShow.connect(self.activity_menu.refresh_from_settings)
+        self.activity_menu.refresh_from_settings()
+        self.menu.addSeparator()
 
-        # Phone access: pair phones and manage paired ones
-        self.phone_access_action = QAction(line_icon("phone"), "Phone Access")
-        self.phone_access_action.triggered.connect(self.show_phone_access)
-        self.menu.addAction(self.phone_access_action)
-
-        # Face window action
-        self.face_action = QAction(line_icon("orb"), "Show Face")
-        self.face_action.triggered.connect(self.show_face_window)
-        self.menu.addAction(self.face_action)
-
-        # Reply mode submenu: local, ChatGPT (Codex) or Claude, among the modes allowed in Settings
-        from desktop_app.reply_mode_menu import ReplyModeMenu
+        add_action(self.menu, "Open Chat", "chat", self.show_chat)
+        self.face_action = add_action(self.menu, "", "orb", self.toggle_face_window)
+        self.face_window.visibility_changed.connect(self._label_face_action)
+        self._label_face_action(self.face_window.isVisible())
         self.reply_mode_menu = ReplyModeMenu()
         self.reply_mode_menu.mode_requested.connect(self.request_reply_mode)
         self.menu.addMenu(self.reply_mode_menu.menu)
-
-        # Opt-in activity log: pause recording, or delete the recorded history after confirming
-        from desktop_app import activity_menu
-        self.activity_menu = activity_menu.ActivityMenu()
-        self.activity_menu.pause_toggled.connect(
-            lambda paused: activity_menu.send_request(self, "pause" if paused else "resume"))
-        self.activity_menu.delete_confirmed.connect(lambda: activity_menu.send_request(self, "delete"))
-        self.menu.aboutToShow.connect(self.activity_menu.refresh_from_settings)
-        self.activity_menu.add_to(self.menu)
-
-        # Opt-in document search: rebuild the index, or delete it after confirming
-        from desktop_app import documents_menu
-        self.documents_menu = documents_menu.DocumentsMenu()
-        self.documents_menu.rebuild_requested.connect(lambda: documents_menu.send_request(self, "rebuild"))
-        self.documents_menu.delete_confirmed.connect(lambda: documents_menu.send_request(self, "delete"))
-        self.menu.aboutToShow.connect(self.documents_menu.refresh_from_settings)
-        self.documents_menu.add_to(self.menu)
-
-        # Setup wizard action
-        self.setup_wizard_action = QAction(line_icon("sliders"), "Setup Wizard")
-        self.setup_wizard_action.triggered.connect(self.show_setup_wizard)
-        self.menu.addAction(self.setup_wizard_action)
-
-        # Settings action
-        self.settings_action = QAction(line_icon("gear"), "Settings")
-        self.settings_action.triggered.connect(self.show_settings)
-        self.menu.addAction(self.settings_action)
-
-        # Runtime diagnostics action
-        self.runtime_status_action = QAction(line_icon("pulse"), "Runtime Status")
-        self.runtime_status_action.triggered.connect(self.show_runtime_status)
-        self.menu.addAction(self.runtime_status_action)
-
-        # Check for updates action
-        self.check_updates_action = QAction(line_icon("refresh"), "Check for Updates")
-        self.check_updates_action.triggered.connect(lambda: self.check_for_updates(show_no_update_dialog=True))
-        self.menu.addAction(self.check_updates_action)
-
-        # Reinstall GPU libraries (Windows + NVIDIA only). Only added when
-        # the bundled install script is present and an NVIDIA driver was
-        # detected; otherwise the action would be a dead button.
-        self._maybe_add_cuda_recovery_action()
-
         self.menu.addSeparator()
 
-        # Open directories actions
-        self.open_config_action = QAction(line_icon("folder"), "Open Config Directory")
-        self.open_config_action.triggered.connect(self.open_config_directory)
-        self.menu.addAction(self.open_config_action)
+        history = add_submenu("History", "memory")
+        add_action(history, "Memory", "memory", self.show_memory_viewer)
+        add_action(history, "Dictation History", "microphone", self.show_dictation_history)
+        add_action(self.menu, "Phone Access…", "phone", self.show_phone_access)
+        self.settings_action = add_action(self.menu, "Settings…", "gear", self.show_settings)
 
-        self.open_data_action = QAction(line_icon("database"), "Open Data Directory")
-        self.open_data_action.triggered.connect(self.open_data_directory)
-        self.menu.addAction(self.open_data_action)
-
-        self.menu.addSeparator()
-
-        # Toggle listening action
-        self.toggle_action = QAction()
-        self.toggle_action.triggered.connect(self.toggle_listening)
-        self.menu.addAction(self.toggle_action)
-
-        # Status action (non-clickable)
-        self.status_action = QAction()
-        self.status_action.setEnabled(False)
-        self.menu.addAction(self.status_action)
-        self._show_listening_state(False)
+        help_menu = add_submenu("Help", "info")
+        add_action(help_menu, "Logs", "logs", self.show_log_viewer)
+        add_action(help_menu, "Runtime Status", "pulse", self.show_runtime_status)
+        add_action(help_menu, "Check for Updates", "refresh",
+                   lambda: self.check_for_updates(show_no_update_dialog=True))
+        add_action(help_menu, "Setup Wizard", "sliders", self.show_setup_wizard)
+        add_action(help_menu, "Open Config Folder", "folder", self.open_config_directory)
+        add_action(help_menu, "Open Data Folder", "database", self.open_data_directory)
+        self._maybe_add_cuda_recovery_action(help_menu)
 
         self.menu.addSeparator()
-
-        # Quit action
-        self.quit_action = QAction(line_icon("power"), "Quit")
-        self.quit_action.triggered.connect(self.quit_app)
-        self.menu.addAction(self.quit_action)
-
+        self.quit_action = add_action(self.menu, "Quit Jarvis", "power", self.quit_app)
         self.tray_icon.setContextMenu(self.menu)
 
     def _show_listening_state(self, listening: bool) -> None:
@@ -2428,16 +2397,44 @@ class JarvisSystemTray:
         if listening:
             self.toggle_action.setText("Stop Listening")
             self.toggle_action.setIcon(line_icon("stop"))
-            self.status_action.setText("Status: Listening")
+            self.status_action.setText("Listening")
             self.status_action.setIcon(line_icon("dot", "success_light"))
         else:
             self.toggle_action.setText("Start Listening")
             self.toggle_action.setIcon(line_icon("play"))
-            self.status_action.setText("Status: Stopped")
+            self.status_action.setText("Stopped")
             self.status_action.setIcon(line_icon("dot", "text_muted"))
 
-    def _maybe_add_cuda_recovery_action(self) -> None:
-        """Add the GPU-libraries reinstall action to the tray menu, when applicable."""
+    def _connect_tray_notifications(self) -> None:
+        def logs_visible():
+            return self.log_viewer.isVisible() and not self.log_viewer.isMinimized()
+
+        self._notifications = TrayNotifications(self.tray_icon, self.show_log_viewer, logs_visible)
+        self.log_signals.new_log.connect(self.log_viewer.append_log)
+        self.log_signals.daemon_log.connect(self._on_daemon_output, Qt.ConnectionType.QueuedConnection)
+
+    def _on_daemon_output(self, line: str, source) -> None:
+        current = self.daemon_thread if self.is_bundled else self.daemon_process
+        if source is not current or not self.is_listening or self._daemon_stop_expected:
+            return
+        _, prefix, code = line.partition(DESKTOP_EVENT_PREFIX)
+        if not prefix:
+            self._notifications.observe_log(line)
+            return
+        try:
+            event = DesktopEvent(code.strip())
+        except ValueError:
+            return
+        if event == DesktopEvent.LISTENER_READY:
+            self._show_listening_state(True)
+        elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
+                       DesktopEvent.LISTENER_EXITED):
+            self.status_action.setText("Listening unavailable")
+            self.status_action.setIcon(line_icon("dot", "warning_light"))
+        self._notifications.milestone(event)
+
+    def _maybe_add_cuda_recovery_action(self, help_menu: QMenu) -> None:
+        """Offer GPU library recovery under Help when available."""
         try:
             from desktop_app.cuda_recovery import cuda_recovery_action
         except Exception as e:
@@ -2455,11 +2452,11 @@ class JarvisSystemTray:
         if action_spec is None:
             return
 
-        self.cuda_recovery_action = QAction(line_icon("chip"), action_spec.label)
+        self.cuda_recovery_action = QAction(line_icon("chip"), action_spec.label, help_menu)
         self.cuda_recovery_action.triggered.connect(
             lambda: self._run_cuda_recovery(action_spec)
         )
-        self.menu.addAction(self.cuda_recovery_action)
+        help_menu.addAction(self.cuda_recovery_action)
 
     def _run_cuda_recovery(self, action_spec: "CudaRecoveryAction") -> None:
         """Confirm with the user, then launch the recovery script with UAC."""
@@ -2532,7 +2529,7 @@ class JarvisSystemTray:
         from desktop_app.settings_window import SettingsWindow
         from PyQt6.QtWidgets import QMessageBox
 
-        dialog = SettingsWindow()
+        dialog = SettingsWindow(daemon_owner=self)
         result = dialog.exec()
 
         if result == QDialog.DialogCode.Accepted and self.is_listening:
@@ -2716,22 +2713,19 @@ class JarvisSystemTray:
                 show_update_error_dialog(str(e))
 
     def show_launch_windows(self) -> None:
-        """Open the log viewer and face window once at app launch.
-
-        Starting or stopping the assistant never changes window visibility
-        (start_daemon/stop_daemon leave it untouched), so the
-        launch windows are opened here explicitly instead of inside
-        start_daemon.
-        """
-        self.log_viewer.show()
-        self.log_viewer.raise_()
-        self.log_viewer.activateWindow()
+        """Open the face and optionally the log viewer when the app launches."""
+        from jarvis.config import read_config_file
+        if read_config_file().get("open_logs_on_startup") is True:
+            self.show_log_viewer()
         self.face_window.show()
         self.face_window.raise_()
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
-        self.log_viewer.show()
+        if self.log_viewer.isMinimized():
+            self.log_viewer.showNormal()
+        else:
+            self.log_viewer.show()
         self.log_viewer.raise_()
         self.log_viewer.activateWindow()
 
@@ -2861,9 +2855,18 @@ class JarvisSystemTray:
         except Exception as e:
             debug_log(f"failed to connect dictation history: {e}", "desktop")
 
-    def show_face_window(self) -> None:
-        """Show the face window and bring it to front."""
-        self.face_window.show()
+    def _label_face_action(self, visible: bool) -> None:
+        self.face_action.setText("Hide Jarvis" if visible else "Show Jarvis")
+
+    def toggle_face_window(self) -> None:
+        """Show and raise the face window, or hide it if it is visible."""
+        if self.face_window.isMinimized():
+            self.face_window.showNormal()
+        elif self.face_window.isVisible():
+            self.face_window.hide()
+            return
+        else:
+            self.face_window.show()
         self.face_window.raise_()
         self.face_window.activateWindow()
 
@@ -2886,12 +2889,8 @@ class JarvisSystemTray:
         except Exception as e:
             debug_log(f"failed to open {directory_name} directory: {type(e).__name__}", "desktop")
             self.log_signals.new_log.emit(f"❌ Failed to open {directory_name} directory: {str(e)}\n")
-            self.tray_icon.showMessage(
-                f"Error Opening {directory_name} Directory",
-                f"Failed to open directory: {str(e)}",
-                QSystemTrayIcon.MessageIcon.Warning,
-                3000
-            )
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.warning(None, "Couldn’t open folder", "Open Help > Logs for details.")
 
     def open_config_directory(self) -> None:
         """Open the configuration directory in the system file manager."""
@@ -3004,6 +3003,7 @@ class JarvisSystemTray:
     def start_daemon(self) -> None:
         """Start the Jarvis daemon."""
         self._daemon_stop_expected = False
+        self._notifications.reset_downloads()
         self._refresh_web_chat_setting()
         self._set_chat_daemon_status("starting")
         try:
@@ -3149,7 +3149,7 @@ class JarvisSystemTray:
                 # Start log reader thread
                 log_thread = threading.Thread(
                     target=self._read_daemon_logs,
-                    kwargs={"relay": self._confirm_relay},
+                    args=(_proc, self._confirm_relay),
                     daemon=True
                 )
                 log_thread.start()
@@ -3158,15 +3158,10 @@ class JarvisSystemTray:
 
             self.is_listening = True
             self._show_listening_state(True)
+            self.status_action.setText("Starting…")
+            self.status_action.setIcon(line_icon("dot", "text_muted"))
             self.update_icon()
             self._set_chat_daemon_status("running")
-
-            self.tray_icon.showMessage(
-                "Jarvis Started",
-                "Voice assistant is now listening",
-                QSystemTrayIcon.MessageIcon.Information,
-                2000
-            )
 
             debug_log("daemon started from desktop app", "desktop")
 
@@ -3175,12 +3170,7 @@ class JarvisSystemTray:
             self._chat_submit_fn = None
             self._set_chat_daemon_status("crashed")
             self.log_signals.new_log.emit(f"❌ Failed to start: {str(e)}\n{traceback.format_exc()}\n")
-            self.tray_icon.showMessage(
-                "Error Starting Jarvis",
-                f"Failed to start: {str(e)}",
-                QSystemTrayIcon.MessageIcon.Critical,
-                3000
-            )
+            self._notifications.problem("start_failed")
 
     def _on_daemon_finished(self) -> None:
         """Called when daemon thread finishes."""
@@ -3191,6 +3181,7 @@ class JarvisSystemTray:
             pass
         if self.is_listening:
             status = "stopped" if self._daemon_stop_expected else "crashed"
+            self._notifications.reset_downloads()
             self.is_listening = False
             self._chat_submit_fn = None
             self._show_listening_state(False)
@@ -3201,6 +3192,9 @@ class JarvisSystemTray:
             # Reset face to asleep so it doesn't look ready while daemon is down
             self._set_face_asleep()
             self._show_configured_reply_mode()
+            if status == "crashed":
+                debug_log("daemon thread ended unexpectedly", "desktop")
+                self._notifications.problem("daemon_exited")
 
     def _show_configured_reply_mode(self) -> None:
         """With no daemon running, the menu and badges show the start-up mode from Settings."""
@@ -3210,24 +3204,20 @@ class JarvisSystemTray:
         except Exception as exc:
             debug_log(f"reply mode state unavailable: {exc}", "desktop")
 
-    def _read_daemon_logs(self, relay=None) -> None:
+    def _read_daemon_logs(self, process, relay) -> None:
         """Read logs from daemon subprocess in a background thread.
 
-        ``relay`` is the confirmation relay of the daemon being read (the current one by default), so
-        a request from a daemon that has since been replaced never reaches the new daemon's relay.
+        The process and confirmation relay belong to this reader for its whole lifetime.
         """
-        if not self.daemon_process or not self.daemon_process.stdout:
+        if not process.stdout:
             return
 
         from jarvis.daemon import CHAT_IPC_PREFIX, WEB_CHAT_EVENT_PREFIX
         from jarvis.tools.confirmation_pipe import CONFIRM_IPC_PREFIX
 
-        if relay is None:
-            relay = getattr(self, "_confirm_relay", None)
-        process = self.daemon_process
         try:
             while True:
-                line = self.daemon_process.stdout.readline()
+                line = process.stdout.readline()
                 if not line:
                     # EOF - process has ended
                     debug_log("log reader: EOF reached, daemon stdout closed", "desktop")
@@ -3257,7 +3247,7 @@ class JarvisSystemTray:
                     get_jarvis_state().set_state(face_state)
                 self._on_reply_mode_ipc_line(line)
                 if _should_emit_as_log(line):
-                    self.log_signals.new_log.emit(line)
+                    _publish_daemon_line(self.log_signals, line, process)
         except Exception as e:
             debug_log(f"log reader error: {e}", "desktop")
             self.log_signals.new_log.emit(f"⚠️ Log reader error: {e}\n")
@@ -3337,6 +3327,7 @@ class JarvisSystemTray:
         proc = self.daemon_process
         try:
             self._daemon_stop_expected = True
+            self._notifications.reset_downloads()
             self._set_chat_daemon_status("stopping")
             if self.is_bundled and thread:
                 # When running in a QThread, use the stop flag for graceful shutdown
@@ -3547,13 +3538,6 @@ class JarvisSystemTray:
             self._set_face_asleep()
             self._show_configured_reply_mode()
 
-            self.tray_icon.showMessage(
-                "Jarvis Stopped",
-                "Voice assistant is no longer listening",
-                QSystemTrayIcon.MessageIcon.Information,
-                2000
-            )
-
             self.log_signals.new_log.emit("⏸️ Jarvis daemon stopped\n")
             debug_log("daemon stopped from desktop app", "desktop")
 
@@ -3580,13 +3564,6 @@ class JarvisSystemTray:
             if self.daemon_thread.isFinished() and self.is_listening:
                 # Thread has terminated
                 self._on_daemon_finished()
-                self.tray_icon.showMessage(
-                    "Jarvis Stopped",
-                    "Voice assistant process ended unexpectedly",
-                    QSystemTrayIcon.MessageIcon.Warning,
-                    3000
-                )
-                debug_log("daemon thread ended unexpectedly", "desktop")
         elif self.daemon_process:
             # Check if process is still alive
             poll = self.daemon_process.poll()
@@ -3595,6 +3572,7 @@ class JarvisSystemTray:
                 self.daemon_process = None
                 self._chat_submit_fn = None
                 if self.is_listening:
+                    self._notifications.reset_downloads()
                     self.is_listening = False
                     self._show_listening_state(False)
                     self.update_icon()
@@ -3603,13 +3581,8 @@ class JarvisSystemTray:
                     self._set_face_asleep()
                     self._show_configured_reply_mode()
 
-                    self.tray_icon.showMessage(
-                        "Jarvis Stopped",
-                        "Voice assistant process ended unexpectedly",
-                        QSystemTrayIcon.MessageIcon.Warning,
-                        3000
-                    )
-
+                    self.log_signals.new_log.emit("⚠️ Jarvis daemon exited unexpectedly\n")
+                    self._notifications.problem("daemon_exited")
                     debug_log("daemon process ended unexpectedly", "desktop")
 
     def quit_app(self, skip_diary: bool = False) -> None:
@@ -3952,12 +3925,6 @@ def main() -> int:
     # Register clean exit handler
     atexit.register(mark_session_clean_exit)
 
-    print("Starting Jarvis Desktop App...", flush=True)
-    print(f"Python executable: {sys.executable}", flush=True)
-    print(f"Working directory: {os.getcwd()}", flush=True)
-    print(f"__file__: {__file__}", flush=True)
-    print(flush=True)
-
     # Set up signal handlers for clean shutdown
     import signal
     tray_instance = None
@@ -3972,7 +3939,14 @@ def main() -> int:
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
+    startup_logs = StartupLogCapture()
+    startup_logs.start()
     try:
+        print("🚀 Starting Jarvis Desktop App...", flush=True)
+        print(f"  🐍 Python executable: {sys.executable}", flush=True)
+        print(f"  📂 Working directory: {os.getcwd()}", flush=True)
+        print(f"  📄 App module: {__file__}", flush=True)
+        print(flush=True)
         print("Creating QApplication...", flush=True)
         from PyQt6.QtWidgets import QApplication
         from PyQt6.QtCore import QTimer
@@ -4327,26 +4301,15 @@ def main() -> int:
         # Always auto-start listening
         splash.set_status("Starting voice assistant...")
         print("🚀 Auto-starting Jarvis listener...", flush=True)
+        startup_logs.stop()
+        tray_instance.log_viewer.append_desktop_startup(startup_logs.lines)
+        startup_logs.lines.clear()
         tray_instance.start_daemon()
 
         # Close splash screen
         splash.close_splash()
 
-        # Open the log and face windows once at launch. start_daemon and
-        # stop_daemon never change window visibility (the tray menu's
-        # View Logs / Show Face actions are the only controls after this),
-        # so the launch windows are opened here explicitly.
         tray_instance.show_launch_windows()
-
-        if crash_log_file:
-            # Show notification with log file location
-            from PyQt6.QtWidgets import QSystemTrayIcon
-            tray_instance.tray_icon.showMessage(
-                "Jarvis Started",
-                f"Crash logs available at:\n{crash_log_file}",
-                QSystemTrayIcon.MessageIcon.Information,
-                3000
-            )
 
         print("Starting event loop...", flush=True)
         return tray_instance.run()
@@ -4374,6 +4337,8 @@ def main() -> int:
             pass
 
         return 1
+    finally:
+        startup_logs.stop()
 
 
 if __name__ == "__main__":
