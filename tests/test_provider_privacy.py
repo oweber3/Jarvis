@@ -1,5 +1,6 @@
 """The recipient of each request determines the private sources it can see."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,18 @@ def path(tmp_path, monkeypatch):
     file = tmp_path / "config.json"
     monkeypatch.setenv("JARVIS_CONFIG_PATH", str(file))
     return file
+
+
+def test_published_example_exposes_current_settings_and_grants_no_private_access(path):
+    example = Path(__file__).resolve().parents[1] / "examples" / "config.json"
+    data = json.loads(example.read_text(encoding="utf-8"))
+    assert data.keys() == config.export_example_config().keys()
+    path.write_text(json.dumps(data), encoding="utf-8")
+    cfg = config.load_settings()
+    for mode in MODES:
+        for source in SOURCES:
+            key = f"{mode}_share_{source}"
+            assert data[key] is False and getattr(cfg, key) is False
 
 
 @pytest.mark.parametrize("source", SOURCES)
