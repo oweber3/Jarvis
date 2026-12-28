@@ -12,11 +12,13 @@ The summariser prompt is the only write-time defence. There is no post-process s
 
 ## Core Behaviour
 
-- Input: every pending conversation chunk, sent in batches of at most 10 (`DIARY_BATCH_CHUNKS`), each batch with the same day's summary so far (the stored one for the first batch, the previous batch's result after that).
-- Output: a free-form summary (≤ 200 words) and 3–5 comma-separated topic keywords.
-- Storage: one row per `(date_utc, source_app)` in `conversation_summaries`, updated in place after each batch so the row keeps its ID, its FTS entry and its embedding.
+- Each eligible turn belongs to its own local calendar day, including when a pass runs after midnight. The database column is named `date_utc`. Existing dates are preserved. The write timestamp `ts_utc` remains UTC.
+- The memory layer serialises writers per diary from the pending snapshot through reading, summarising, storing and updating the graph. File-backed diaries share an empty `.diary.lock` file across the daemon and viewer. Acquire it outside the query, dialogue and database locks. Maintenance reads each row again under the lock and releases it before yielding progress. Deletion takes the same lock.
+- Redact pending chunks, exclude private turns and process consecutive local days in order, at most 10 chunks per call (`DIARY_BATCH_CHUNKS`). Each call includes the same day's summary so far. Debug messages report counts only.
+- Ask for one JSON object with a non-empty multiline `summary` string (up to 200 words requested) and a non-empty `topics` array of strings (3 to 5 requested). Request the schema on Ollama and OpenAI-compatible servers. A rejected schema permits one prompt-only JSON request within the same timeout. Use a completed stream, temperature zero and a 768-token limit. Reject cut-off or malformed answers, even a complete-looking object with a length stop.
+- Store one row per `(date_utc, source_app)`, updated in place after each complete batch. The row keeps its ID and FTS entry. Advance the saved cursor only through committed batches. A failed batch leaves the stored summary intact and its turns pending in memory.
 - Embedding: the concatenation of summary + topics is embedded and stored for vector retrieval whenever the database has a vector store (sqlite-vss, FAISS or the Python fallback), one embedding per summary. Each batch's summary is embedded before it is stored and the two are stored together; when no embedding is available the old one is removed, so a stored embedding always matches the stored text.
-- Time budget: the shutdown flush bounds the whole pass (`SHUTDOWN_DIARY_TIMEOUT_SEC`, every batch, embedding and the graph update together). No batch starts once it is spent and each call gets at most what is left; unsummarised turns stay pending.
+- Time budget: the shutdown flush bounds the whole pass (`SHUTDOWN_DIARY_TIMEOUT_SEC`, lock wait, every batch, embedding and the graph update together). No batch starts once it is spent and each call gets at most what is left; unsummarised turns stay pending.
 - LLM failure is non-fatal: the summariser returns `(None, None)` and no further batch is sent. Chunks whose batch was stored are marked saved; the rest stay pending for the next cycle.
 
 ## Hygiene Rules

@@ -39,7 +39,7 @@ class TestSummariserForbidsDeflectionNarration:
 
         def fake_call(cfg, system_prompt, user_prompt, **kwargs):
             captured['system_prompt'] = system_prompt
-            return "SUMMARY: x\nTOPICS: a, b"
+            return '{"summary":"x","topics":["a","b"]}'
 
         with patch('jarvis.memory.conversation._direct_llm', side_effect=fake_call):
             generate_conversation_summary(

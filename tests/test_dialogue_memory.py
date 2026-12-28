@@ -224,7 +224,7 @@ class TestDiaryRedaction:
         mock_summary.return_value = ("Daily summary", ["topic1", "topic2"])
         
         # Mock database
-        mock_db = Mock()
+        mock_db = Mock(db_path=":memory:")
         mock_db.get_conversation_summary.return_value = None
         mock_db.upsert_conversation_summary.return_value = 1
         
@@ -268,7 +268,7 @@ class TestDiaryRedaction:
         mock_summary.return_value = ("Daily summary", ["topic1", "topic2"])
         
         # Mock database
-        mock_db = Mock()
+        mock_db = Mock(db_path=":memory:")
         mock_db.get_conversation_summary.return_value = None
         mock_db.upsert_conversation_summary.return_value = 1
         
@@ -580,11 +580,13 @@ class TestDialogueMemoryEdgeCases:
         chunks_snapshot, _ = dm.get_pending_chunks_with_snapshot()
         assert chunks_simple == chunks_snapshot
 
-    @patch('src.jarvis.memory.conversation.update_daily_conversation_summary')
+    @patch('src.jarvis.memory.conversation.generate_conversation_summary')
     def test_update_diary_preserves_new_messages_during_slow_llm(self, mock_summary):
         """Integration test: messages arriving during slow LLM call are preserved."""
         dm = DialogueMemory(inactivity_timeout=0.1)
-        mock_db = Mock()
+        mock_db = Mock(db_path=":memory:", can_store_embeddings=False)
+        mock_db.upsert_conversation_summary.return_value = 123
+        mock_db.get_conversation_summary.return_value = None
 
         # Add initial messages
         dm.add_message("user", "Initial message")
@@ -594,9 +596,8 @@ class TestDialogueMemoryEdgeCases:
         def slow_summary(*args, **kwargs):
             # Simulate user sending new message during LLM call
             dm.add_message("user", "Message during LLM call")
-            return 123  # Return summary ID
+            return "Initial conversation", "chat"
 
-        mock_summary.return_value = 123
         mock_summary.side_effect = slow_summary
 
         # Wait for inactivity timeout

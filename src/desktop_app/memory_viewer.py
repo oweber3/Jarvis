@@ -18,6 +18,7 @@ from flask import Flask, jsonify, request, Response
 from jarvis.config import load_settings
 from jarvis.debug import debug_log
 from jarvis.memory.db import delete_summary_rows
+from jarvis.memory.diary_lock import diary_writer
 from jarvis.memory.graph import FIXED_BRANCH_IDS, GraphMemoryStore
 from jarvis.utils.local_guard import refusal
 
@@ -303,8 +304,10 @@ def delete_memory(memory_id: int) -> Response:
 
     try:
         # The summary goes with its search index entry and its stored embedding.
-        deleted = delete_summary_rows(conn, memory_id)
-        conn.commit()
+        path = conn.execute("PRAGMA database_list").fetchone()[2]
+        with diary_writer(path, conn):
+            deleted = delete_summary_rows(conn, memory_id)
+            conn.commit()
 
         if deleted:
             return jsonify({"success": True, "message": "Memory deleted"})

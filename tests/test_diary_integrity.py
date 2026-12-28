@@ -78,7 +78,7 @@ class TestEveryPendingTurnReachesTheDiary:
 
         def fake_llm(cfg, system_prompt, user_content, **kwargs):
             prompts.append(user_content)
-            return "SUMMARY: The user chatted about several things.\nTOPICS: chat, plans, family"
+            return json.dumps({"summary": "The user chatted about several things.", "topics": ["chat", "plans", "family"]})
 
         monkeypatch.setattr(conv, "_direct_llm", fake_llm)
         memory = DialogueMemory(inactivity_timeout=300)
@@ -94,7 +94,7 @@ class TestEveryPendingTurnReachesTheDiary:
 
         def fake_llm(cfg, system_prompt, user_content, **kwargs):
             sizes.append(sum(1 for line in user_content.splitlines() if line.startswith(("User:", "Assistant:"))))
-            return "SUMMARY: The user chatted.\nTOPICS: chat, misc, things"
+            return json.dumps({"summary": "The user chatted.", "topics": ["chat", "misc", "things"]})
 
         monkeypatch.setattr(conv, "_direct_llm", fake_llm)
         memory = DialogueMemory(inactivity_timeout=300)
@@ -109,7 +109,7 @@ class TestEveryPendingTurnReachesTheDiary:
 
         def fake_llm(cfg, system_prompt, user_content, **kwargs):
             prompts.append(user_content)
-            return f"SUMMARY: Summary after call {len(prompts)}.\nTOPICS: chat, misc, things"
+            return json.dumps({"summary": f"Summary after call {len(prompts)}.", "topics": ["chat", "misc", "things"]})
 
         monkeypatch.setattr(conv, "_direct_llm", fake_llm)
         memory = DialogueMemory(inactivity_timeout=300)
@@ -124,7 +124,7 @@ class TestEveryPendingTurnReachesTheDiary:
         def fake_llm(cfg, system_prompt, user_content, **kwargs):
             calls.append(user_content)
             if len(calls) == 1:
-                return "SUMMARY: The user's sister Priya has a birthday on 3 March.\nTOPICS: family, birthday, dates"
+                return json.dumps({"summary": "The user's sister Priya has a birthday on 3 March.", "topics": ["family", "birthday", "dates"]})
             return None  # the model is unavailable for the second batch
 
         monkeypatch.setattr(conv, "_direct_llm", fake_llm)
@@ -142,7 +142,7 @@ class TestEveryPendingTurnReachesTheDiary:
 class TestSemanticRecall:
     def test_a_diary_summary_is_embedded_without_sqlite_vss(self, diary_db, monkeypatch):
         monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k:
-                            "SUMMARY: The user asked about quasars and pulsars.\nTOPICS: quasars, pulsars, space")
+                            json.dumps({"summary": "The user asked about quasars and pulsars.", "topics": ["quasars", "pulsars", "space"]}))
         monkeypatch.setattr(conv, "_embed_text", lambda text, cfg, **kw: VECTOR)
 
         summary_id = conv.update_daily_conversation_summary(
@@ -153,7 +153,7 @@ class TestSemanticRecall:
         assert [r["id"] for r in diary_db.search_hybrid("astronomy", json.dumps(VECTOR))] == [summary_id]
 
     def test_no_embedding_model_means_no_embedding_call(self, diary_db, monkeypatch):
-        monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: "SUMMARY: Notes.\nTOPICS: a, b, c")
+        monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: json.dumps({"summary": "Notes.", "topics": ["a", "b", "c"]}))
         monkeypatch.setattr(conv, "_embed_text", lambda *a, **k: pytest.fail("embedded without a model"))
         assert conv.update_daily_conversation_summary(diary_db, ["User: hi"], _cfg()) is not None
 
@@ -317,7 +317,7 @@ class TestShutdownBudget:
         def slow_llm(cfg, system_prompt, user_content, *, timeout_sec, **kwargs):
             timeouts.append(timeout_sec)
             clock.now += 30.0  # each summariser call takes 30 s
-            return f"SUMMARY: Summary {len(timeouts)}.\nTOPICS: chat, misc, things"
+            return json.dumps({"summary": f"Summary {len(timeouts)}.", "topics": ["chat", "misc", "things"]})
 
         monkeypatch.setattr(conv, "_direct_llm", slow_llm)
         memory = DialogueMemory(inactivity_timeout=300)
@@ -335,7 +335,7 @@ class TestShutdownBudget:
         texts = iter(["kayaking", "chess"])
 
         def fake_llm(*a, **k):
-            return f"SUMMARY: The user talked about {next(texts)}.\nTOPICS: hobbies, sport, games"
+            return json.dumps({"summary": f"The user talked about {next(texts)}.", "topics": ["hobbies", "sport", "games"]})
 
         def fake_embed(text, cfg, **kw):
             embedded.append(text)
@@ -351,12 +351,12 @@ class TestShutdownBudget:
         assert ["kayaking" in embedded[0], "chess" in embedded[1]] == [True, True]
 
     def test_a_summary_without_a_fresh_embedding_keeps_no_old_one(self, diary_db, monkeypatch):
-        monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: "SUMMARY: The user likes kayaking.\nTOPICS: a, b, c")
+        monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: json.dumps({"summary": "The user likes kayaking.", "topics": ["a", "b", "c"]}))
         monkeypatch.setattr(conv, "_embed_text", lambda *a, **k: VECTOR)
         sid = conv.update_daily_conversation_summary(diary_db, ["User: kayaking"], _cfg(embedding_model="m"))
         assert [i for i, _ in diary_db._python_vector_store.search(VECTOR, top_k=5)] == [sid]
 
-        monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: "SUMMARY: The user likes chess.\nTOPICS: a, b, c")
+        monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: json.dumps({"summary": "The user likes chess.", "topics": ["a", "b", "c"]}))
         monkeypatch.setattr(conv, "_embed_text", lambda *a, **k: None)  # embedding service down
         conv.update_daily_conversation_summary(diary_db, ["User: chess"], _cfg(embedding_model="m"))
 
@@ -366,11 +366,11 @@ class TestShutdownBudget:
         streamed: list[str] = []
 
         def fake_stream(cfg, system_prompt, user_content, *, on_token, **kwargs):
-            text = f"SUMMARY: Part {len(streamed)}.\nTOPICS: a, b, c"
+            text = json.dumps({"summary": f"Part {len(streamed)}.", "topics": ["a", "b", "c"]})
             on_token(text)
             return text
 
-        monkeypatch.setattr(conv, "_stream_llm", fake_stream)
+        monkeypatch.setattr(conv, "_direct_llm", fake_stream)
         chunks = [f"User: message {i}" for i in range(conv.DIARY_BATCH_CHUNKS + 1)]
 
         conv.update_daily_conversation_summary(db, chunks, _cfg(), on_token=streamed.append)
