@@ -2,7 +2,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Optional
-from datetime import datetime, timezone
+from datetime import datetime
 
 from ..llm import get_llm_backend, resolve_model, Tier
 from ..debug import debug_log
@@ -93,32 +93,33 @@ def extract_search_params_for_memory(query: str, cfg, chat_model: str,
                 f"{context_hint.strip()}"
             )
         else:
-            now = datetime.now(timezone.utc)
-            hint_block = f"Current date/time: {now.strftime('%A, %Y-%m-%d %H:%M UTC')}"
+            now = datetime.now().astimezone()
+            hint_block = f"Current local date/time: {now.strftime('%A, %Y-%m-%d %H:%M')}"
 
         system_prompt = """Extract search parameters from the user's query for conversation memory search.
 
 Extract:
 1. CONTENT KEYWORDS: 3-5 relevant topics/subjects (ignore time words). Include general, high-level category tags that would be suitable for blog-style tagging when applicable (e.g., "cooking", "fitness", "travel", "finance").
-2. TIME RANGE: If mentioned, convert to exact timestamps
+2. TIME RANGE: If mentioned, the first and last calendar day it covers, counted from the current local date in the user message
 3. QUESTIONS: What implicit personal questions does this query need answered from stored knowledge about the user? These are things the assistant would need to know about the user to give a personalised answer. Omit if the query needs no personal context, OR if the answer is already visible in the ALREADY IN CONTEXT block of the user message.
 
 The user message may include an ALREADY IN CONTEXT block listing facts the assistant can already see (current time/location, recent dialogue). When present, do NOT generate questions whose answers are already there — those facts do not need to be pulled from long-term memory.
 
 Respond ONLY with JSON in this format:
-{"keywords": ["keyword1", "keyword2"], "questions": ["what are the user's food preferences?"], "from": "2025-08-21T00:00:00Z", "to": "2025-08-21T23:59:59Z"}
+{"keywords": ["keyword1", "keyword2"], "questions": ["what are the user's food preferences?"]}
+Add "from" and "to" at the end only when the query itself names a time.
 
 Rules:
 - keywords: content topics only (no time words like "yesterday", "today"). Include both specific terms and general category tags when applicable (e.g., for recipes or meal prep you could include "cooking" and "nutrition").
 - prefer concise noun phrases; lowercase; no punctuation; deduplicate similar terms
 - questions: short personal questions about the user that this query implies. Omit for factual/utility queries (time, maths, definitions) that need no personal context. Also omit any question whose answer is already present in the ALREADY IN CONTEXT block (e.g. do not ask "where is the user located?" when a location is shown there, and do not ask about topics the user just mentioned in the recent dialogue).
-- from/to: only if time mentioned, convert to exact UTC timestamps
+- from/to: only if the query mentions a time. Local calendar days as YYYY-MM-DD, both inclusive. A single day has the same from and to
 - omit from/to if no time mentioned
 
-Examples:
+Examples (as if the current local date were Friday, 2025-08-22):
 "what did we discuss about the warhammer project?" → {"keywords": ["warhammer", "project", "figures", "gaming", "tabletop"]}
-"what did I eat yesterday?" → {"keywords": ["eat", "food", "cooking", "nutrition"], "from": "2025-08-21T00:00:00Z", "to": "2025-08-21T23:59:59Z"}
-"remember that password I mentioned today?" → {"keywords": ["password", "accounts", "security", "credentials"], "from": "2025-08-22T00:00:00Z", "to": "2025-08-22T23:59:59Z"}
+"what did I eat yesterday?" → {"keywords": ["eat", "food", "cooking", "nutrition"], "from": "2025-08-21", "to": "2025-08-21"}
+"remember that password I mentioned today?" → {"keywords": ["password", "accounts", "security", "credentials"], "from": "2025-08-22", "to": "2025-08-22"}
 "what news might interest me?" → {"keywords": ["interests", "hobbies", "preferences", "likes", "passionate"], "questions": ["what topics interest the user?", "what are the user's hobbies?"]}
 "news of interest to me" / "news that would interest me" / "news interesting for me" / "recall my interests and search for news on them" → {"keywords": ["interests", "hobbies", "preferences", "likes", "passionate"], "questions": ["what topics interest the user?", "what are the user's hobbies?"]}
 "recommend a restaurant I'd enjoy" (no location in context) → {"keywords": ["food preferences", "restaurants", "cuisine", "dining", "favorites"], "questions": ["what cuisine does the user like?", "where is the user located?"]}
@@ -127,7 +128,7 @@ Examples:
 "what time is it?" → {"keywords": []}
 """
 
-        # Per-call data (the hint or the UTC anchor) rides in the user message
+        # Per-call data (the hint or the local date) rides in the user message
         # so the system prompt above stays byte-static across calls — the
         # server's KV/prefix cache can then reuse it for every extractor call.
         user_content = f"Extract search parameters from: {query}\n\n{hint_block}"
@@ -143,7 +144,7 @@ Examples:
                 user_content=user_content,
                 timeout_sec=timeout_sec,
                 thinking=thinking,
-                max_tokens=50,
+                max_tokens=100,
             )
 
             params = _parse_search_params(response) if response else None

@@ -1,5 +1,6 @@
 """Tests for reply enrichment helpers."""
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -125,13 +126,16 @@ class TestExtractorPromptRendering:
             )
         return captured
 
-    def test_no_hint_falls_back_to_utc_timestamp(self):
-        # Behaviour: with no hint, the extractor still gets a current-time anchor
-        # (UTC fallback) so it can resolve relative time phrases.
+    def test_no_hint_falls_back_to_the_local_date(self):
+        # The diary files conversations under local days, so the anchor for relative
+        # phrases is the local date.
+        before = datetime.now().date()
         captured = self._run_and_capture_prompt()
-        assert "UTC" in captured["user_content"]
+        after = datetime.now().date()
+        assert any(day.isoformat() in captured["user_content"] for day in (before, after))
+        assert "UTC" not in captured["user_content"] + captured["system_prompt"]
 
-    def test_hint_is_injected_and_utc_fallback_dropped(self):
+    def test_hint_is_injected_and_date_fallback_dropped(self):
         # Use a value that can only have come from the hint, so the assertion
         # survives prompt rewording as long as the hint is actually threaded in.
         hint_marker = "Tbilisi, Georgia"
@@ -140,9 +144,9 @@ class TestExtractorPromptRendering:
         )
         no_hint_captured = self._run_and_capture_prompt()
         assert hint_marker in hint_captured["user_content"]
-        # The UTC fallback injects a marker that is present in the no-hint case;
+        # The date fallback injects a marker that is present in the no-hint case;
         # that same marker must NOT appear when a hint is supplied (dedup).
-        fallback_signature = "Current date/time:"
+        fallback_signature = "Current local date/time:"
         assert fallback_signature in no_hint_captured["user_content"]
         assert fallback_signature not in hint_captured["user_content"]
 
@@ -156,7 +160,7 @@ class TestExtractorPromptRendering:
         )
         assert no_hint["system_prompt"] == with_hint["system_prompt"]
         assert "{hint_block}" not in no_hint["system_prompt"]
-        assert "Current date/time:" not in no_hint["system_prompt"]
+        assert "Current local date/time:" not in no_hint["system_prompt"]
         assert "Tbilisi" in with_hint["user_content"]
 
     def test_truncated_response_keeps_complete_fields_without_second_call(self):

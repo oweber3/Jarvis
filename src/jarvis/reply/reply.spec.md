@@ -59,7 +59,7 @@ Design principles enforced by the engine:
    - Extract search parameters via `extract_search_params_for_memory(query, base_url, router_model, ..., context_hint=...)`.
      - Runs on the fast tier (`resolve_model(cfg, Tier.FAST)`), not the big chat model. The extractor is a small classification-shaped task and rides the already-warm fast model instead of paging in the chat weights.
      - The planner's `topic` hint (when present) is appended to the query the extractor sees, so keyword selection anchors on what the planner actually wanted to look up.
-     - Output fields: `keywords: List[str]`, optional `from`, optional `to`, optional `questions: List[str]`.
+     - Output fields: `keywords: List[str]`, optional `from` and `to`, optional `questions: List[str]`. `from` and `to` are inclusive local calendar days (`YYYY-MM-DD`), the days the diary files conversations under. Relative days are counted from the local date in the live context.
      - `context_hint` carries a compact summary of what is already live in the assistant's context (current time, location, on Windows the process name of the application in front, short-term dialogue). The extractor uses it to skip implicit personal questions whose answers are already visible — those facts do not need to be pulled from long-term memory.
    - If `keywords` present, call `search_conversation_memory_by_keywords(db, keywords, from_time, to_time, ...)` to retrieve relevant snippets (bounded by configured max results).
    - Join snippets into a `conversation_context` string for inclusion in the system message.

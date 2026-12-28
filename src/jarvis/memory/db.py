@@ -424,23 +424,6 @@ class Database:
             ).fetchone()
             return row
 
-    def get_recent_conversation_summaries(self, days: int = 7) -> list[sqlite3.Row]:
-        """Get conversation summaries from the last N days."""
-        from datetime import datetime, timedelta, timezone
-        cutoff_date = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
-
-        with self._lock:
-            cur = self.conn.cursor()
-            rows = cur.execute(
-                """
-                SELECT * FROM conversation_summaries
-                WHERE date_utc >= ?
-                ORDER BY date_utc DESC
-                """,
-                (cutoff_date,),
-            ).fetchall()
-            return rows
-
     def get_all_conversation_summaries(self) -> list[sqlite3.Row]:
         """Get all conversation summaries, ordered by date ascending (oldest first).
 
