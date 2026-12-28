@@ -86,7 +86,7 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             validate_args=lambda entry, args: validate_arguments(entry.get("inputSchema"), args),
         )
         self._runner = ToolCallRunner(self.broker, self._store, lambda *a, **k: self._executor(*a, **k),
-                                      cfg, log_tag=self.mode)
+                                      cfg, mode=self.mode)
         self._turn_lock = threading.Lock()
         self._lock = threading.Lock()
         self._closed = False

@@ -19,7 +19,7 @@ EXECUTE_TOOL = "jarvis_execute"
 # offered: a cloud model must not widen its own catalogue, move the conversation to another provider
 # or end a turn without a reply (dismissals are handled locally before a request reaches a bridge).
 ALWAYS_EXCLUDED_TOOLS = frozenset({"toolSearchTool", "refreshMCPTools", "replyMode", "gestureControl", "stop"})
-PERSONAL_DATA_TOOLS = frozenset({"logMeal", "fetchMeals", "deleteMeal"})
+PERSONAL_DATA_TOOLS = frozenset({"logMeal", "fetchMeals", "deleteMeal", "memorySearch"})
 # Timers, reminders, lists and notes: offered while the mode's ``share_lists_reminders`` switch is on,
 # independently of long-term memory.
 LISTS_REMINDERS_TOOLS = frozenset({"scheduleControl", "listControl", "noteControl"})
@@ -125,13 +125,13 @@ def execute_tool_description(tools: Dict[str, Dict[str, Any]]) -> str:
 def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_reminders: bool,
                         log_tag: str = "bridge") -> Dict[str, Dict[str, Any]]:
     """Tools a bridge may use for one request: name -> description and input schema."""
-    from ..tools.registry import BUILTIN_TOOLS, get_cached_mcp_tools
+    from ..tools.registry import BRIDGE_ONLY_TOOLS, BUILTIN_TOOLS, get_cached_mcp_tools
     from ..tools.request_policy import current_policy
 
     snapshot: Dict[str, Dict[str, Any]] = {}
-    for name, tool in BUILTIN_TOOLS.items():
+    for name, tool in (BUILTIN_TOOLS | BRIDGE_ONLY_TOOLS).items():
         personal = name in PERSONAL_DATA_TOOLS or getattr(tool, "personal_data", False) is True
-        if name in ALWAYS_EXCLUDED_TOOLS or (personal and not share_long_term_memory):
+        if name in ALWAYS_EXCLUDED_TOOLS or (personal and share_long_term_memory is not True):
             continue
         if name in LISTS_REMINDERS_TOOLS and not share_lists_reminders:
             continue
@@ -145,6 +145,8 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
     if getattr(cfg, "mcps", None):
         try:
             for name, spec in get_cached_mcp_tools().items():
+                if name in BRIDGE_ONLY_TOOLS:
+                    continue
                 snapshot[name] = {
                     "description": (spec.description or "")[:_DESCRIPTION_CHARS],
                     "inputSchema": spec.inputSchema,

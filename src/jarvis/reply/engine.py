@@ -523,7 +523,7 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
     # Diary enrichment (episodic conversation history)
     if enrichment_source in ("all", "diary") and keywords:
         try:
-            debug_log(f"diary search: keywords={keywords}, from={from_time}, to={to_time}", "memory")
+            debug_log(f"diary search: {len(keywords)} keywords", "memory")
 
             from ..memory.conversation import search_conversation_memory_by_keywords
             context_results = search_conversation_memory_by_keywords(
@@ -540,15 +540,12 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
                 raw_diary_entries = list(context_results)
                 print(f"  📖 Diary: recalled {len(context_results)} entries", flush=True)
                 for entry in context_results[:3]:
-                    # Show a short preview of each diary entry (first 80 chars,
-                    # with an ellipsis when the source was longer so the log
-                    # makes it obvious the line is truncated rather than short).
-                    flat = entry.strip().replace("\n", " ")
+                    flat = redact(entry)
                     preview = flat[:80] + ("…" if len(flat) > 80 else "")
                     print(f"     · {preview}", flush=True)
                 debug_log(f"diary enrichment: {len(context_results)} results", "memory")
         except Exception as e:
-            debug_log(f"diary enrichment failed: {e}", "memory")
+            debug_log(f"diary enrichment failed: {type(e).__name__}", "memory")
 
     # Graph memory enrichment (structured knowledge about the user).
     # The graph is a question-answer index: each node holds knowledge facts the
@@ -581,7 +578,7 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
                 # Fewer than 2 meaningful words produces noisy LIKE matches against
                 # a single generic term — skip rather than surface irrelevant hits.
                 if len(question_words) < 2:
-                    debug_log(f"skipping graph search: <2 content words after stopwords ({question_words})", "memory")
+                    debug_log(f"skipping graph search: {len(question_words)} content words", "memory")
                 else:
                     graph_nodes = graph_store.search_nodes(" ".join(question_words), limit=5)
                     for node in graph_nodes:

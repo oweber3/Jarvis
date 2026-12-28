@@ -2890,7 +2890,7 @@ class VoiceListener(threading.Thread):
 
         # Chat success cannot establish support for the embeddings endpoint,
         # even when both settings happen to name the same model.
-        if embed_model:
+        if embed_model and reply_mode == reply_modes.LOCAL:
             def _warm_embed() -> None:
                 try:
                     backend = get_embedding_backend(self.cfg)

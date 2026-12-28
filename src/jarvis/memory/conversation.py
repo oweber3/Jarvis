@@ -307,7 +307,7 @@ def rewrite_all_diary_summaries(
                     text_for_embedding, cfg, timeout_sec=embed_timeout_sec,
                 )
                 if vec is not None:
-                    db.upsert_summary_embedding(summary_id, vec)
+                    db.upsert_summary_embedding(summary_id, vec, model=cfg.embedding_model)
                     embedding_refreshed = True
             except Exception as e:
                 # Best-effort. Cleaned summary is already persisted;
@@ -567,7 +567,7 @@ def optimise_diary_topics(
                         text_for_embedding, cfg, timeout_sec=embed_timeout_sec,
                     )
                     if vec is not None:
-                        db.upsert_summary_embedding(summary_id, vec)
+                        db.upsert_summary_embedding(summary_id, vec, model=cfg.embedding_model)
                         embedding_refreshed = True
                 except Exception as e:
                     debug_log(
@@ -659,55 +659,6 @@ def is_tool_message(msg: dict) -> bool:
     return False
 
 
-def _filter_contexts_by_time(
-    contexts: List[str],
-    from_time: Optional[str],
-    to_time: Optional[str],
-    voice_debug: bool = False
-) -> List[str]:
-    """Helper to filter context strings by time range."""
-    if not from_time and not to_time:
-        return contexts
-
-    filtered = []
-    from_dt = None
-    to_dt = None
-
-    try:
-        if from_time:
-            from_dt = datetime.fromisoformat(from_time.replace('Z', '+00:00'))
-        if to_time:
-            to_dt = datetime.fromisoformat(to_time.replace('Z', '+00:00'))
-    except Exception as e:
-        if voice_debug:
-            debug_log(f"      📋 Error parsing time: {e}", "memory")
-        return contexts
-
-    import re
-    for ctx in contexts:
-        # Extract date from formatted text like "[2025-08-27] ..."
-        date_match = re.match(r'\[(\d{4}-\d{2}-\d{2})\]', ctx)
-        if date_match:
-            date_str = date_match.group(1)
-            try:
-                ctx_date = datetime.fromisoformat(date_str + 'T00:00:00+00:00')
-
-                in_range = True
-                if from_dt and ctx_date.date() < from_dt.date():
-                    in_range = False
-                if to_dt and ctx_date.date() > to_dt.date():
-                    in_range = False
-
-                if in_range:
-                    filtered.append(ctx)
-            except Exception:
-                filtered.append(ctx)  # Keep if can't parse date
-        else:
-            filtered.append(ctx)  # Keep non-dated entries
-
-    return filtered
-
-
 class StoredTurn(NamedTuple):
     """One stored dialogue turn with its unique timestamp (see ``DialogueMemory.messages_after``)."""
     ts: float
@@ -724,6 +675,7 @@ class TakenBack(NamedTuple):
     cursor: float
     messages: Tuple[Tuple[float, str, str], ...]
     diary_excluded: Dict[float, FrozenSet[str]]
+    recall_inputs: FrozenSet[float]
     tool_turns: Tuple[Any, ...]
     hot_cache: "OrderedDict[str, Any]"
     last_saved: float
@@ -760,7 +712,9 @@ class DialogueMemory:
         self._diary_excluded: Dict[float, FrozenSet[str]] = {}
         # The whole text of interrupted replies still held, by timestamp (``interrupt_message``).
         self._interrupted: Dict[float, str] = {}
-        # Whitespace-normalised text of messages kept out of the diary, with their sources. A restored
+        # A correction made during recall can enter the diary. Sharing it still needs permission.
+        self._recall_inputs: set[float] = set()
+        # Whitespace-normalised text of restricted messages, with their sources. A restored
         # chat session arrives as plain role and content pairs, so privacy is matched on content (in
         # memory only).
         self._private_texts: "OrderedDict[str, FrozenSet[str]]" = OrderedDict()
@@ -841,20 +795,33 @@ class DialogueMemory:
         self._last_ts = now
         return now
 
+    def _restrict(self, ts: float, role: str, sources: FrozenSet[str]) -> None:
+        """Save the owner's words on memory-only turns, never the model's retelling."""
+        if role == "user" and sources == {"memorySearch"}:
+            self._recall_inputs.add(ts)
+        else:
+            self._diary_excluded[ts] = sources
+
+    def _sources(self, ts: float) -> FrozenSet[str]:
+        if ts in self._recall_inputs:
+            return frozenset({"memorySearch"})
+        return self._diary_excluded.get(ts, frozenset())
+
     def add_message(self, role: str, content: str, *, diary: bool = True,
                     private_sources: Iterable[str] = ()) -> float:
         """Add a message to recent memory and return its timestamp. Thread-safe.
 
-        ``diary=False`` keeps the message in the conversation context but out of the diary: a private
-        turn, which quoted ``private_sources`` (unknown when none is given).
+        A restricted turn carries its sources for later sharing. Only the owner's input
+        on a memory-only turn may also go to the diary.
         """
         with self._lock:
             timestamp = self._next_ts()
             self._messages.append((timestamp, role.strip(), content.strip()))
             if not diary:
                 sources = _private_sources(private_sources)
-                self._diary_excluded[timestamp] = sources
-                self._private_texts[_private_key(content)] = sources
+                self._restrict(timestamp, role.strip(), sources)
+                key = _private_key(content)
+                self._private_texts[key] = self._private_texts.get(key, frozenset()) | sources
                 while len(self._private_texts) > _PRIVATE_TEXTS_MAX:
                     self._private_texts.popitem(last=False)
             self._last_activity_time = timestamp
@@ -895,7 +862,7 @@ class DialogueMemory:
         cutoff = time.time() - self.RECENT_WINDOW_SEC
         kept_from = len(self._messages) - self._keep_last
         return [msg for i, msg in enumerate(self._messages)
-                if msg[0] >= cutoff or (i >= kept_from and msg[0] not in self._diary_excluded)]
+                if msg[0] >= cutoff or (i >= kept_from and not self._sources(msg[0]))]
 
     def get_recent_context(self) -> List[str]:
         """Get recent messages formatted as context strings."""
@@ -907,8 +874,7 @@ class DialogueMemory:
         Get the turns in context (the dialogue window and any kept turns, see ``keep_last_turns``)
         formatted for LLM API.
 
-        ``flag_private=True`` adds a ``private`` key to each message saying whether it was added with
-        ``diary=False`` (it quotes a private source: the activity log, documents, a calendar or email) and a ``private_sources`` key
+        ``flag_private=True`` adds a ``private`` key indicating a sharing restriction and a ``private_sources`` key
         with the sources it quoted (empty when it is not private), for contexts that leave the PC.
 
         Returns:
@@ -921,8 +887,8 @@ class DialogueMemory:
             recent_messages = self._context_turns()
 
             return [{"role": role, "content": content,
-                     **({"private": ts in self._diary_excluded,
-                         "private_sources": self._diary_excluded.get(ts, frozenset())} if flag_private else {})}
+                     **({"private": bool(self._sources(ts)),
+                         "private_sources": self._sources(ts)} if flag_private else {})}
                     for ts, role, content in recent_messages]
 
     # ------------------------------------------------------------------
@@ -945,8 +911,8 @@ class DialogueMemory:
         with self._lock:
             return [
                 {"role": role, "content": content,
-                 **({"diary": False, "private_sources": sorted(self._diary_excluded[ts])}
-                    if ts in self._diary_excluded else {})}
+                 **({"diary": False, "private_sources": sorted(self._sources(ts))}
+                    if self._sources(ts) else {})}
                 for ts, role, content in self._messages
             ]
 
@@ -954,12 +920,11 @@ class DialogueMemory:
         """Stored turns newer than ``ts``, oldest first, with their timestamps.
 
         Timestamps are unique and increasing, so a mirror that keeps the last one it saw (phone
-        access) sees each turn once. Content is already redacted. ``private`` marks turns kept out
-        of the diary, and ``private_sources`` names the sources they quoted.
+        access) sees each turn once. Content is already redacted. ``private`` marks turns subject
+        to sharing restrictions, and ``private_sources`` names the sources they quoted.
         """
         with self._lock:
-            return [StoredTurn(stamp, role, content, stamp in self._diary_excluded,
-                               self._diary_excluded.get(stamp, frozenset()))
+            return [StoredTurn(stamp, role, content, bool(self._sources(stamp)), self._sources(stamp))
                     for stamp, role, content in self._messages if stamp > ts]
 
     def set_messages(self, messages: List[dict], *, saved: bool = False) -> float:
@@ -981,6 +946,7 @@ class DialogueMemory:
             now = time.time()
             fresh: List[Tuple[float, str, str]] = []
             self._diary_excluded = {}
+            self._recall_inputs.clear()
             for i, msg in enumerate(messages):
                 role = str(msg.get("role", "")).strip()
                 content = str(msg.get("content", "")).strip()
@@ -989,10 +955,10 @@ class DialogueMemory:
                     seen = self._private_texts.get(_private_key(content))
                     if msg.get("diary") is False:
                         sources = msg.get("private_sources") or ()
-                        self._diary_excluded[now + i * 0.001] = _private_sources(
-                            [sources] if isinstance(sources, str) else sources)
+                        self._restrict(now + i * 0.001, role, _private_sources(
+                            [sources] if isinstance(sources, str) else sources))
                     elif seen is not None:
-                        self._diary_excluded[now + i * 0.001] = seen
+                        self._restrict(now + i * 0.001, role, seen)
             self._messages = fresh
             self._last_ts = now + len(fresh) * 0.001
             self._last_activity_time = self._last_ts
@@ -1019,6 +985,7 @@ class DialogueMemory:
                 (ts, role, content) for ts, role, content in self._messages
                 if self._pending(ts)
             ]
+            detached._recall_inputs = self._recall_inputs.intersection(ts for ts, _, _ in detached._messages)
             if detached._messages:
                 detached._last_ts = detached._messages[-1][0]
             return detached
@@ -1029,6 +996,7 @@ class DialogueMemory:
             self._messages = []
             self._saved_ahead.clear()
             self._diary_excluded = {}
+            self._recall_inputs.clear()
             self._tool_turns = []
             self._hot_cache = OrderedDict()
             self._last_activity_time = time.time()
@@ -1062,6 +1030,7 @@ class DialogueMemory:
             if keep_until is None:
                 return False
             self._messages = self._messages[:keep_until]
+            self._recall_inputs.intersection_update(ts for ts, _, _ in self._messages)
             self._tool_turns = []
             self._hot_cache = OrderedDict()
             return True
@@ -1078,6 +1047,7 @@ class DialogueMemory:
             self._messages = self._messages[:-count]
             for ts, _role, _content in dropped:
                 self._diary_excluded.pop(ts, None)
+                self._recall_inputs.discard(ts)
             self._tool_turns = []
             self._hot_cache = OrderedDict()
 
@@ -1099,7 +1069,8 @@ class DialogueMemory:
             for (ts, role, content), (want_role, texts) in zip(held, chat_turns[len(chat_turns) - len(held):]):
                 if role != want_role or not {content, self._interrupted.get(ts, content)} & set(texts):
                     return None
-            before = TakenBack(0.0, tuple(self._messages), dict(self._diary_excluded), tuple(self._tool_turns),
+            before = TakenBack(0.0, tuple(self._messages), dict(self._diary_excluded),
+                               frozenset(self._recall_inputs), tuple(self._tool_turns),
                                OrderedDict(self._hot_cache), self._last_saved_timestamp, self._last_activity_time)
             taken_back = len(chat_turns) - keep
             if taken_back < len(held):
@@ -1117,6 +1088,7 @@ class DialogueMemory:
             private_since = {ts: sources for ts, sources in self._diary_excluded.items() if ts > taken.cursor}
             self._messages = list(taken.messages) + since
             self._diary_excluded = {**taken.diary_excluded, **private_since}
+            self._recall_inputs = set(taken.recall_inputs) | {ts for ts in self._recall_inputs if ts > taken.cursor}
             self._tool_turns = list(taken.tool_turns)
             self._hot_cache = OrderedDict(taken.hot_cache)
             # A diary pass that finished meanwhile keeps what it marked, the turns put back included.
@@ -1125,14 +1097,14 @@ class DialogueMemory:
 
     def private_context_sources(self, max_tool_turns: int = 2) -> FrozenSet[str]:
         """The private sources the context a reply would see holds (empty when it holds none): those of
-        recent messages kept out of the diary and of the last ``max_tool_turns`` tool turns recorded by
+        restricted recent messages and of the last ``max_tool_turns`` tool turns recorded by
         a private turn.
 
         A reply built from that context is as private as the turns that first read the data."""
         with self._lock:
             found: FrozenSet[str] = frozenset()
             for ts, _role, _content in self._context_turns():
-                found |= self._diary_excluded.get(ts, frozenset())
+                found |= self._sources(ts)
             for ts, _msgs in self._tool_turns[-max_tool_turns:]:
                 found |= self._private_tool_turns.get(ts, frozenset())
             return found
@@ -1482,6 +1454,7 @@ class DialogueMemory:
         kept = {ts for ts, _, _ in self._messages}
         self._diary_excluded = {ts: s for ts, s in self._diary_excluded.items() if ts in kept}
         self._saved_ahead = {ts for ts in self._saved_ahead if ts in kept and ts > self._last_saved_timestamp}
+        self._recall_inputs.intersection_update(kept)
 
     def clear_pending_updates(self) -> None:
         """Mark all current messages as saved. Thread-safe.
@@ -1776,7 +1749,7 @@ def _write_day(db, day, new_chunks, cfg, source_app, timeout_sec,
                 source_app=source_app,
             )
             if vec is not None:
-                db.upsert_summary_embedding(summary_id, vec)
+                db.upsert_summary_embedding(summary_id, vec, model=cfg.embedding_model)
             elif embed:
                 db.delete_summary_embedding(summary_id)  # an embedding of older text would mislead
             summarised += stop - start
@@ -1807,6 +1780,27 @@ def _embed_summary(cfg, summary: str, topics: str, left: Optional[float]) -> Opt
     return vec
 
 
+def _diary_matches(db: Database, cfg, query: str, embed_query: str, from_time: Optional[str],
+                   to_time: Optional[str], timeout_sec: float, max_results: int) -> list[dict]:
+    """Use calendar dates as written, including for timestamps carrying an offset."""
+    if not query and not (from_time or to_time):
+        return []
+    try:
+        bounds = {}
+        for key, value in (("start", from_time), ("end", to_time)):
+            if value:
+                bounds[key] = datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+        model = cfg.embedding_model
+        vector = _embed_text(embed_query, cfg, timeout_sec=timeout_sec) if model and embed_query else None
+        rows = db.search_hybrid(query, json.dumps(vector) if vector is not None else None,
+                                top_k=max_results, model=model, **bounds)
+        debug_log(f"Diary search returned {len(rows)} matches", "memory")
+        return rows
+    except Exception as exc:
+        debug_log(f"Diary search unavailable ({type(exc).__name__})", "memory")
+        return []
+
+
 def search_conversation_memory_by_keywords(
     db: Database,
     keywords: List[str],
@@ -1818,99 +1812,13 @@ def search_conversation_memory_by_keywords(
     voice_debug: bool = False,
     max_results: int = 10,
 ) -> List[str]:
-    """
-    Search conversation memory using multiple keywords with OR logic.
-    This is optimised for memory enrichment where we have extracted topic keywords.
-
-    Args:
-        db: Database instance
-        keywords: List of keywords to search for (will be OR'd together)
-        cfg: Settings — used for embedding backend dispatch
-        from_time: Start timestamp (ISO format)
-        to_time: End timestamp (ISO format)
-        timeout_sec: Timeout for embedding generation
-        voice_debug: Enable debug output
-        max_results: Maximum number of results to return (default: 10)
-
-    Returns:
-        List of formatted context strings (limited to max_results)
-    """
-    contexts = []
-
-    if not keywords:
-        return contexts
-
-    # Clean keywords
-    clean_keywords = [k.strip() for k in keywords if k and k.strip()]
-    if not clean_keywords:
-        return contexts
-
-    try:
-        debug_log(f"      🔍 Keyword-based search for: {clean_keywords}", "memory")
-
-        # Build FTS OR query for better recall
-        fts_query = " OR ".join(clean_keywords[:5])  # Limit to 5 keywords
-
-        # For embedding, combine keywords to get semantic meaning of the topic cluster
-        embed_query = " ".join(clean_keywords)
-
-        debug_log(f"      📝 FTS query: '{fts_query}'", "memory")
-        debug_log(f"      📝 Embed query: '{embed_query}'", "memory")
-
-        if cfg.embedding_model:
-            try:
-                vec = _embed_text(embed_query, cfg, timeout_sec=timeout_sec)
-                vec_json = json.dumps(vec) if vec is not None else None
-
-                if vec_json:
-                    # Hybrid search with OR query for FTS and combined embedding
-                    search_results = db.search_hybrid(fts_query, vec_json, top_k=max_results)
-                else:
-                    # Fallback: FTS-only with OR query
-                    search_results = db.search_hybrid(fts_query, None, top_k=max_results)
-            except Exception as e:
-                debug_log(f"      ❌ Embedding failed, using FTS only: {e}", "memory")
-                # Fallback to FTS-only
-                search_results = db.search_hybrid(fts_query, None, top_k=max_results)
-        else:
-            # No embedding service available, use FTS-only
-            search_results = db.search_hybrid(fts_query, None, top_k=max_results)
-
-        # Collect results with scores and dates for recency-aware ordering
-        scored_results: list[tuple[float, str, str]] = []  # (score, date, text)
-        for result in search_results:
-            if isinstance(result, dict):
-                result_text = result.get('text', '')
-                score = result.get('score', 0.0)
-            else:
-                result_text = result[2] if len(result) > 2 else ''
-                score = result[1] if len(result) > 1 else 0.0
-            if isinstance(result_text, str) and result_text:
-                # Extract date from "[YYYY-MM-DD] ..." prefix for recency tiebreaking
-                date_str = result_text[1:11] if result_text.startswith('[') and len(result_text) > 11 else ''
-                scored_results.append((float(score) if score else 0.0, date_str, result_text))
-
-        # Sort newest-first so recency-superseding works at the injection site:
-        # when two entries disagree, the model sees the newer one first and the
-        # preamble in the reply engine tells it to treat the newer entry as the
-        # user's current understanding. Fall back to relevance score as tiebreak.
-        scored_results.sort(key=lambda x: (x[1], x[0]), reverse=True)
-        contexts = [text for _, _, text in scored_results]
-
-        debug_log(f"      ✅ found {len(contexts)} keyword search results", "memory")
-        if contexts:
-            # Show preview of first result
-            preview = contexts[0][:150] + "..." if len(contexts[0]) > 150 else contexts[0]
-            debug_log(f"      📋 First result: {preview}", "memory")
-
-    except Exception as e:
-        debug_log(f"keyword search failed: {e}", "memory")
-
-    # Apply time filtering if needed
-    if from_time or to_time:
-        contexts = _filter_contexts_by_time(contexts, from_time, to_time, voice_debug)
-
-    return contexts[:max_results]
+    """Choose relevant diary entries, then present newer information first."""
+    terms = [k.strip() for k in keywords if k and k.strip()]
+    if not terms:
+        return []
+    rows = _diary_matches(db, cfg, " OR ".join(terms[:5]), " ".join(terms),
+                          from_time, to_time, timeout_sec, max_results)
+    return [row["text"] for row in sorted(rows, key=lambda row: row["date"], reverse=True)]
 
 
 def search_conversation_memory(
@@ -1924,132 +1832,10 @@ def search_conversation_memory(
     voice_debug: bool = False,
     max_results: int = 15,
 ) -> List[str]:
-    """
-    Search conversation memory with a natural language query or phrase.
-    This is optimised for direct user queries and tool usage.
-
-    Args:
-        db: Database instance
-        cfg: Settings — used for embedding backend dispatch
-        search_query: Natural language query or phrase to search for
-        from_time: Start timestamp (ISO format)
-        to_time: End timestamp (ISO format)
-        timeout_sec: Timeout for embedding generation
-        voice_debug: Enable debug output
-        max_results: Maximum number of results to return (default: 15)
-
-    Returns:
-        List of formatted context strings (limited to max_results)
-    """
-    contexts = []
-
-    try:
-        if search_query and search_query.strip() and cfg.embedding_model:
-            # Primary: Use vector search for semantic similarity
-            try:
-                vec = _embed_text(search_query, cfg, timeout_sec=timeout_sec)
-                vec_json = json.dumps(vec) if vec is not None else None
-
-                if vec_json:
-                    # Use database hybrid search (combines vector similarity with FTS)
-                    search_results = db.search_hybrid(search_query, vec_json, top_k=max_results)
-                else:
-                    # Fallback: Pure FTS if embedding fails
-                    search_results = db.search_hybrid(search_query, None, top_k=max_results)
-
-                # Add search results to context
-                for result in search_results:
-                    # Handle both tuple (sqlite-vss) and dict (python vector store) results
-                    if isinstance(result, dict):
-                        result_text = result.get('text', '')
-                    else:
-                        result_text = result[2] if len(result) > 2 else ''
-                    if isinstance(result_text, str) and result_text:
-                        contexts.append(result_text)
-
-            except Exception as e:
-                if voice_debug:
-                    debug_log(f"memory search failed: {e}", "memory")
-
-        # Apply time filtering if provided
-        debug_log(f"      📋 Checking time filtering: from_time={from_time}, to_time={to_time}", "memory")
-
-        if from_time or to_time:
-            filtered_contexts = []
-            from_dt = None
-            to_dt = None
-
-            try:
-                if from_time:
-                    from_dt = datetime.fromisoformat(from_time.replace('Z', '+00:00'))
-                if to_time:
-                    to_dt = datetime.fromisoformat(to_time.replace('Z', '+00:00'))
-            except Exception as e:
-                debug_log(f"      📋 Error parsing time: {e}", "memory")
-
-            debug_log(f"      📋 Time filtering: search_query='{search_query}', from_dt={from_dt}, to_dt={to_dt}", "memory")
-
-            # If we have time constraints but no search query, get all summaries in range
-            if (not search_query or not search_query.strip()) and (from_dt or to_dt):
-                recent_summaries = db.get_recent_conversation_summaries(days=30)
-                debug_log(f"      📋 Time filter: from={from_dt.date() if from_dt else None} to={to_dt.date() if to_dt else None}", "memory")
-                debug_log(f"      📋 Found {len(recent_summaries)} summaries to check", "memory")
-
-                for summary_row in recent_summaries:
-                    date_str = summary_row['date_utc']
-                    summary_date = datetime.fromisoformat(date_str + 'T00:00:00+00:00')
-
-                    in_range = True
-                    if from_dt and summary_date.date() < from_dt.date():
-                        in_range = False
-                        debug_log(f"      📋 Skipping {date_str}: before from_dt", "memory")
-                    if to_dt and summary_date.date() > to_dt.date():
-                        in_range = False
-                        debug_log(f"      📋 Skipping {date_str}: after to_dt", "memory")
-
-                    if in_range:
-                        summary_text = summary_row['summary']
-                        topics = summary_row['topics'] or ""
-                        context_str = f"[{date_str}] {summary_text}"
-                        if topics:
-                            context_str += f" (Topics: {topics})"
-                        contexts.append(context_str)
-                        debug_log(f"      📋 Including summary from {date_str} (length: {len(summary_text)})", "memory")
-
-            else:
-                # Filter existing search results by time
-                import re
-                for ctx in contexts:
-                    if ctx.startswith("---"):  # Skip headers
-                        filtered_contexts.append(ctx)
-                        continue
-
-                    # Extract date from formatted text
-                    date_match = re.match(r'\[(\d{4}-\d{2}-\d{2})\]', ctx)
-                    if date_match:
-                        date_str = date_match.group(1)
-                        try:
-                            summary_date = datetime.fromisoformat(date_str + 'T00:00:00+00:00')
-
-                            in_range = True
-                            if from_dt and summary_date < from_dt:
-                                in_range = False
-                            if to_dt and summary_date > to_dt:
-                                in_range = False
-
-                            if in_range:
-                                filtered_contexts.append(ctx)
-                        except Exception:
-                            filtered_contexts.append(ctx)  # Keep if can't parse date
-                    else:
-                        filtered_contexts.append(ctx)  # Keep non-dated entries
-
-                contexts = filtered_contexts
-
-        return contexts[:max_results]  # Limit results
-
-    except Exception:
-        return contexts[:max_results] if contexts else []
+    """Search by text, by date or both, with optional semantic ranking."""
+    query = (search_query or "").strip()
+    rows = _diary_matches(db, cfg, query, query, from_time, to_time, timeout_sec, max_results)
+    return [row["text"] for row in rows]
 
 
 def get_relevant_conversation_context(

@@ -99,6 +99,8 @@ The reply layer uses this hook from `daemon.py` to invalidate `DialogueMemory`'s
 
 ### Access Decay
 
+`GraphMemoryStore(path, read_only=True)` opens an existing graph without creating a file, initialising tables or seeding nodes. The bridge's `memorySearch` uses `get_all_nodes` on this connection to read matching fact lines without touching access scores.
+
 All ordering by access frequency uses a **time-decayed score** computed at query time: `access_count / (1 + age_days / half_life)`. This is hyperbolic decay — a node's effective score halves every `DECAY_HALF_LIFE_DAYS` (default 14) since its last access. The raw `access_count` is never modified, so changing the half-life retroactively reweights all nodes. This applies to `get_top_nodes`, `get_children`, `get_all_nodes`, and `search_nodes` tie-breaking.
 
 ### Search

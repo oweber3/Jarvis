@@ -10,6 +10,7 @@ from pathlib import Path
 import os
 
 from .builtin.screenshot import ScreenshotTool
+from .builtin.memory_search import MemorySearchTool
 from .builtin.web_search import WebSearchTool
 from .builtin.local_files import LocalFilesTool
 from .builtin.fetch_web_page import FetchWebPageTool
@@ -47,6 +48,9 @@ def _mcp_client_class():
         MCPClient = client_class
     return MCPClient
 
+
+# Direct bridge calls only. The local router, routines and recent-actions journal never offer these.
+BRIDGE_ONLY_TOOLS = {"memorySearch": MemorySearchTool()}
 
 # Registry of all builtin tools
 BUILTIN_TOOLS = {
@@ -550,6 +554,7 @@ def run_tool_with_retries(
     request_ref: Optional[str] = None,
     silent: bool = False,
     allowed_tools: Optional[Any] = None,
+    bridge_mode: Optional[str] = None,
 ) -> ToolExecutionResult:
     """Run one tool call through central safety, confirmation and execution.
 
@@ -559,6 +564,12 @@ def run_tool_with_retries(
     duration of the call (``request_scope.current_call``)."""
     from ..reply.cancellation import check_cancelled
     check_cancelled()
+    if tool_name and tool_name.strip() in BRIDGE_ONLY_TOOLS:
+        from ..bridge.settings import memory_shared
+        if (not request_ref or not allowed_tools or tool_name not in allowed_tools
+                or bridge_mode not in ("codex", "claude", "api") or not memory_shared(cfg, bridge_mode)):
+            debug_log("Memory search withheld", "safety")
+            return ToolExecutionResult(False, None, "Memory search is unavailable for this request.")
     call = CallContext(language=language, quiet=quiet, request_ref=request_ref,
                        allowed_tools=None if allowed_tools is None else frozenset(allowed_tools))
     with tool_call(call):
@@ -626,7 +637,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         return ToolExecutionResult(success=False, reply_text=None, error_message=policy.refusal_for(name))
 
     # Central safety policy evaluation
-    tool_obj = BUILTIN_TOOLS.get(name)
+    tool_obj = BRIDGE_ONLY_TOOLS.get(name) or BUILTIN_TOOLS.get(name)
     from .confirmation import (
         evaluate_safety,
         SafetyTier,
@@ -735,7 +746,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
 
     with tool_call(replace(call, approval=approval)), running_action():
         result = _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt,
-                          redacted_text, max_retries, language, quiet or silent or policy is not None)
+                          redacted_text, max_retries, language, quiet or silent or policy is not None, tool_obj)
     if _is_known_tool(raw_name, tool_obj, cfg):
         status = STATUS_UNKNOWN if result.outcome_unknown else (STATUS_DONE if result.success else STATUS_FAILED)
         _step(name, status, tool_obj, tool_args, result)
@@ -743,7 +754,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
 
 
 def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt, redacted_text,
-             max_retries, language, hide_output) -> ToolExecutionResult:
+             max_retries, language, hide_output, tool) -> ToolExecutionResult:
     # Check if tool name is a discovered MCP tool (server__toolname format)
     if "__" in raw_name:
         server_name, mcp_tool_name = raw_name.split("__", 1)
@@ -781,8 +792,7 @@ def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, origi
                 pass
 
     # Check builtin tools first
-    if name in BUILTIN_TOOLS:
-        tool = BUILTIN_TOOLS[name]
+    if tool is not None:
         if tool.returns_outside_content_for(tool_args):
             note_outside_content()
         result = tool.execute(
@@ -796,7 +806,7 @@ def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, origi
             user_print=_user_print,
             language=language,
         )
-        if result.success and not result.outcome_unknown:
+        if result.success and not result.outcome_unknown and name not in BRIDGE_ONLY_TOOLS:
             _record(name, tool_args, tool.inputSchema)
         return result
 

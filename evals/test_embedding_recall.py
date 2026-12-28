@@ -22,7 +22,6 @@ import requests
 from helpers import MockConfig
 from jarvis.llm.factory import get_embedding_backend
 from jarvis.memory.db import Database
-from jarvis.utils.vector_store import PythonVectorStore
 
 pytestmark = pytest.mark.eval
 
@@ -137,12 +136,11 @@ def test_memories_are_found_from_paraphrased_questions(tmp_path):
     per_text_ms = (time.perf_counter() - started) * 1000 / len(corpus)
 
     db = Database(str(tmp_path / "recall.db"))
-    db._python_vector_store = PythonVectorStore(db.db_path)
     try:
         ids = []
         for index, (text, vec) in enumerate(corpus):
             sid = db.upsert_conversation_summary(f"2026-0{1 + index // 28}-{1 + index % 28:02}", text)
-            db.upsert_summary_embedding(sid, vec)
+            db.upsert_summary_embedding(sid, vec, model=MODEL)
             ids.append(sid)
 
         scores = {}
@@ -159,7 +157,7 @@ def test_memories_are_found_from_paraphrased_questions(tmp_path):
                 ranked = sorted(range(len(corpus)), key=lambda i: -_cosine(qvec, corpus[i][1]))
                 vector_hit = ranked[0] == index
                 reciprocal += 1 / (ranked.index(index) + 1)
-                rows = db.search_hybrid(question, json.dumps(qvec), top_k=3)
+                rows = db.search_hybrid(question, json.dumps(qvec), top_k=3, model=MODEL)
                 hybrid_hits += ids[index] in [row["id"] for row in rows]
                 vector_hits += vector_hit
                 hit, total = by_language.get(memory[0], (0, 0))

@@ -246,19 +246,23 @@ class GraphMemoryStore:
     for fast retrieval: recent nodes, top nodes, and the root node.
     """
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, *, read_only: bool = False) -> None:
         from pathlib import Path
-        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-
         self.db_path = db_path
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        if read_only:
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            self.conn = sqlite3.connect(uri, uri=True, timeout=0.1)
+        else:
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         # Last access stamp handed out by ``touch_node``, so recency stays
         # strictly ordered when the wall clock ticks coarsely (Windows).
         self._last_touch: Optional[datetime] = None
-        self._init_schema()
-        self._ensure_root()
+        if not read_only:
+            self._init_schema()
+            self._ensure_root()
 
     # ── Schema & bootstrap ──────────────────────────────────────────────
 
@@ -739,7 +743,7 @@ class GraphMemoryStore:
         for node in nodes:
             self.touch_node(node.id)
 
-        debug_log(f"Graph search for '{query}' found {len(nodes)} nodes", "memory")
+        debug_log(f"Graph search found {len(nodes)} nodes", "memory")
         return nodes
 
     def find_node_by_name(self, name: str, parent_id: Optional[str] = None) -> Optional[MemoryNode]:
