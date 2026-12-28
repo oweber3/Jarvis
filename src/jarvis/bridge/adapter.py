@@ -12,10 +12,11 @@ from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..utils.redact import redact
 from . import runtime
+from .modes import PROVIDERS
 from .settings import BridgeSettings, bridge_settings, share_private_turn
 
 _MESSAGE_CHARS = 1000
-MODE_LABELS = {"codex": "Codex", "claude": "Claude"}
+MODE_LABELS = {mode: provider.short_name for mode, provider in PROVIDERS.items()}
 
 
 def no_images_text(mode: str) -> str:

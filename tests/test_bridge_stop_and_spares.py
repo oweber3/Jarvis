@@ -218,11 +218,13 @@ class TestSpareStartedWithOldSettings:
 
     def test_a_codex_spare_finishing_after_a_model_change_is_closed_and_never_used(self):
         gate = threading.Event()
+        starting = threading.Event()
         holding = {"on": False}
 
         class SlowSpare(FakeAppServer):
             def request(self, method, params, timeout_sec):
                 if method == "thread/start" and holding["on"]:
+                    starting.set()
                     gate.wait(5.0)
                 return super().request(method, params, timeout_sec)
 
@@ -232,10 +234,10 @@ class TestSpareStartedWithOldSettings:
         service = build_codex(server)
         try:
             assert service.prepare() is None
-            assert wait_for(lambda: service._spare_idle.is_set())
+            assert wait_for(lambda: server.threads)
             holding["on"] = True
             assert run(service, "hello").kind == "reply"  # its end starts a spare whose thread/start waits
-            assert wait_for(lambda: not service._spare_idle.is_set())
+            assert starting.wait(5.0)
 
             switched = threading.Thread(
                 target=lambda: service.reconfigure(codex_cfg(codex_model="gpt-6-sol")), daemon=True)
@@ -277,7 +279,6 @@ class TestNoProcessAfterClose:
         service.close()
         service._turn_lock.release()
         recheck.join(5.0)
-        wait_for(lambda: service._spare_idle.is_set(), 2.0)
 
         assert not server.alive
         assert server.starts == 1
@@ -324,7 +325,7 @@ class TestStopAfterAConfirmationQuestion:
     """A stop that lands once a call has raised a confirmation, before its question reaches the user,
     discards that confirmation: a later "yes" approves nothing."""
 
-    def test_claude(self):
+    def test_claude(self, monkeypatch):
         from jarvis.tools.confirmation import ConfirmationStore
 
         store = ConfirmationStore()
@@ -333,15 +334,15 @@ class TestStopAfterAConfirmationQuestion:
                                       confirmation_store=store, tools_provider=lambda c: dict(TOOLS),
                                       auth_reader=lambda: dict(SIGNED_IN), instructions_provider=lambda: "CONTRACT")
         stopping, release = threading.Event(), threading.Event()
-        original_stop = service._stop
+        respond = FakeSession.respond
 
-        def paused_stop(live):
-            if live.turn_id and not stopping.is_set():
-                stopping.set()  # the session is being stopped after the question was raised
+        def paused_response(session, request_id, response):
+            if session.user_texts and not stopping.is_set():
+                stopping.set()  # the call raised a question that the user has yet to hear
                 release.wait(5.0)
-            original_stop(live)
+            respond(session, request_id, response)
 
-        service._stop = paused_stop
+        monkeypatch.setattr(FakeSession, "respond", paused_response)
         worker, holder = run_in_background(service)
         try:
             assert stopping.wait(5.0)
@@ -361,15 +362,15 @@ class TestStopAfterAConfirmationQuestion:
         service = BridgeService(codex_cfg(), server, executor=_confirming_executor(store), confirmation_store=store,
                                 tools_provider=lambda c: dict(TOOLS), runtime_dir=Path("."))
         stopping, release = threading.Event(), threading.Event()
-        original_close = service._close_session
+        respond = server.respond
 
-        def paused_close(session):
+        def paused_response(request_id, result):
             if not stopping.is_set():
-                stopping.set()  # the thread is being closed after the question was raised
+                stopping.set()  # the call raised a question that the user has yet to hear
                 release.wait(5.0)
-            original_close(session)
+            respond(request_id, result)
 
-        service._close_session = paused_close
+        server.respond = paused_response
         worker, holder = run_in_background(service)
         try:
             assert stopping.wait(5.0)
