@@ -43,7 +43,7 @@ def write_wav(path, samples):
 
 
 def align_reference(reference, microphone):
-    """Estimate a constant offset within Â±1 s, keeping the microphone timeline."""
+    """Estimate a constant offset within ±1 s, keeping the microphone timeline."""
     # Use the first five seconds, which should include a speaker-only lead-in.
     far = reference[: 5 * RATE]
     near = microphone[: 5 * RATE]
