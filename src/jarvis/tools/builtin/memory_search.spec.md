@@ -35,7 +35,7 @@ own recall path and does not offer this tool.
   most eight distinct Unicode terms. A configured loopback backend may embed
   the query with a direct connection, no redirects and a 750 ms timeout. A
   miss requests an idle warm-up. Keyword search works without embeddings.
-  Only compatible vectors with cosine similarity at least 0.70 qualify for
+  Only compatible vectors with cosine similarity at least 0.65 qualify for
   semantic matches. See `memory/db.spec.md`. The synthetic local
   `evals/calibrate_memory_search.py` measures separation without a diary.
 - Read the fact graph through `get_all_nodes` on a read-only connection.

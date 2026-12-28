@@ -27,7 +27,7 @@ MAX_DIARY = 3
 MAX_FACTS = 2
 MAX_CHARS = 480
 # Do not disclose arbitrary nearest neighbours when nothing resembles the query.
-MIN_SIMILARITY = 0.70
+MIN_SIMILARITY = 0.65
 _SEARCH_SLOT = threading.BoundedSemaphore(1)
 
 
