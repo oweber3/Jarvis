@@ -14,7 +14,7 @@ def _load(tmp_path, monkeypatch, values):
 def test_everything_is_off_and_unshared_by_default(tmp_path, monkeypatch):
     cfg = _load(tmp_path, monkeypatch, {})
     assert (cfg.calendar_enabled, cfg.email_enabled) == (False, False)
-    assert (cfg.calendar_share_with_cloud, cfg.email_share_with_cloud) == (False, False)
+    assert (cfg.codex_share_calendar, cfg.codex_share_email) == (False, False)
     assert cfg.calendar_sources == [] and cfg.email_accounts == []
     defaults = get_default_config()
     assert defaults["calendar_cache_minutes"] == cfg.calendar_cache_minutes
@@ -37,7 +37,7 @@ def test_entries_are_validated_and_only_known_keys_kept(tmp_path, monkeypatch):
             {"name": "Live", "type": "graph", "login": "microsoft-1a2b3c4d", "user": "me@x.test", "token": "x"},
             {"name": "Bad port", "type": "imap", "host": "h", "port": 70000},
         ],
-        "email_share_with_cloud": "true",
+        "codex_share_email": "true",
     })
     assert cfg.calendar_enabled is True
     assert cfg.calendar_sources == [{"name": "Work", "type": "ics"}, {"name": "Desk", "type": "outlook"}]
@@ -46,17 +46,17 @@ def test_entries_are_validated_and_only_known_keys_kept(tmp_path, monkeypatch):
         {"name": "Live", "type": "graph", "login": "microsoft-1a2b3c4d", "user": "me@x.test"},
         {"name": "Bad port", "type": "imap", "host": "h"},
     ]
-    assert cfg.email_share_with_cloud is False  # only a real true shares
+    assert cfg.codex_share_email is False  # only a real true shares
 
 
 def test_the_switches_sit_on_the_calendar_and_email_page_with_the_accounts():
     from desktop_app import settings_window
     fields = {field.key: field for field in settings_window.FIELD_METADATA}
-    for key in ("calendar_enabled", "calendar_cache_minutes", "calendar_share_with_cloud",
-                "email_enabled", "email_share_with_cloud"):
+    for key in ("calendar_enabled", "calendar_cache_minutes",
+                "email_enabled"):
         assert fields[key].category == settings_window.ACCOUNTS_CATEGORY, key
     assert (settings_window.ACCOUNTS_CATEGORY, "Calendar & Email") in settings_window.CATEGORIES
-    assert fields["calendar_share_with_cloud"].shown_when is not None
+    assert fields["codex_share_calendar"].category == "privacy"
     # The OAuth client IDs are for whoever builds Jarvis, not a setting people change.
     assert not any(key.endswith(("_oauth_client_id", "_oauth_client_secret")) for key in fields)
 

@@ -94,7 +94,7 @@ One tool with an `action` enum.
   - `SAFE`: everything in `list` and `status`; lights, switches, fans and scenes; covers other than garage doors and gates; `lock`; `arm`; climate within 10 to 30 °C (50 to 86 °F).
   - `CONFIRM_VOICE`: `unlock`; `disarm`; opening a cover whose device class is `garage`, `gate` or `door`; climate outside that range; `script` and `button` (their effect is unknown to Jarvis); any command that would change more than 10 devices at once.
   - The user can raise any device to always confirm with `smarthome_confirm_devices` (a list of device ids). Nothing can be lowered below these tiers.
-- In Codex or Claude reply modes the tool is offered only if `smarthome_share_with_cloud` is true (default false), because device names, rooms and states describe the user's home. When false the tool is in the bridge's excluded set for that mode, and its desktop referents are left out of the request's `other_referents` even while `<mode>_share_desktop_referents` is on.
+- In cloud reply modes the tool is offered only if `<mode>_share_smarthome` is true (default false), because device names, rooms and states describe the user's home. When false the tool is in the bridge's excluded set for that mode, and its desktop referents are left out of the request's `other_referents` even while `<mode>_share_desktop_referents` is on.
 - Every successful action records the devices as desktop referents (`memory/desktop_referents.spec.md`), so "turn them off" or "a bit dimmer" after a lights command reaches the same devices. Only device ids are recorded.
 - `step_note` words a call as "Turned off 3 lights" or "Set the bedroom temperature", never with addresses.
 - Device names and states are untrusted text from the hub: they are fenced as data in results and never treated as instructions. So are the hub's reasons for rejecting a command.
@@ -116,7 +116,7 @@ A **Smart Home** page in Settings:
 - **Home Assistant**: address, a field to paste the access token (saved straight to Credential Manager, shown as "saved" afterwards, never displayed again), a **Test connection** button that reports the number of exposed devices or the exact failure, and a link to the setup guide (`docs/SMART_HOME_SETUP.md`).
 - **MQTT**: host, port, username, password, TLS, discovery prefix and the same Test button.
 - **Devices**: the current device list (name, room, kind, source, state) with a "hide" option for MQTT devices and an "always confirm" option for any device.
-- A share-with-cloud switch with a plain explanation.
+- Per-provider switches in Settings > Privacy explain which device information is sent.
 
 Nothing is saved unless its test passes, matching the calendar and email sign-ins. Changed connection settings need a passing test whether or not the feature is on, so turning it on later never skips one.
 

@@ -244,17 +244,16 @@ class TestWiring:
         assert opened == []
 
     def test_cloud_reply_modes_see_it_only_when_shared(self, mock_config, home):
-        from jarvis.bridge.tools import build_tool_snapshot
+        from jarvis.bridge.service_base import tool_snapshot
         from jarvis.tools.builtin.home_control import HomeControlTool
         from jarvis.tools.registry import BUILTIN_TOOLS
         BUILTIN_TOOLS["homeControl"] = HomeControlTool()
+        mock_config.smarthome_enabled = True
         try:
-            mock_config.smarthome_share_with_cloud = False
-            assert "homeControl" not in build_tool_snapshot(mock_config, share_long_term_memory=True,
-                                                            share_lists_reminders=True)
-            mock_config.smarthome_share_with_cloud = True
-            assert "homeControl" in build_tool_snapshot(mock_config, share_long_term_memory=True,
-                                                        share_lists_reminders=True)
+            mock_config.codex_share_smarthome = False
+            assert "homeControl" not in tool_snapshot(mock_config, "codex")
+            mock_config.codex_share_smarthome = True
+            assert "homeControl" in tool_snapshot(mock_config, "codex")
         finally:
             BUILTIN_TOOLS.pop("homeControl", None)
 

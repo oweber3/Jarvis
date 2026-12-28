@@ -19,56 +19,68 @@ class BridgeSettings:
     share_long_term_memory: bool = False
     # Timers, reminders, lists and notes: offered to the mode independently of long-term memory.
     share_lists_reminders: bool = True
-    # Shared by all modes: the opt-in private sources (the activity log, the user's documents, a calendar
-    # or email) that are turned on and shared with the cloud now. A private turn may be part of the shared
+    # The opt-in sources available to this recipient now. A private turn may be part of the shared
     # recent dialogue only when every source it quoted is one of them; see ``share_private_turn``.
     shared_private_sources: FrozenSet[str] = frozenset()
 
 
-def memory_shared(cfg: Any, mode: str) -> bool:
-    """The saved permission for the current recipient. Missing or unreadable means off."""
+def _permissions(cfg: Any, mode: str) -> dict:
+    """Read saved permissions for a frozen startup configuration, also across processes."""
     from ..config import Settings, read_config_file
 
-    key = f"{mode}_share_long_term_memory"
     if not isinstance(cfg, Settings):
-        return getattr(cfg, key, False) is True
-    # Settings is a frozen startup snapshot. The desktop writes the file from a separate process.
+        return getattr(cfg, "__dict__", {})
     saved = read_config_file()
     if mode == "api" and saved.get("api_base_url", "") != cfg.api_base_url:
-        return False
-    return saved.get(key) is True
+        return {}
+    return saved
+
+
+def memory_shared(cfg: Any, mode: str) -> bool:
+    """The saved permission for the current recipient. Missing or unreadable means off."""
+    return _permissions(cfg, mode).get(f"{mode}_share_long_term_memory") is True
 
 
 def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
-    """The bounds and sharing switches of ``mode``."""
+    """The bounds and sharing switches of the recipient of this request."""
+    from ..config import Settings
+
     default = BridgeSettings()
+    saved = _permissions(cfg, mode)
 
     def get(name: str) -> Any:
-        return getattr(cfg, f"{mode}_{name}", getattr(default, name))
+        key = f"{mode}_{name}"
+        if name.startswith("share_") or name == "recent_dialogue_messages":
+            if isinstance(cfg, Settings) and not saved:
+                return False
+            return saved.get(key, getattr(default, name, False))
+        return getattr(cfg, key, getattr(default, name))
 
-    memory = memory_shared(cfg, mode)
-    sources = shared_private_sources(cfg)
+    memory = get("share_long_term_memory") is True
+    sources = frozenset(
+        tool for tool, source in CLOUD_GATED_TOOLS.items()
+        if getattr(cfg, f"{source}_enabled", False) is True
+        and saved.get(f"{source}_enabled") is True
+        and get(f"share_{source}") is True
+    )
     if memory:
         sources = sources | {"memorySearch"}
     return BridgeSettings(
         timeout_sec=float(get("timeout_sec")),
         queue_limit=int(get("queue_limit")),
         max_tool_calls=int(get("max_tool_calls")),
-        share_recent_dialogue=bool(get("share_recent_dialogue")),
-        recent_dialogue_messages=max(0, int(get("recent_dialogue_messages"))),
-        share_desktop_referents=bool(get("share_desktop_referents")),
-        share_foreground_window=bool(get("share_foreground_window")),
+        share_recent_dialogue=get("share_recent_dialogue") is True,
+        recent_dialogue_messages=_message_limit(get("recent_dialogue_messages")),
+        share_desktop_referents=get("share_desktop_referents") is True,
+        share_foreground_window=get("share_foreground_window") is True,
         share_long_term_memory=memory,
-        share_lists_reminders=bool(get("share_lists_reminders")),
+        share_lists_reminders=get("share_lists_reminders") is True,
         shared_private_sources=sources,
     )
 
 
-def shared_private_sources(cfg: Any) -> FrozenSet[str]:
-    """The opt-in private sources (``bridge.tools.CLOUD_GATED_TOOLS``) that are turned on and shared with
-    cloud modes now."""
-    return frozenset(name for name, source in CLOUD_GATED_TOOLS.items()
-                     if source.enabled(cfg) is True and source.shared(cfg) is True)
+def _message_limit(value: Any) -> int:
+    return min(20, max(0, value)) if type(value) is int else 0
 
 
 def share_private_turn(settings: BridgeSettings, sources: Iterable[str]) -> bool:

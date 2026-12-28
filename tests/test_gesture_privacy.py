@@ -132,7 +132,7 @@ def _numbers(desk):
 # --- cloud models ------------------------------------------------------------------------------
 
 def _bridge_cfg(**overrides):
-    values = dict(mcps={}, activity_log_share_with_cloud=False, activity_log_enabled=False,
+    values = dict(mcps={}, codex_share_activity_log=False, claude_share_activity_log=False, activity_log_enabled=False,
                   codex_share_long_term_memory=False, claude_share_long_term_memory=False)
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -157,7 +157,7 @@ def test_neither_cloud_mode_is_offered_gesture_control_in_any_sharing_setting(mo
                                                                             share_activity):
     _register(mock_config)
     cfg = _bridge_cfg(codex_share_long_term_memory=share_memory, claude_share_long_term_memory=share_memory,
-                      activity_log_share_with_cloud=share_activity, activity_log_enabled=share_activity)
+                      codex_share_activity_log=share_activity, claude_share_activity_log=share_activity, activity_log_enabled=share_activity)
     for mode, snapshot in _snapshots(cfg).items():
         assert "gestureControl" not in snapshot, mode
         assert "getTime" in snapshot, mode  # one tool withheld, not the catalogue

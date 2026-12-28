@@ -20,7 +20,7 @@ class TestDocumentSearchSettings:
         cfg = load_settings()
         defaults = get_default_config()
         assert cfg.document_search_enabled is False
-        assert cfg.document_search_share_with_cloud is False
+        assert cfg.codex_share_document_search is False
         assert cfg.document_search_folders == defaults["document_search_folders"] == ["Documents"]
         assert cfg.document_search_max_file_mb == defaults["document_search_max_file_mb"]
         assert cfg.document_search_rescan_minutes == defaults["document_search_rescan_minutes"]
@@ -28,12 +28,12 @@ class TestDocumentSearchSettings:
     def test_only_a_real_true_opts_in(self, tmp_path, monkeypatch):
         for junk in ("true", 1, "yes", None):
             write(tmp_path, monkeypatch, {"document_search_enabled": junk,
-                                          "document_search_share_with_cloud": junk})
+                                          "codex_share_document_search": junk})
             cfg = load_settings()
-            assert cfg.document_search_enabled is False and cfg.document_search_share_with_cloud is False
-        write(tmp_path, monkeypatch, {"document_search_enabled": True, "document_search_share_with_cloud": True})
+            assert cfg.document_search_enabled is False and cfg.codex_share_document_search is False
+        write(tmp_path, monkeypatch, {"document_search_enabled": True, "codex_share_document_search": True})
         cfg = load_settings()
-        assert cfg.document_search_enabled is True and cfg.document_search_share_with_cloud is True
+        assert cfg.document_search_enabled is True and cfg.codex_share_document_search is True
 
     def test_folders_and_bounds(self, tmp_path, monkeypatch):
         write(tmp_path, monkeypatch, {"document_search_folders": ["Documents/Uni", "", 3, " Desktop "],

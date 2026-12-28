@@ -380,7 +380,6 @@ class Settings:
     smarthome_mqtt_hidden: list[str] = field(default_factory=list)
     # Device ids that always ask before any change.
     smarthome_confirm_devices: list[str] = field(default_factory=list)
-    smarthome_share_with_cloud: bool = False
     # Play songs, albums, artists and library playlists in the Apple Music app (Windows). Off by default:
     # catalogue searches send the search text to Apple's public iTunes Search API.
     apple_music_enabled: bool = False
@@ -422,6 +421,11 @@ class Settings:
     codex_share_desktop_referents: bool = True
     codex_share_foreground_window: bool = True
     codex_share_long_term_memory: bool = False
+    codex_share_calendar: bool = False
+    codex_share_email: bool = False
+    codex_share_document_search: bool = False
+    codex_share_activity_log: bool = False
+    codex_share_smarthome: bool = False
     codex_share_lists_reminders: bool = True
     codex_max_tool_calls: int = 8
     # Optional background Claude reply mode (see src/jarvis/claude_bridge/claude_bridge.spec.md)
@@ -435,6 +439,11 @@ class Settings:
     claude_share_desktop_referents: bool = True
     claude_share_foreground_window: bool = True
     claude_share_long_term_memory: bool = False
+    claude_share_calendar: bool = False
+    claude_share_email: bool = False
+    claude_share_document_search: bool = False
+    claude_share_activity_log: bool = False
+    claude_share_smarthome: bool = False
     claude_share_lists_reminders: bool = True
     claude_max_tool_calls: int = 8
     api_enabled: bool = False
@@ -449,6 +458,11 @@ class Settings:
     api_share_desktop_referents: bool = True
     api_share_foreground_window: bool = True
     api_share_long_term_memory: bool = False
+    api_share_calendar: bool = False
+    api_share_email: bool = False
+    api_share_document_search: bool = False
+    api_share_activity_log: bool = False
+    api_share_smarthome: bool = False
     api_share_lists_reminders: bool = True
     api_max_tool_calls: int = 8
 
@@ -460,17 +474,11 @@ class Settings:
     activity_log_idle_after_sec: float = 300.0
     activity_log_excluded_processes: list[str] = field(default_factory=lambda: _activity_defaults()[0])
     activity_log_private_title_markers: list[str] = field(default_factory=lambda: _activity_defaults()[1])
-    # Whether cloud reply modes may use the activityLog tool. Off means activity data never
-    # leaves this PC.
-    activity_log_share_with_cloud: bool = False
 
     # Opt-in document search (see src/jarvis/documents/documents.spec.md): a local semantic index of the
     # listed folders inside the home folder, kept in the local database. Off by default.
     document_search_enabled: bool = False
     document_search_folders: list[str] = field(default_factory=lambda: list(DOCUMENT_SEARCH_FOLDERS))
-    # Whether cloud reply modes may use the documentSearch tool. Off means passages never
-    # leave this PC.
-    document_search_share_with_cloud: bool = False
     document_search_max_file_mb: int = 20
     document_search_rescan_minutes: int = 60
     # Read-only calendar (see src/jarvis/agenda/agenda.spec.md): Microsoft and Google sign-ins, secret ICS
@@ -479,13 +487,11 @@ class Settings:
     calendar_enabled: bool = False
     calendar_sources: list[Dict[str, Any]] = field(default_factory=list)
     calendar_cache_minutes: int = 15
-    calendar_share_with_cloud: bool = False
     # Read-only email (see src/jarvis/mail/mail.spec.md): IMAP, classic Outlook and Microsoft accounts.
     # Passwords and sign-ins live in the credential store. Off by default; added in Settings > Calendar &
     # Email (or python -m jarvis.mail).
     email_enabled: bool = False
     email_accounts: list[Dict[str, Any]] = field(default_factory=list)
-    email_share_with_cloud: bool = False
     # The OAuth apps behind "Sign in with Microsoft" and "Sign in with Google" (accounts/accounts.spec.md).
     # Defaults are jarvis.accounts.clients.BUILT_IN_OAUTH_CLIENTS; empty turns that sign-in off.
     microsoft_oauth_client_id: str = ""
@@ -893,6 +899,17 @@ def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
         cfg_json["_config_version"] = 6
         modified = True
 
+    # A single legacy grant covered all recipients allowed at the time of upgrade.
+    # Keep this recipient list fixed so a new bridge cannot inherit access.
+    if migration_version < 7:
+        for source in ("calendar", "email", "activity_log", "document_search", "smarthome"):
+            if cfg_json.pop(f"{source}_share_with_cloud", False) is True:
+                for mode in ("codex", "claude", "api"):
+                    if cfg_json.get(f"{mode}_enabled") is True:
+                        cfg_json.setdefault(f"{mode}_share_{source}", True)
+        cfg_json["_config_version"] = 7
+        modified = True
+
     # API keys belong in the credential store. Not tied to a version: a key that could not move
     # (no store available) is tried again on every load, and a key is never dropped unstored.
     if _move_secrets_to_store(cfg_json):
@@ -1071,7 +1088,6 @@ def get_default_config() -> Dict[str, Any]:
         "smarthome_mqtt_discovery_prefix": "homeassistant",
         "smarthome_mqtt_hidden": [],
         "smarthome_confirm_devices": [],
-        "smarthome_share_with_cloud": False,
         "apple_music_enabled": False,
         "apple_music_country": "",
         "tts_pc_speakers_enabled": True,
@@ -1097,6 +1113,11 @@ def get_default_config() -> Dict[str, Any]:
         "codex_share_desktop_referents": True,
         "codex_share_foreground_window": True,
         "codex_share_long_term_memory": False,
+        "codex_share_calendar": False,
+        "codex_share_email": False,
+        "codex_share_document_search": False,
+        "codex_share_activity_log": False,
+        "codex_share_smarthome": False,
         "codex_share_lists_reminders": True,
         "codex_max_tool_calls": 8,
         "claude_model": "haiku",
@@ -1109,6 +1130,11 @@ def get_default_config() -> Dict[str, Any]:
         "claude_share_desktop_referents": True,
         "claude_share_foreground_window": True,
         "claude_share_long_term_memory": False,
+        "claude_share_calendar": False,
+        "claude_share_email": False,
+        "claude_share_document_search": False,
+        "claude_share_activity_log": False,
+        "claude_share_smarthome": False,
         "claude_share_lists_reminders": True,
         "claude_max_tool_calls": 8,
         "api_enabled": False,
@@ -1123,6 +1149,11 @@ def get_default_config() -> Dict[str, Any]:
         "api_share_desktop_referents": True,
         "api_share_foreground_window": True,
         "api_share_long_term_memory": False,
+        "api_share_calendar": False,
+        "api_share_email": False,
+        "api_share_document_search": False,
+        "api_share_activity_log": False,
+        "api_share_smarthome": False,
         "api_share_lists_reminders": True,
         "api_max_tool_calls": 8,
         "activity_log_enabled": False,
@@ -1131,19 +1162,15 @@ def get_default_config() -> Dict[str, Any]:
         "activity_log_idle_after_sec": 300.0,
         "activity_log_excluded_processes": _activity_defaults()[0],
         "activity_log_private_title_markers": _activity_defaults()[1],
-        "activity_log_share_with_cloud": False,
         "document_search_enabled": False,
         "document_search_folders": list(DOCUMENT_SEARCH_FOLDERS),
-        "document_search_share_with_cloud": False,
         "document_search_max_file_mb": 20,
         "document_search_rescan_minutes": 60,
         "calendar_enabled": False,
         "calendar_sources": [],
         "calendar_cache_minutes": 15,
-        "calendar_share_with_cloud": False,
         "email_enabled": False,
         "email_accounts": [],
-        "email_share_with_cloud": False,
         **BUILT_IN_OAUTH_CLIENTS,
         "screen_awareness_enabled": True,
         "file_delete_enabled": False,
@@ -1652,6 +1679,11 @@ def load_settings() -> Settings:
         claude_share_desktop_referents=bool(merged.get("claude_share_desktop_referents", True)),
         claude_share_foreground_window=bool(merged.get("claude_share_foreground_window", True)),
         claude_share_long_term_memory=merged.get("claude_share_long_term_memory", False) is True,
+        claude_share_calendar=merged.get("claude_share_calendar", False) is True,
+        claude_share_email=merged.get("claude_share_email", False) is True,
+        claude_share_document_search=merged.get("claude_share_document_search", False) is True,
+        claude_share_activity_log=merged.get("claude_share_activity_log", False) is True,
+        claude_share_smarthome=merged.get("claude_share_smarthome", False) is True,
         claude_share_lists_reminders=bool(merged.get("claude_share_lists_reminders", True)),
         claude_max_tool_calls=_bounded_number(merged.get("claude_max_tool_calls", 8), 8, 1, int),
         api_enabled=merged.get("api_enabled") is True,
@@ -1666,6 +1698,11 @@ def load_settings() -> Settings:
         api_share_desktop_referents=merged.get("api_share_desktop_referents", True) is True,
         api_share_foreground_window=merged.get("api_share_foreground_window", True) is True,
         api_share_long_term_memory=merged.get("api_share_long_term_memory", False) is True,
+        api_share_calendar=merged.get("api_share_calendar", False) is True,
+        api_share_email=merged.get("api_share_email", False) is True,
+        api_share_document_search=merged.get("api_share_document_search", False) is True,
+        api_share_activity_log=merged.get("api_share_activity_log", False) is True,
+        api_share_smarthome=merged.get("api_share_smarthome", False) is True,
         api_share_lists_reminders=merged.get("api_share_lists_reminders", True) is True,
         api_max_tool_calls=_bounded_number(merged.get("api_max_tool_calls", 8), 8, 1, int),
         codex_model=_text(merged.get("codex_model"), defaults["codex_model"]),
@@ -1683,6 +1720,11 @@ def load_settings() -> Settings:
         codex_share_desktop_referents=bool(merged.get("codex_share_desktop_referents", True)),
         codex_share_foreground_window=bool(merged.get("codex_share_foreground_window", True)),
         codex_share_long_term_memory=merged.get("codex_share_long_term_memory", False) is True,
+        codex_share_calendar=merged.get("codex_share_calendar", False) is True,
+        codex_share_email=merged.get("codex_share_email", False) is True,
+        codex_share_document_search=merged.get("codex_share_document_search", False) is True,
+        codex_share_activity_log=merged.get("codex_share_activity_log", False) is True,
+        codex_share_smarthome=merged.get("codex_share_smarthome", False) is True,
         codex_share_lists_reminders=bool(merged.get("codex_share_lists_reminders", True)),
         codex_max_tool_calls=_bounded_number(merged.get("codex_max_tool_calls", 8), 8, 1, int),
         activity_log_enabled=merged.get("activity_log_enabled") is True,
@@ -1693,21 +1735,17 @@ def load_settings() -> Settings:
                                                      defaults["activity_log_excluded_processes"]),
         activity_log_private_title_markers=_string_list(merged.get("activity_log_private_title_markers"),
                                                         defaults["activity_log_private_title_markers"]),
-        activity_log_share_with_cloud=merged.get("activity_log_share_with_cloud") is True,
         document_search_enabled=merged.get("document_search_enabled") is True,
         document_search_folders=_string_list(merged.get("document_search_folders"),
                                              defaults["document_search_folders"]),
-        document_search_share_with_cloud=merged.get("document_search_share_with_cloud") is True,
         document_search_max_file_mb=_bounded_number(merged.get("document_search_max_file_mb", 20), 20, 1, int),
         document_search_rescan_minutes=_bounded_number(merged.get("document_search_rescan_minutes", 60), 60, 5,
                                                        int),
         calendar_enabled=merged.get("calendar_enabled") is True,
         calendar_sources=_named_entries(merged.get("calendar_sources"), _CALENDAR_SOURCE_FIELDS),
         calendar_cache_minutes=_bounded_number(merged.get("calendar_cache_minutes", 15), 15, 0, int),
-        calendar_share_with_cloud=merged.get("calendar_share_with_cloud") is True,
         email_enabled=merged.get("email_enabled") is True,
         email_accounts=_named_entries(merged.get("email_accounts"), _EMAIL_ACCOUNT_FIELDS),
-        email_share_with_cloud=merged.get("email_share_with_cloud") is True,
         **{key: _text(merged.get(key), default).strip() for key, default in BUILT_IN_OAUTH_CLIENTS.items()},
         screen_awareness_enabled=merged.get("screen_awareness_enabled", True) is True,
         file_delete_enabled=merged.get("file_delete_enabled") is True,
@@ -1765,7 +1803,6 @@ def load_settings() -> Settings:
                                          or defaults["smarthome_mqtt_discovery_prefix"]),
         smarthome_mqtt_hidden=_string_list(merged.get("smarthome_mqtt_hidden"), []),
         smarthome_confirm_devices=_string_list(merged.get("smarthome_confirm_devices"), []),
-        smarthome_share_with_cloud=merged.get("smarthome_share_with_cloud") is True,
         apple_music_enabled=merged.get("apple_music_enabled") is True,
         apple_music_country=_store_country(merged.get("apple_music_country")),
         tts_pc_speakers_enabled=bool(merged.get("tts_pc_speakers_enabled", True)),

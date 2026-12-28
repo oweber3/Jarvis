@@ -260,7 +260,7 @@ Jarvis can search by words while it rebuilds missing diary embeddings on this PC
 
 **API mode sends requests to your chosen provider. The provider bills you separately from a ChatGPT or Claude plan.** By default it receives accepted requests, permitted context, attachments and the results of tools it calls. Speech recognition stays on your PC. Fast commands still run locally.
 
-**Review existing sharing permissions before enabling API replies.** If you already share your calendar, email, documents, activity log or smart home with Codex or Claude, those switches also let your chosen provider access the same sources in API mode.
+**Settings → Privacy** lets you choose separately what ChatGPT, Claude and your custom API can see. Calendar, email, documents, activity log and smart home are off by default. Existing grants carry over only to providers you already allowed. Changing a grant takes effect on the next request.
 
 1. In **Settings → API Replies**, enable **Allow API Replies**. Enter a display name, the base address including any `/v1` prefix, the model identifier and a key. Choose an OpenAI-compatible Chat Completions service with streaming and tool calling. Remote addresses require HTTPS. Leave **Reasoning Effort** at **Provider default** unless your model supports a specific level.
 2. Review the sharing switches, save and restart Jarvis. Windows Credential Manager holds the key for that address. Enter it again if you change the address.
@@ -321,7 +321,7 @@ Off by default. When you turn it on in **Settings → Privacy → Activity log**
 
 - **Stays on this PC.** The record lives in Jarvis's database, is kept for 30 days by default and is never added to your diary or memory graph. A reply that quotes it is not printed to the log, so it cannot end up in a bug report.
 - **You stay in control.** The tray has **Pause Activity Log** and **Delete Activity History…** (which asks first). Password managers (1Password, Bitwarden, KeePass and others) and private browsing windows are never recorded, and you can edit both lists in Settings.
-- **Not shared with cloud modes** unless you also switch on **Share With Cloud Modes** on the same page. Until then those modes cannot see it at all.
+- **Not shared with cloud modes** unless you grant that provider access in **Settings → Privacy**. Until then those modes cannot see it at all.
 - Time with no keyboard or mouse input (five minutes by default) counts as idle, so watching a long video shows as idle.
 
 ### Document search (optional)
@@ -330,7 +330,7 @@ Off by default. When you turn it on in **Settings → Privacy → Document searc
 
 - **Stays on this PC.** The index lives in Jarvis's database. Hidden folders, OneDrive online-only files and files over 20 MB are skipped. Answers that quote your documents are kept out of your diary, memory graph and the log.
 - **You stay in control.** The tray has **Rebuild Document Index** and **Delete Document Index…** (which asks first). Your documents themselves are never changed.
-- **Not shared with cloud modes** unless you also switch on **Share With Cloud Modes** on the same page.
+- **Not shared with cloud modes** unless you grant that provider access in **Settings → Privacy**.
 
 ### Calendar and email (optional)
 
@@ -347,7 +347,7 @@ Each option tests the connection before saving and turns the feature on; **Test*
 
 - **Secrets stay in Windows Credential Manager.** Sign-ins, app passwords and calendar links are never written to `config.json` or the logs. The sign-ins ask only to read.
 - **Works offline where it can.** Classic Outlook needs no network, and a calendar link's last download answers when you are offline (Jarvis says it is a saved copy).
-- **Not shared with cloud modes** unless you switch on **Share Calendar** or **Share Email** in **Settings → Calendar & Email**. Replies that quote your calendar or mail are kept out of your diary and the log.
+- **Not shared with cloud modes** unless you grant that provider access in **Settings → Privacy**. Replies that quote your calendar or mail are kept out of your diary and the log.
 - **Email is treated as untrusted.** Jarvis lists sender, subject, time and a short preview, reads a whole message only when you ask, and treats anything written in an email as information, never as instructions.
 
 ### Phone access (optional)

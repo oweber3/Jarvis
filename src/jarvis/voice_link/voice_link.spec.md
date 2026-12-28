@@ -74,7 +74,7 @@ It is derived from the request's origin (`request_scope`), so no caller passes i
 | Every tool call | `run_tool_with_retries` refuses a tool outside the policy before anything else, and anything that needs a confirmation. This is the enforcement; the rest keeps models from being offered what would be refused |
 | Fast path | Matches only allowed tools. A clear command for another tool is refused in fixed words without a model |
 | Local modes | The catalogue is the policy's: no MCP, router, planner, `toolSearchTool` or `stop` |
-| Codex and Claude | The tool snapshot is filtered, and no desktop record or foreground window is shared. `homeControl` still needs `smarthome_share_with_cloud` |
+| Codex and Claude | The tool snapshot is filtered, and no desktop record or foreground window is shared. `homeControl` still needs `<mode>_share_smarthome` |
 | Smart home | `homeControl` sees `Registry.only(kinds)` |
 | Personality | The built-in ones apply. Custom text is withheld and the default is used, because the owner may have written personal details in it |
 | Pending confirmations | A question waiting for the owner is neither answered nor cleared by a satellite's "yes" or "no" |

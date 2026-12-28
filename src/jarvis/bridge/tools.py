@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 from ..debug import debug_log
-from ..documents import runtime as documents_runtime
-from ..memory import activity_runtime
 
 EXECUTE_TOOL = "jarvis_execute"
 # Local routing helpers, the reply-mode switch and the conversation-ending ``stop`` tool are never
@@ -25,30 +23,14 @@ PERSONAL_DATA_TOOLS = frozenset({"logMeal", "fetchMeals", "deleteMeal", "memoryS
 LISTS_REMINDERS_TOOLS = frozenset({"scheduleControl", "listControl", "noteControl"})
 
 
-def _switch(key: str) -> Callable[[Any], bool]:
-    return lambda cfg: getattr(cfg, key, False) is True
-
-
-@dataclass(frozen=True)
-class CloudGatedSource:
-    """An opt-in personal source. ``shared``: whether cloud modes are offered its tool (only a real
-    ``True`` counts). ``enabled``: whether it is turned on. A private turn that quoted it is shared only
-    while it is both (``bridge.settings.share_private_turn``)."""
-    enabled: Callable[[Any], bool]
-    shared: Callable[[Any], bool]
-
-
-# Every opt-in personal source, by tool name: the name a private turn records as its source
-# (``memory.activity_log.mark_turn_private``). Each tool is offered to a cloud model only while its own
-# sharing switch allows it, and a turn that quoted any of them is private.
-CLOUD_GATED_TOOLS: Dict[str, CloudGatedSource] = {
-    "activityLog": CloudGatedSource(enabled=_switch("activity_log_enabled"),
-                                    shared=activity_runtime.shared_with_cloud),
-    "documentSearch": CloudGatedSource(enabled=documents_runtime.enabled, shared=documents_runtime.shared_with_cloud),
-    "calendar": CloudGatedSource(enabled=_switch("calendar_enabled"), shared=_switch("calendar_share_with_cloud")),
-    "email": CloudGatedSource(enabled=_switch("email_enabled"), shared=_switch("email_share_with_cloud")),
-    # Device names, rooms and states describe the user's home (smarthome/smarthome.spec.md).
-    "homeControl": CloudGatedSource(enabled=_switch("smarthome_enabled"), shared=_switch("smarthome_share_with_cloud")),
+# Keys are also the source names recorded on private turns and desktop referents.
+# Values are used for <source>_enabled and <mode>_share_<source>.
+CLOUD_GATED_TOOLS = {
+    "activityLog": "activity_log",
+    "documentSearch": "document_search",
+    "calendar": "calendar",
+    "email": "email",
+    "homeControl": "smarthome",
 }
 _DESCRIPTION_CHARS = 600
 _REQUEST_ID = {"type": "string", "description": "The request ID from the turn input."}
@@ -123,6 +105,7 @@ def execute_tool_description(tools: Dict[str, Dict[str, Any]]) -> str:
 
 
 def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_reminders: bool,
+                        shared_private_sources: FrozenSet[str] = frozenset(),
                         log_tag: str = "bridge") -> Dict[str, Dict[str, Any]]:
     """Tools a bridge may use for one request: name -> description and input schema."""
     from ..tools.registry import BRIDGE_ONLY_TOOLS, BUILTIN_TOOLS, get_cached_mcp_tools
@@ -135,8 +118,7 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
             continue
         if name in LISTS_REMINDERS_TOOLS and not share_lists_reminders:
             continue
-        gate = CLOUD_GATED_TOOLS.get(name)
-        if gate is not None and not gate.shared(cfg):
+        if name in CLOUD_GATED_TOOLS and name not in shared_private_sources:
             continue
         snapshot[name] = {
             "description": (tool.description or "")[:_DESCRIPTION_CHARS],
@@ -145,7 +127,7 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
     if getattr(cfg, "mcps", None):
         try:
             for name, spec in get_cached_mcp_tools().items():
-                if name in BRIDGE_ONLY_TOOLS:
+                if name in BRIDGE_ONLY_TOOLS or name in CLOUD_GATED_TOOLS:
                     continue
                 snapshot[name] = {
                     "description": (spec.description or "")[:_DESCRIPTION_CHARS],

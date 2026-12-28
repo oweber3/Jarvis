@@ -88,9 +88,9 @@ Low priority and bounded:
 
 ## Privacy
 
-- **Cloud boundary.** In Codex and Claude reply modes the tool is withheld from the request's tool snapshot unless `document_search_share_with_cloud` is true (default false; only a real `true` counts) and sharing has not been stopped since start (`runtime.shared_with_cloud`). The gate lives in the shared `bridge.tools.build_tool_snapshot`, so it applies to both modes, and a call for a withheld tool is refused like any name outside the snapshot. When sharing is on, the passages the model asks for (with file names and paths) are sent to the provider like any other tool result; Settings says so. The local model always has the tool while document search is on.
+- **Cloud boundary.** In cloud reply modes the tool is withheld from the request's tool snapshot unless `<mode>_share_document_search` is true (default false; only a real `true` counts). The gate lives in the shared `bridge.tools.build_tool_snapshot`, so it applies to every mode, and a call for a withheld tool is refused like any name outside the snapshot. When sharing is on, the passages the model asks for (with file names and paths) are sent to the provider like any other tool result; Settings says so. The local model always has the tool while document search is on.
 - **Private turns.** A turn that used `documentSearch` is a private turn, exactly like one that used `activityLog` (`memory/activity_log.spec.md`, Diary and graph): the tool marks it, its messages stay in the hot window for follow-ups but out of the diary and therefore out of the knowledge graph, its reply is not printed to the console log, and follow-ups answered from the carried-over result are private too.
-- **Shared dialogue.** A private turn records the sources it quoted, in memory and in the web chat's rows in the Jarvis database. It is part of the recent dialogue sent to Codex or Claude only while every source it recorded is turned on and shared (`bridge.settings.share_private_turn`, `bridge/bridge.spec.md`): a turn that used `documentSearch` stays local while document search is off or `document_search_share_with_cloud` is off, whatever the other sources' switches say, and turns from other sources are not held back by it.
+- **Shared dialogue.** A private turn records the sources it quoted, in memory and in the web chat's rows in the Jarvis database. It is part of the recent dialogue sent to Codex or Claude only while every source it recorded is turned on and shared (`bridge.settings.share_private_turn`, `bridge/bridge.spec.md`): a turn that used `documentSearch` stays local while document search is off or `<mode>_share_document_search` is off, whatever the other sources' switches say, and turns from other sources are not held back by it.
 - **Logs** record counts and reason codes (files indexed, skipped, removed, passages returned, why a pass stopped), never names, paths, queries or text. The tag is `documents`.
 - Turning document search off stops indexing and removes the tool at the next start. The index stays until deleted from the tray or the CLI.
 
@@ -98,8 +98,8 @@ Low priority and bounded:
 
 - `Rebuild Document Index`: deletes the index and starts a fresh pass. Disabled, with a pointer to Settings, while document search is off.
 - `Delete Document Index…`: asks for confirmation (No is the default) and deletes every stored passage. Available while document search is off, so an old index can still be removed. With document search on, the next pass builds it again.
-- Both only request the change: bundled mode calls `jarvis.daemon.rebuild_document_index` and `delete_document_index` on a worker thread; subprocess mode writes `__DOCUMENTS__:{"action": "rebuild" | "delete" | "stop_sharing"}` to the daemon's stdin; with no daemon running, delete changes the database directly and rebuild waits for the next start.
-- Saving Settings with `Share With Codex and Claude` switched off sends `stop_sharing` while Jarvis runs. Switching it on takes effect at the next start.
+- Both only request the change: bundled mode calls `jarvis.daemon.rebuild_document_index` and `delete_document_index` on a worker thread; subprocess mode writes `__DOCUMENTS__:{"action": "rebuild" | "delete"}` to the daemon's stdin; with no daemon running, delete changes the database directly and rebuild waits for the next start.
+- Sharing changes apply on the next request for that provider.
 - Voice and text cannot rebuild or delete: the tool is read only.
 
 ## CLI
@@ -112,7 +112,7 @@ Low priority and bounded:
 |-----|---------|---------|
 | `document_search_enabled` | `false` | Master switch; only a real `true` opts in. Takes effect when Jarvis starts |
 | `document_search_folders` | `["Documents"]` | Folders to index, inside the home folder |
-| `document_search_share_with_cloud` | `false` | Whether Codex and Claude reply modes are offered `documentSearch` |
+| `<mode>_share_document_search` | `false` | Whether cloud reply modes are offered `documentSearch` |
 | `document_search_max_file_mb` | 20 | Larger files are skipped (at least 1) |
 | `document_search_rescan_minutes` | 60 | Minutes between passes (at least 5) |
 

@@ -341,14 +341,14 @@ class TestRequestContext:
     @pytest.mark.parametrize("share", ["true", 1, None])
     def test_only_a_real_true_shares_activity_turns(self, mode, codex_cfg, activate, dialogue_memory, share):
         dialogue_memory.add_message("assistant", "Proposal.docx - Word for two hours", diary=False)
-        codex_cfg.activity_log_share_with_cloud = share
+        setattr(codex_cfg, f"{mode}_share_activity_log", share)
         assert build_dialogue_context(dialogue_memory, bridge_settings(codex_cfg, mode)) == []
 
     def test_activity_turns_are_shared_when_the_owner_allows_it(self, mode, codex_cfg, activate, dialogue_memory):
         dialogue_memory.add_message("assistant", "Proposal.docx - Word for two hours", diary=False,
                                     private_sources={"activityLog"})
         codex_cfg.activity_log_enabled = True
-        codex_cfg.activity_log_share_with_cloud = True
+        setattr(codex_cfg, f"{mode}_share_activity_log", True)
         ctx = build_dialogue_context(dialogue_memory, bridge_settings(codex_cfg, mode))
         assert [m["content"] for m in ctx] == ["Proposal.docx - Word for two hours"]
 

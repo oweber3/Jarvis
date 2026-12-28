@@ -21,7 +21,7 @@ class TestDefaults:
         cfg = load_settings()
         assert cfg.activity_log_enabled is False
         assert cfg.activity_log_paused is False
-        assert cfg.activity_log_share_with_cloud is False
+        assert cfg.codex_share_activity_log is False
 
     def test_exclusions_default_to_the_data_file(self, tmp_path, monkeypatch):
         write(tmp_path, monkeypatch, {})
@@ -43,12 +43,12 @@ class TestDefaults:
 class TestOverrides:
     def test_only_a_real_true_opts_in(self, tmp_path, monkeypatch):
         for junk in ("true", 1, "yes", None):
-            write(tmp_path, monkeypatch, {"activity_log_enabled": junk, "activity_log_share_with_cloud": junk})
+            write(tmp_path, monkeypatch, {"activity_log_enabled": junk, "codex_share_activity_log": junk})
             cfg = load_settings()
-            assert cfg.activity_log_enabled is False and cfg.activity_log_share_with_cloud is False
-        write(tmp_path, monkeypatch, {"activity_log_enabled": True, "activity_log_share_with_cloud": True})
+            assert cfg.activity_log_enabled is False and cfg.codex_share_activity_log is False
+        write(tmp_path, monkeypatch, {"activity_log_enabled": True, "codex_share_activity_log": True})
         cfg = load_settings()
-        assert cfg.activity_log_enabled is True and cfg.activity_log_share_with_cloud is True
+        assert cfg.activity_log_enabled is True and cfg.codex_share_activity_log is True
 
     @pytest.mark.parametrize("key,value,expected", [
         ("activity_log_retention_days", 0, 1),

@@ -197,7 +197,7 @@ class TestCloudModes:
         provider = {"codex": codex_tool_snapshot, "claude": claude_tool_snapshot}[mode]
         spec = SimpleNamespace(description="d", inputSchema={})
         monkeypatch.setattr(registry, "get_cached_mcp_tools", lambda *a, **k: {"chrome__navigate": spec})
-        cfg = SimpleNamespace(mcps={"chrome": {}}, smarthome_enabled=True, smarthome_share_with_cloud=False,
+        cfg = SimpleNamespace(mcps={"chrome": {}}, smarthome_enabled=True, codex_share_smarthome=False,
                               codex_share_long_term_memory=True, claude_share_long_term_memory=True)
         with request_scope(SATELLITE_ORIGIN):
             offered = set(provider(cfg))

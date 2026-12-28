@@ -240,7 +240,7 @@ class TestCloudFollowUps:
 
         def ask(memory, sharing, db):
             mock_config.activity_log_enabled = True
-            mock_config.activity_log_share_with_cloud = sharing
+            mock_config.claude_share_activity_log = sharing
             bridge = _FakeBridge("You spent about two hours in Budget-2026.xlsx.")
             modes.start(mock_config, factories={"claude": lambda cfg: bridge}, save=lambda values: True)
             assert modes.wait_for_warm_up(5)

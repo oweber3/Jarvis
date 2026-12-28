@@ -514,6 +514,15 @@ def _build_field_metadata() -> List[FieldMeta]:
               f"list, a note or your reminders sends it to {provider}. When off, the model cannot use them; "
               f"local mode is unaffected.",
               "bool", shown_when=allowed)
+        for source, title, data in (
+            ("calendar", "Calendar", "events, times and locations"),
+            ("email", "Email", "senders, subjects and message text"),
+            ("document_search", "Documents", "passages, file names and paths"),
+            ("activity_log", "Activity log", "application names, window titles and times"),
+            ("smarthome", "Smart home", "device names, rooms and states"),
+        ):
+            f(f"{mode}_share_{source}", title, f"Send {data} to {provider} on request.",
+              "privacy", "bool", column=mode)
         heading("Limits")
         cloud("timeout_sec", "Answer Time Limit",
               "How long to wait for a request to finish.",
@@ -569,8 +578,6 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Access")
     api("enabled", "Allow API Replies",
         "In API mode your chosen provider receives accepted requests, the context you allow and tool results. "
-        "If you already share your calendar, email, documents, activity log or smart home with Codex or Claude, "
-        "the same switches also let your API provider access those sources in API mode. "
         "It bills you separately from ChatGPT or Claude plans. Say \"use API mode\" or choose API in the tray.",
         "bool")
     heading("Connection")
@@ -589,7 +596,6 @@ def _build_field_metadata() -> List[FieldMeta]:
     sharing_and_limits("api", api, allowed)
 
     # --- Privacy ---
-    recipients = "to OpenAI in Codex mode, Anthropic in Claude mode or your chosen provider in API mode."
     heading("Screen and files")
     f("screen_awareness_enabled", "Screen Awareness",
       "Let Jarvis look at your screen when you ask about it (\"what's on my screen?\", \"what does this "
@@ -630,11 +636,6 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Window titles containing any of these words are never recorded. Defaults to the private-browsing "
       "markers of common browsers in many languages.",
       "privacy", "list", shown_when=logging)
-    f("activity_log_share_with_cloud", "Share With Cloud Modes",
-      "Off by default: the activity log is available only to the local model, and never leaves this PC. "
-      "Turn on to let the cloud reply modes read it, which sends the parts they ask for "
-      "(application names and window titles) " + recipients,
-      "privacy", "bool", shown_when=logging)
     f("activity_log_idle_after_sec", "Idle After",
       "Time without keyboard or mouse input before time is recorded as idle instead of as the "
       "application you left open.",
@@ -653,11 +654,6 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Folders inside your home folder: Documents, Desktop, a path such as Documents/University, or a full "
       "path. Folders outside your home folder are skipped.",
       "privacy", "list", shown_when=documents)
-    f("document_search_share_with_cloud", "Share With Cloud Modes",
-      "Off by default: document search is available only to the local model, and your documents never leave "
-      "this PC. Turn on to let the cloud reply modes search them, which sends the passages they "
-      "ask for (with file names and paths) " + recipients,
-      "privacy", "bool", shown_when=documents)
     f("document_search_max_file_mb", "Largest File",
       "Files bigger than this are not indexed.",
       "privacy", "int", min_val=1, max_val=500, step=1, suffix="MB", advanced=True, shown_when=documents)
@@ -681,15 +677,6 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Minutes a calendar read from a link is reused before it is downloaded again. When offline, Jarvis answers "
       "from the last copy and says so.",
       "accounts", "int", min_val=0, max_val=1440, step=5, suffix="min", advanced=True, shown_when=calendar_on)
-    heading("Sharing")
-    f("calendar_share_with_cloud", "Share Calendar With Cloud Modes",
-      "Off by default: your calendar is available only to the local model. Turn on to let the cloud "
-      "reply modes read it, which sends the events they ask for " + recipients,
-      "accounts", "bool", shown_when=calendar_on)
-    f("email_share_with_cloud", "Share Email With Cloud Modes",
-      "Off by default: your email is available only to the local model. Turn on to let the cloud "
-      "reply modes read it, which sends the messages they ask for " + recipients,
-      "accounts", "bool", shown_when=email_on)
     heading("Smart home")
     smart_home = _on("smarthome_enabled")
     f("smarthome_enabled", "Control My Smart Home",
@@ -725,11 +712,6 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("smarthome_mqtt_discovery_prefix", "Discovery Prefix",
       "The topic devices announce themselves under. Home Assistant's default is homeassistant.",
       "smarthome", "str", advanced=True, shown_when=smart_home)
-    heading("Sharing")
-    f("smarthome_share_with_cloud", "Share Smart Home With Cloud Modes",
-      "Off by default: your devices are available only to the local model. Turn on to let the cloud "
-      "reply modes control them, which sends device names, rooms and states " + recipients,
-      "smarthome", "bool", shown_when=smart_home)
     heading("Location")
     located = _on("location_enabled")
     f("location_enabled", "Use Location",

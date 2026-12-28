@@ -13,6 +13,8 @@ from ..tools.schema_validation import validate_arguments
 from ..tools.types import OUTCOME_UNKNOWN_REPLY, ToolImage
 from ..utils.redact import redact
 from .broker import Broker
+from .settings import bridge_settings
+from .tools import CLOUD_GATED_TOOLS
 
 AWAITING_TEXT = "Jarvis is asking the user to confirm. Make no more calls and end this turn."
 
@@ -42,6 +44,8 @@ class ToolCallRunner:
         if not isinstance(tool, str) or not call_id:
             problem = "tool_name is not a string" if not isinstance(tool, str) else "the call has no ID"
             return {"status": "refused", "reason": "invalid_arguments", "error": problem}, None, ()
+        if tool in CLOUD_GATED_TOOLS and tool not in bridge_settings(self.cfg, self.mode).shared_private_sources:
+            return {"status": "refused", "reason": "not_allowed"}, None, ()
         decision = self.broker.begin_execute(rid, call_id, tool, arguments, thread_id, turn_id)
         if decision.kind == "refused":
             refused = {"status": "refused", "reason": decision.reason}
@@ -65,6 +69,10 @@ class ToolCallRunner:
             self.broker.record_uncertain(rid, call_id)
             return ({"status": "uncertain", "text": "The action failed part way; its outcome is uncertain."},
                     None, ())
+        # A permission can be withdrawn while a slow source is producing its answer.
+        if tool in CLOUD_GATED_TOOLS and tool not in bridge_settings(self.cfg, self.mode).shared_private_sources:
+            self.broker.record_result(rid, call_id, "refused", "")
+            return {"status": "refused", "reason": "not_allowed"}, None, ()
         text = redact(result.model_text)
         pending = None if result.success else self.store.pending_for_ref(rid)
         if pending is not None:

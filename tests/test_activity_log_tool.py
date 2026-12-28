@@ -29,7 +29,7 @@ def restore_registry():
 def cfg(mock_config, tmp_path):
     mock_config.db_path = str(tmp_path / "jarvis.db")
     mock_config.activity_log_enabled = True
-    mock_config.activity_log_share_with_cloud = False
+    mock_config.codex_share_activity_log = False
     mock_config.windows_tools_enabled = True
     return mock_config
 
@@ -140,7 +140,7 @@ class TestRunning:
 
 @pytest.mark.unit
 class TestCloudBoundary:
-    """Neither Codex nor Claude is offered the tool unless activity_log_share_with_cloud is true."""
+    """Neither Codex nor Claude is offered the tool unless codex_share_activity_log is true."""
 
     def snapshots(self, cfg):
         from jarvis.claude_bridge.service import claude_tool_snapshot
@@ -149,7 +149,7 @@ class TestCloudBoundary:
 
     def bridge_cfg(self, cfg, share):
         return SimpleNamespace(
-            activity_log_share_with_cloud=share, mcps={},
+            codex_share_activity_log=share, claude_share_activity_log=share, mcps={},
             codex_share_long_term_memory=False, claude_share_long_term_memory=False,
             db_path=cfg.db_path, activity_log_enabled=True)
 
@@ -185,28 +185,3 @@ class TestCloudBoundary:
 
         assert decision.kind == "refused"
         assert not al.consume_turn_private()
-
-
-@pytest.mark.unit
-class TestStopSharingAtRuntime:
-    """Switching cloud sharing off takes the log away from Codex and Claude at once, before any restart."""
-
-    def test_stop_sharing_withholds_the_tool_and_private_dialogue(self, cfg, monkeypatch):
-        from jarvis import daemon
-        from jarvis.bridge.settings import bridge_settings
-        from jarvis.memory import activity_runtime
-        from desktop_app.activity_menu import request_line
-        monkeypatch.setattr(activity_runtime, "_sharing_stopped", False)
-        configure_activity_log_tool(cfg, platform="win32")
-        boundary = TestCloudBoundary()
-        shared = boundary.bridge_cfg(cfg, True)
-        assert "activityLog" in bridge_settings(shared, "claude").shared_private_sources
-        ran = []
-        monkeypatch.setattr(daemon.threading, "Thread",
-                            lambda target, **kw: SimpleNamespace(start=lambda: ran.append(target())))
-        assert daemon.handle_activity_stdin_line(request_line("stop_sharing"))
-        assert ran
-        for mode in ("codex", "claude"):
-            assert "activityLog" not in bridge_settings(shared, mode).shared_private_sources, mode
-        for mode, snapshot in boundary.snapshots(shared).items():
-            assert "activityLog" not in snapshot, mode

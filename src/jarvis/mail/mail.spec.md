@@ -64,7 +64,7 @@ Registered by `registry.configure_email_tool(cfg)` only when `email_enabled` is 
 
 ## Cloud boundary
 
-`email_share_with_cloud` (default false; only a real `true` counts) decides whether Codex and Claude are offered `email` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read email records `email` as its private source and is shared with them only while `email_enabled` and `email_share_with_cloud` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning email off keeps its earlier turns local.
+`<mode>_share_email` (default false; only a real `true` counts) decides whether a cloud provider is offered `email` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read email records `email` as its private source and is shared with them only while `email_enabled` and `<mode>_share_email` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning email off keeps its earlier turns local.
 
 ## Setup command
 
@@ -82,7 +82,7 @@ It tests the account (reads the newest message's summary), keeps the secret only
 |-----|---------|---------|
 | `email_enabled` | `false` | Offer the `email` tool |
 | `email_accounts` | `[]` | Account entries, added in Settings > Calendar & Email or by the setup command |
-| `email_share_with_cloud` | `false` | Whether Codex and Claude may read email |
+| `<mode>_share_email` | `false` | Whether the provider may read email |
 
 Settings rows sit on the Calendar & Email page, under the account list.
 

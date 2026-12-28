@@ -88,7 +88,7 @@ def build_desktop_context(cfg: Any, settings: BridgeSettings, origin: str,
         from .tools import CLOUD_GATED_TOOLS
         others = dr.others_for_request([
             other for other in dr.live_others(cfg)
-            if other.tool not in CLOUD_GATED_TOOLS or CLOUD_GATED_TOOLS[other.tool].shared(cfg)])
+            if other.tool not in CLOUD_GATED_TOOLS or other.tool in settings.shared_private_sources])
         if windows:
             desktop["desktop_referents"] = windows
         if others:

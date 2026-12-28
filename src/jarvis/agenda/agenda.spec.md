@@ -80,7 +80,7 @@ Registered by `registry.configure_calendar_tool(cfg)` only when `calendar_enable
 
 ## Cloud boundary
 
-`calendar_share_with_cloud` (default false; only a real `true` counts) decides whether Codex and Claude are offered `calendar` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read the calendar records `calendar` as its private source and is shared with them only while `calendar_enabled` and `calendar_share_with_cloud` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning the calendar off keeps its earlier turns local.
+`<mode>_share_calendar` (default false; only a real `true` counts) decides whether a cloud provider is offered `calendar` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read the calendar records `calendar` as its private source and is shared with them only while `calendar_enabled` and `<mode>_share_calendar` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning the calendar off keeps its earlier turns local.
 
 ## Setup command
 
@@ -93,7 +93,7 @@ Settings > Calendar & Email is the main way to add calendars (`accounts/accounts
 | `calendar_enabled` | `false` | Offer the `calendar` tool |
 | `calendar_sources` | `[]` | Source entries, added in Settings > Calendar & Email or by the setup command |
 | `calendar_cache_minutes` | 15 | Minutes a fetched ICS calendar is reused (0 fetches every time) |
-| `calendar_share_with_cloud` | `false` | Whether Codex and Claude may read the calendar |
+| `<mode>_share_calendar` | `false` | Whether the provider may read the calendar |
 
 Settings rows sit on the Calendar & Email page, under the account list. The OAuth client IDs (`accounts/accounts.spec.md`) have no rows.
 
