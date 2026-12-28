@@ -173,6 +173,8 @@ The broker holds tool calls and answers until dispatch within the original deadl
 
 ## Verification contract
 
+After explicit approval, `python evals/probe_bridge_stream.py --live codex claude` checks event order on the installed CLIs. Name only the providers to check. Each name sends one synthetic question with the built-in model defaults, up to three requests in total. The probe budgets 50 seconds plus process cleanup, has no executable tools, uses no personal context, database or audio and suppresses the Settings model cache. Output is limited to the provider, event order and types, known phase and block labels, elapsed milliseconds and whether deltas arrived. The exit code indicates success. Without `--live` nothing starts.
+
 Behaviours that automated tests assert with fake children, a loopback HTTP server and inert tools, for every bridge:
 
 - Local mode starts no process and imports no bridge implementation.
