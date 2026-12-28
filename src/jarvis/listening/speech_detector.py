@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import queue
 import threading
+import time
 import warnings
 import weakref
 from dataclasses import dataclass
@@ -79,15 +80,20 @@ class WebRTC:
             return None
 
 
-def _run_windows(session, requests, replies):
-    while (inputs := requests.get()) is not None:
+def _run_windows(session, requests, failed):
+    while (request := requests.get()) is not None:
+        inputs, deadline, replies = request
+        del request
         try:
+            if time.perf_counter() >= deadline:
+                continue
             score, state = session.run(None, inputs)
             probability = score.item()
             if not 0 <= probability <= 1:
                 raise ValueError("Invalid probability")
             replies.put((probability >= 0.5, state))
         except Exception:
+            failed.set()
             replies.put(None)
             return
         finally:
@@ -99,9 +105,10 @@ class Silero:
 
     def __init__(self, session):
         self._requests = queue.SimpleQueue()
-        self._replies = queue.SimpleQueue()
+        self._failed = threading.Event()
+        self._misses = 0
         self._stop = weakref.finalize(self, self._requests.put, None)
-        threading.Thread(target=_run_windows, args=(session, self._requests, self._replies),
+        threading.Thread(target=_run_windows, args=(session, self._requests, self._failed),
                          daemon=True, name="silero-vad").start()
         self.reset()
 
@@ -112,7 +119,7 @@ class Silero:
         self._speech = False
 
     def feed(self, pcm: np.ndarray) -> bool | None:
-        if not self._stop.alive:
+        if not self._stop.alive or self._failed.is_set():
             return None
         self._pending = np.concatenate((self._pending, pcm))
         if self._pending.size < 512:
@@ -121,15 +128,24 @@ class Silero:
         self._pending = self._pending[512:]
         inputs = {"input": np.concatenate((self._context, window))[None, :],
                   "state": self._state, "sr": np.array(16000, np.int64)}
-        self._requests.put(inputs)
+        # A private reply queue keeps a late verdict out of every subsequent window.
+        replies = queue.SimpleQueue()
+        deadline = time.perf_counter() + 0.01
+        self._requests.put((inputs, deadline, replies))
         try:
-            result = self._replies.get(timeout=0.01)
+            result = replies.get(timeout=max(0, deadline - time.perf_counter()))
         except queue.Empty:
             result = None
-        if result is None:
-            self._stop()
-            debug_log("Silero unavailable, keeping standard speech detection", "voice")
+        if result is None or time.perf_counter() >= deadline:
+            self._misses += 1
+            self._speech = None
+            self._context = np.zeros(64, np.float32)
+            self._state = np.zeros((2, 1, 128), np.float32)
+            if self._failed.is_set() or self._misses >= 3:
+                self._stop()
+                debug_log("Silero unavailable, keeping standard speech detection", "voice")
             return None
+        self._misses = 0
         self._context = window[-64:]
         self._speech, self._state = result
         return self._speech

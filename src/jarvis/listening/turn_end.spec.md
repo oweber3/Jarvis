@@ -28,9 +28,13 @@ Silero is unavailable and retain the listener's energy fallback on WebRTC error.
 Silero consumes 512 new samples with 64 samples of context and recurrent
 state. It carries the remainder forward and returns the last decision
 (initially silence) between windows. The speech threshold is at least 0.5.
-A daemon worker handles inference. A failure or a wait exceeding 10 ms
-disables that detector instance. `reset()` forgets stream history including
-partial frames and does not revive a failed model.
+A daemon worker handles inference. Each complete window has one 10 ms
+budget including queue time, measured with the high-resolution performance
+counter. A missed deadline discards the private reply, clears recurrent
+history and returns None until a fresh window succeeds. A successful window
+clears the miss count. Three consecutive misses or a model error disable
+the instance. `reset()` forgets stream history including partial frames
+and does not revive a failed model or clear the miss count.
 
 ## Turn decisions
 
@@ -41,8 +45,10 @@ worker at a time left-pads with silence, normalises, extracts Whisper log-mel
 features (80 by 800) and evaluates the completion probability. Above 0.5
 means finished. Invalid samples, failures and expired decisions give None.
 
-Poll `decision.done()` before reading `decision.result()`. The latter can
-wait up to the remaining deadline (150 ms from submission by default).
+Poll `decision.done()` before reading the verdict with `decision.result()`
+or the completion score with `decision.probability()`. Both read the same
+prediction and can wait up to the remaining deadline (150 ms from submission
+by default).
 A late result is discarded. Native inference can outlive its deadline and
 occupies the single slot until it exits. Discard the decision if speech
 resumes or the stream resets. Only a current True can support ending early.
@@ -51,15 +57,21 @@ False or None leaves the existing timing intact.
 ## Measurement
 
 Run `python scripts/measure_turn_end.py FOLDER --models CACHE` with `src`
-on PYTHONPATH. Use a recordings folder outside the repository containing
-NPZ archives, one complete mono 16 kHz float32 utterance per array. Optional
-`--noise FOLDER` supplies non-speech archives. Otherwise the negatives are
-one-second silence and seeded white noise. Only `--download` permits fetching.
+on PYTHONPATH. Recording folders inside Git checkouts are refused. Supply
+one complete utterance per WAV (decoded locally to mono 16 kHz by PyAV)
+or per mono 16 kHz float32 array in NPZ archives. Optional `--noise FOLDER`
+adds recorded negatives alongside one-second synthetic silence, white noise,
+hum, typing bursts and tone sequences. Only `--download` permits fetching.
 
 Each clip starts with fresh VAD state. Any positive 20 ms frame counts as a
 detection. A missed clip has none. The turn probes append 200 ms of silence
 to a full clip or a prefix ending at a quiet interval in the middle third.
+With `--pauses FILE.json`, the JSON object maps WAV filenames to lists of
+natural pause start times in seconds, for example `{"example.wav": [1.2, 3.4]}`.
+Only labelled pauses are probed, preserving recorded audio up to 200 ms
+after each start. Choose pauses at least that long with speech afterwards.
 A finished prediction on a prefix counts as a potential early cut-off.
+The same scores are compared strictly above 0.5, 0.7, 0.9 and 0.95.
 Timings include feature extraction and worker waits, excluding setup.
 Unavailable trials are reported separately. Synthetic voices and inserted
 pauses are weak evidence for turn-taking. These probes do not simulate the

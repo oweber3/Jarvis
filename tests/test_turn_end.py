@@ -159,7 +159,7 @@ def test_benchmark_separates_unavailable_from_misses(capsys):
             return None if frame[0] < 0 else bool(frame[0])
 
     one = np.ones(320, np.float32)
-    measure_vad("Example", Example(), [one, one * 0, -one], [one])
+    measure_vad("Example", Example(), [one, one * 0, -one], {"recorded": [one]})
     output = capsys.readouterr().out
     assert "missed speech 1/2, unavailable 1" in output
     assert "false speech 1/1, unavailable 0" in output
@@ -173,3 +173,86 @@ def test_invalid_audio_is_never_a_finished_turn():
     detector = SmartTurn(Always())
     decision = detector.submit(np.full(16000, np.nan, np.float32))
     assert decision is None or decision.result() is None
+
+
+def test_isolated_late_windows_cannot_contaminate_recovery():
+    class Delayed:
+        def run(self, _, inputs):
+            if inputs["input"][0, -1] > 0:
+                time.sleep(0.014)
+                return [np.array([1.0]), np.ones_like(inputs["state"])]
+            return [np.array([float(inputs["state"].any())]), inputs["state"]]
+
+    vad = Silero(Delayed())
+    for _ in range(4):
+        vad.reset()
+        frame = np.ones(320, np.int16)
+        assert vad.feed(frame) is False
+        assert vad.feed(frame) is None
+        time.sleep(0.02)
+        assert vad.feed(-frame) is None
+        assert vad.feed(-frame) is False
+
+
+def test_repeated_misses_disable_until_reloaded():
+    model = Blocked()
+    vad = Silero(model)
+    frame = np.zeros(480, np.int16)
+    try:
+        start = time.monotonic()
+        assert [vad.feed(frame) for _ in range(4)] == [False, None, None, None]
+        assert time.monotonic() - start < 0.3
+    finally:
+        model.release.set()
+    vad.reset()
+    assert vad.feed(frame) is None
+
+
+def test_probability_allows_multiple_thresholds():
+    model = Blocked()
+    model.release.set()
+    decision = SmartTurn(model, timeout=1).submit(np.ones(16000, np.float32))
+    assert decision.probability() == pytest.approx(0.99)
+    assert decision.result() is True
+
+
+@pytest.mark.parametrize("worktree", [True, False])
+def test_refuse_checkout_recordings(tmp_path, worktree):
+    from scripts.measure_turn_end import recordings
+    marker = tmp_path / ".git"
+    if worktree:
+        marker.touch()
+    else:
+        marker.mkdir()
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    with pytest.raises(ValueError, match="Git"):
+        list(recordings(folder))
+
+
+def test_real_pause_probes_preserve_recorded_silence(tmp_path):
+    import wave
+    from scripts.measure_turn_end import load_speech
+    with wave.open(str(tmp_path / "speech.wav"), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(np.arange(16000, dtype="<i2").tobytes())
+    labels = tmp_path / "labels.json"
+    labels.write_text('{"speech.wav": [0.25, 0.55]}')
+    speech, probes = load_speech(tmp_path, labels)
+    assert len(speech) == 1
+    assert [len(x) for x in probes] == [7200, 12000]
+    np.testing.assert_allclose(probes[0], np.arange(7200) / 32768)
+    for invalid in ('{"missing.wav":[0.1]}', '{"speech.wav":[0.9]}', '{"speech.wav":[-1]}'):
+        labels.write_text(invalid)
+        with pytest.raises(ValueError):
+            load_speech(tmp_path, labels)
+
+
+def test_harder_negatives_are_repeatable_finite_audio():
+    from scripts.measure_turn_end import synthetic_negatives
+    groups = synthetic_negatives()
+    for name in ("hum", "typing", "tones"):
+        clips = np.asarray(groups[name])
+        assert clips.shape == (10, 16000)
+        assert 0 < np.max(np.abs(clips)) <= 1
+        np.testing.assert_array_equal(clips, synthetic_negatives()[name])

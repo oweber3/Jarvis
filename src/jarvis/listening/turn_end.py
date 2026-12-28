@@ -25,20 +25,25 @@ class Decision:
     """Poll done() from the listener loop. Only result() can wait."""
 
     def __init__(self, timeout: float):
-        self._deadline = time.monotonic() + timeout
+        self._deadline = time.perf_counter() + timeout
         self._ready = threading.Event()
         self._answer = None
 
     def done(self) -> bool:
-        return self._ready.is_set() or time.monotonic() >= self._deadline
+        return self._ready.is_set() or time.perf_counter() >= self._deadline
 
     def result(self) -> bool | None:
+        probability = self.probability()
+        return None if probability is None else probability > 0.5
+
+    def probability(self) -> float | None:
+        """Read the completion score under the same deadline as result()."""
         while not self.done():
-            self._ready.wait(max(0, self._deadline - time.monotonic()))
+            self._ready.wait(max(0, self._deadline - time.perf_counter()))
         return self._answer
 
     def _finish(self, answer):
-        if time.monotonic() < self._deadline:
+        if time.perf_counter() < self._deadline:
             self._answer = answer
         else:
             debug_log("Smart Turn prediction expired", "voice")
@@ -80,7 +85,7 @@ class SmartTurn:
             features = self._extract(samples, padding=False).astype(np.float32)
             score = self._session.run(None, {"input_features": features[None, :]})[0].item()
             if 0 <= score <= 1:
-                answer = score > 0.5
+                answer = float(score)
         except Exception as exc:
             debug_log(f"Smart Turn unavailable ({type(exc).__name__})", "voice")
         finally:
