@@ -111,12 +111,14 @@ def test_default_cloud_prepares_locally_and_sends_only_final_text(voice, cloud):
 
 
 @pytest.mark.parametrize("approve", [True, False])
-def test_cloud_tool_waits_for_approval_and_rejection_is_final(voice, cloud, approve, monkeypatch):
+def test_cloud_tool_waits_for_approval_and_rejection_discards_the_first_turn(voice, cloud, approve, monkeypatch):
     voice.cfg.early_cloud_requests = True
     output = io.StringIO()
     output.isatty = lambda: True
     monkeypatch.setattr(sys, "stdout", output)
     voice.verdict = _make_judgment(directed=approve, query=QUERY if approve else "")
+    if not approve:
+        voice.state_manager.voice_collect_seconds = 30
 
     def answer(model):
         model.execute("one", {})
@@ -137,11 +139,13 @@ def test_cloud_tool_waits_for_approval_and_rejection_is_final(voice, cloud, appr
     else:
         until(voice, lambda: not daemon.is_query_running() and not cloud.service.is_busy(), .3)
         assert not cloud.executor.calls
-        assert not voice.state_manager.is_collecting()
-        assert QUERY not in output.getvalue()
-        assert not voice._transcript_buffer.get_all()
+        assert voice.state_manager.get_pending_query() == QUERY
         assert cloud.service.broker.request_of(cloud.models[0].request_id) is None
         unchanged(voice)
+        voice.state_manager.voice_collect_seconds = 0
+        until(voice, lambda: voice.tts.speak.called)
+        assert [m.request["utterance"] for m in cloud.models] == [QUERY, QUERY]
+        assert [call[0] for call in cloud.executor.calls] == ["one"]
 
 
 def test_fast_cloud_answer_cannot_escape_before_collection_finishes(voice, cloud, capsys):
@@ -267,7 +271,8 @@ def test_verified_owner_can_prepare(voice):
     unchanged(voice)
 
 
-def test_default_cloud_rejection_sends_nothing(voice, cloud):
+def test_default_cloud_waits_for_wake_fallback_and_collection(voice, cloud):
+    voice.state_manager.voice_collect_seconds = 30
     voice.verdict = _make_judgment(directed=False)
     ask(voice)
     until(voice, daemon.is_query_running, .5)
@@ -275,6 +280,10 @@ def test_default_cloud_rejection_sends_nothing(voice, cloud):
     until(voice, lambda: not daemon.is_query_running(), .3)
     assert not cloud.models
     unchanged(voice)
+    assert voice.state_manager.get_pending_query() == QUERY
+    voice.state_manager.voice_collect_seconds = 0
+    until(voice, lambda: voice.tts.speak.called)
+    assert [m.request["utterance"] for m in cloud.models] == [QUERY]
 
 
 def test_shared_local_server_keeps_the_judge_first(voice, monkeypatch):

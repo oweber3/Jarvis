@@ -1111,7 +1111,7 @@ class VoiceListener(threading.Thread):
             active_tts_overlapped=active_tts_overlapped, captured_tts_start_time=captured_tts_start_time,
             spoken=spoken, utterance_start_time=utterance_start_time,
             last_finish=same_context_finish, skip=skip_intent_judge_during_tts,
-            candidate=candidate, heard=text,
+            heard=text,
         )
         judge = self._intent_judge
         if not skip_intent_judge_during_tts and has_engagement_signal and judge is not None and judge.available:
@@ -1143,18 +1143,13 @@ class VoiceListener(threading.Thread):
 
     def _apply_intent(self, intent_judgment, *, text_lower, could_be_hot_window, echo_reference,
                       engaged_here, received_during_tts, active_tts_overlapped, captured_tts_start_time,
-                      spoken, utterance_start_time, last_finish, skip, candidate, heard):
+                      spoken, utterance_start_time, last_finish, skip, heard):
         """Apply a verdict or the unavailable-judge fallback on the listener thread."""
         if self._early_reply is not None and (
             not intent_judgment or not intent_judgment.directed or intent_judgment.stop
             or intent_judgment.query != self._early_reply[0]
         ):
             self._cancel_early()
-        if candidate and intent_judgment is not None and not intent_judgment.directed:
-            self._transcript_buffer.discard_last()
-            self._end_own_engagement(engaged_here)
-            debug_log("wake request rejected by intent judge", "voice")
-            return
         if heard:
             self._show_heard(heard)
         if intent_judgment is None:
@@ -1173,9 +1168,16 @@ class VoiceListener(threading.Thread):
 
             name = getattr(self.cfg, "wake_word", "jarvis")
             aliases = getattr(self.cfg, "wake_aliases", [])
-            has_wake = self._wake_timestamp is not None or is_wake_word_detected(text_lower, name, aliases)
             high = verdict.confidence == "high"
             directed = verdict.directed and (verdict.query or high)
+            echo_claim = not verdict.directed and high and "echo" in (verdict.reasoning or "").lower()
+            if echo_claim:
+                # The acoustic check already cleared this speech. Allow a short
+                # grace period for an utterance on the edge of a follow-up window.
+                end = last_finish + self.state_manager.hot_window_seconds
+                if utterance_start_time > 0 and end > 0 and 0 <= utterance_start_time - end < 2.0:
+                    self._begin_collection(text_lower, text_lower)
+                    return
             if could_be_hot_window and (directed or high):
                 # A pure echo cannot be rescued by an invented query.
                 reference = echo_reference.lower()
@@ -1193,18 +1195,15 @@ class VoiceListener(threading.Thread):
                     print("  🧠 Intent override: accepting hot window speech", flush=True)
                 self._begin_collection(query or text_lower, text_lower)
                 return
-            if directed and has_wake:
+            has_wake = is_wake_word_detected(text_lower, name, aliases)
+            if directed and (self._wake_timestamp is not None or has_wake):
                 self._begin_collection(verdict.query or text_lower, text_lower)
                 return
-            if not verdict.directed and high:
-                if "echo" in (verdict.reasoning or "").lower():
-                    end = last_finish + self.state_manager.hot_window_seconds
-                    if utterance_start_time > 0 and end > 0 and 0 <= utterance_start_time - end < 2.0:
-                        self._begin_collection(text_lower, text_lower)
-                        return
-                elif not has_wake:
-                    self._end_own_engagement(engaged_here)
-                    return
+            # A small judge can reject speech addressed to Jarvis. A genuine
+            # name still goes through the ordinary wake-word fallback below.
+            if not verdict.directed and high and not echo_claim and not has_wake:
+                self._end_own_engagement(engaged_here)
+                return
 
         # Priority 4: Wake word detection (fallback when intent judge unavailable/inconclusive)
         wake_word = getattr(self.cfg, "wake_word", "jarvis")
