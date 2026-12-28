@@ -416,7 +416,7 @@ Check Logs for missing-callback or silent-input warnings. Verify the recording s
 <details>
 <summary><strong>Downloads look paused</strong></summary>
 
-Open **Help > Logs** from the tray. The progress card shows transfer details when available and elapsed waiting time when updates pause. After downloading, loading the model into memory is a separate step.
+Jarvis keeps logs in the background. Open **Help > Logs** from the tray, or turn on **Open Logs at Start-up** in **Settings > General**. The tray can notify you about problems that prevent voice input or stop Jarvis, and about large or slow model downloads. The progress card shows transfer details when available and elapsed waiting time when updates pause. After downloading, loading the model into memory is a separate step.
 
 </details>
 

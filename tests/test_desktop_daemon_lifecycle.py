@@ -19,6 +19,7 @@ def _bare_tray(app_mod):
     tray.face_window = MagicMock()
     tray.log_signals = MagicMock()
     tray.tray_icon = MagicMock()
+    tray._notifications = MagicMock()
     tray.toggle_action = MagicMock()
     tray.status_action = MagicMock()
     tray.update_icon = MagicMock()
@@ -116,8 +117,8 @@ def _outcome(tray):
 
 def _assert_reads_as_a_stop(tray):
     toasts, logs, statuses = _outcome(tray)
-    assert "Voice assistant process ended unexpectedly" not in toasts, toasts
-    assert "Voice assistant is no longer listening" in toasts, toasts
+    assert toasts == []
+    tray._notifications.problem.assert_not_called()
     assert "crashed" not in statuses, statuses
     assert "Failed to stop" not in logs, logs
     assert tray.is_listening is False
@@ -228,5 +229,5 @@ def test_a_second_stop_during_a_stop_is_ignored(qapp, monkeypatch):
     tray.stop_daemon(show_diary_dialog=True)
 
     _assert_reads_as_a_stop(tray)
-    toasts, _logs, _statuses = _outcome(tray)
-    assert toasts.count("Voice assistant is no longer listening") == 1
+    _toasts, logs, _statuses = _outcome(tray)
+    assert logs.count("Jarvis daemon stopped") == 1

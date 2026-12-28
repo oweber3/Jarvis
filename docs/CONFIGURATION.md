@@ -8,6 +8,8 @@ Detailed settings, dictation, integrations and troubleshooting. Start with the d
 
 Most users won't need to change anything. Open **Settings…** from the tray menu to configure Jarvis through a graphical interface: no JSON editing required. Settings are saved to `~/.config/jarvis/config.json`.
 
+**Open Logs at Start-up** (`open_logs_on_startup`, **Settings > General**) is off by default. Jarvis keeps the start-up log either way. Open it from **Help > Logs** in the tray or click a Jarvis notification.
+
 <details>
 <summary><strong>LLM Provider (Ollama or OpenAI-compatible)</strong></summary>
 

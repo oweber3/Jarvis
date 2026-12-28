@@ -308,7 +308,7 @@ class TestTrayKeepsTheToken:
         tray = self._tray()
         tray.daemon_process = SimpleNamespace(stdout=io.StringIO("hello\n" + self._ready_line("a" * 64) + "\n"))
 
-        tray._read_daemon_logs()
+        tray._read_daemon_logs(tray.daemon_process, None)
 
         assert tray._web_chat_identity() == "a" * 64
         logged = "".join(call.args[0] for call in tray.log_signals.new_log.emit.call_args_list)
@@ -322,7 +322,7 @@ class TestTrayKeepsTheToken:
     def test_a_malformed_announcement_gives_no_token(self, qapp, line):
         tray = self._tray()
         tray.daemon_process = SimpleNamespace(stdout=io.StringIO(line + "\n"))
-        tray._read_daemon_logs()
+        tray._read_daemon_logs(tray.daemon_process, None)
         assert tray._web_chat_identity() is None
 
     def test_only_the_first_announcement_of_a_run_counts(self, qapp):
@@ -330,13 +330,13 @@ class TestTrayKeepsTheToken:
         tray.daemon_process = SimpleNamespace(stdout=io.StringIO(
             self._ready_line("a" * 64) + "\n" + "a tool printed " + self._ready_line("e" * 64) + "\n"
             + self._ready_line("f" * 64) + "\n"))
-        tray._read_daemon_logs()
+        tray._read_daemon_logs(tray.daemon_process, None)
         assert tray._web_chat_identity() == "a" * 64
 
     def test_an_announcement_for_another_port_is_ignored(self, qapp):
         tray = self._tray()
         tray.daemon_process = SimpleNamespace(stdout=io.StringIO(self._ready_line("a" * 64, port=9999) + "\n"))
-        tray._read_daemon_logs()
+        tray._read_daemon_logs(tray.daemon_process, None)
         assert tray._web_chat_identity() is None
 
     @pytest.mark.parametrize("status", ["starting", "stopping", "stopped", "crashed"])

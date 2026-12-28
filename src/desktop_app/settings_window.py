@@ -284,6 +284,12 @@ def _build_field_metadata() -> List[FieldMeta]:
       "minute after use instead of keeping them ready. The first reply after a pause is slower.",
       "general", "bool")
 
+    heading("Start-up")
+    f("open_logs_on_startup", "Open Logs at Start-up",
+      "Open the Logs window when you launch the desktop app. Off by default. "
+      "Jarvis collects start-up logs either way, and Help > Logs opens the window.",
+      "general", "bool")
+
     # --- Listening ---
     heading("Microphone")
     f("voice_device", "Microphone",

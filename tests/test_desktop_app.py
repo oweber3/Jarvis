@@ -1801,10 +1801,8 @@ class TestListeningWindowVisibility:
     """Starting or stopping the assistant must never change the visibility
     of the log viewer or the face window.
 
-    The windows open automatically once at app launch; after that the tray
-    menu offers Help > Logs and Show Jarvis / Hide Jarvis. As a result,
-    start_daemon must not force them open and stop_daemon must not hide
-    them (even when the diary dialog appears).
+    The launch hook owns the initial visibility. The tray offers Help > Logs
+    and Show Jarvis / Hide Jarvis. The diary dialog leaves those windows alone.
     """
 
     def _tray_for_start(self, monkeypatch):
@@ -1825,6 +1823,7 @@ class TestListeningWindowVisibility:
         tray.log_reader_threads = []
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.app = MagicMock()
@@ -1871,6 +1870,7 @@ class TestListeningWindowVisibility:
         tray.face_window = MagicMock()
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.app = MagicMock()
@@ -1908,6 +1908,7 @@ class TestListeningWindowVisibility:
         tray.face_window = MagicMock()
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.app = MagicMock()
@@ -1975,6 +1976,7 @@ class TestListeningWindowVisibility:
         tray.face_window = MagicMock()
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.update_icon = MagicMock()
@@ -1995,22 +1997,6 @@ class TestListeningWindowVisibility:
         # ...but the log/face windows keep their current visibility.
         tray.face_window.hide.assert_not_called()
         tray.log_viewer.hide.assert_not_called()
-
-    def test_show_launch_windows_opens_log_and_face_windows(self, qapp):
-        """The launch hook opens the log and face windows once at startup."""
-        import desktop_app.app as app_mod
-
-        tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
-        tray.log_viewer = MagicMock()
-        tray.face_window = MagicMock()
-
-        tray.show_launch_windows()
-
-        tray.log_viewer.show.assert_called_once()
-        tray.log_viewer.raise_.assert_called_once()
-        tray.log_viewer.activateWindow.assert_called_once()
-        tray.face_window.show.assert_called_once()
-        tray.face_window.raise_.assert_called_once()
 
     def test_launch_flow_wires_launch_windows_after_daemon_start(self):
         """main() still auto-opens the windows on launch, but through the
