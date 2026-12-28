@@ -1096,7 +1096,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     def generate():
         confirmation_ref = f"reply-{uuid.uuid4().hex}"
         try:
-            with request_scope(origin):
+            with request_scope(origin, text or ""):
                 check_cancelled()
                 try:
                     return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,

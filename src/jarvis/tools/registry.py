@@ -80,14 +80,15 @@ def configure_windows_tools(cfg, *, platform=None, start_index=True):
     from .builtin.windows.system_tools import SYSTEM_TOOL_CLASSES
     system_tools = [cls() for cls in SYSTEM_TOOL_CLASSES]
     for name in ('appControl', 'windowControl', 'openWebsite', 'openPath', 'workspaceControl', 'uiControl',
-                 'pdfNavigate', 'browserTabs', *(t.name for t in system_tools)):
+                 'pdfNavigate', 'browserTabs', 'savedPlaces', *(t.name for t in system_tools)):
         BUILTIN_TOOLS.pop(name, None)
     if (platform or sys.platform) != 'win32' or not cfg.windows_tools_enabled:
         return
     from .builtin.windows import (AppControlTool, WindowControlTool, OpenWebsiteTool, OpenPathTool,
-                                  WorkspaceControlTool, UiControlTool, PdfNavigateTool, BrowserTabsTool)
+                                  WorkspaceControlTool, UiControlTool, PdfNavigateTool, BrowserTabsTool,
+                                  SavedPlacesTool)
     for tool in (AppControlTool(), WindowControlTool(), OpenWebsiteTool(), OpenPathTool(), UiControlTool(),
-                 PdfNavigateTool(), BrowserTabsTool(), *system_tools):
+                 PdfNavigateTool(), BrowserTabsTool(), SavedPlacesTool(), *system_tools):
         BUILTIN_TOOLS[tool.name] = tool
     # Offered to routers only when the user has defined a workspace.
     if getattr(cfg, 'windows_workspaces', None):
@@ -219,10 +220,10 @@ def configure_apple_music_tool(cfg, *, platform=None):
 
 if sys.platform == 'win32':
     from .builtin.windows import (AppControlTool, WindowControlTool, OpenWebsiteTool, OpenPathTool, UiControlTool,
-                                  PdfNavigateTool, BrowserTabsTool)
+                                  PdfNavigateTool, BrowserTabsTool, SavedPlacesTool)
     from .builtin.windows.system_tools import SYSTEM_TOOL_CLASSES
     for _tool in (AppControlTool(), WindowControlTool(), OpenWebsiteTool(), OpenPathTool(), UiControlTool(),
-                  PdfNavigateTool(), BrowserTabsTool(),
+                  PdfNavigateTool(), BrowserTabsTool(), SavedPlacesTool(),
                   *(cls() for cls in SYSTEM_TOOL_CLASSES)):
         BUILTIN_TOOLS[_tool.name] = _tool
 

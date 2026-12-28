@@ -76,7 +76,7 @@ The calendar, email, document search, activity log and smart home sharing switch
 | `_recent_dialogue_messages` | 6 | Maximum messages shared |
 | `_share_desktop_referents` | `true` | Include Jarvis's own records of what it recently acted on (`memory/desktop_referents.spec.md`): windows (application, process, window handle, display, zone, state, last action and age), the device it controlled, the media player and the clipboard's content type. Never titles, paths, track names, clipboard contents or conversation text |
 | `_share_foreground_window` | `true` | Include the window the user is looking at when a request is made at the PC (`memory/desktop_referents.spec.md`, Foreground window): application, process, window handle, display and state. Attached to every such request, not only after Jarvis acted on a window. Never the title. Phone requests carry none |
-| `_share_long_term_memory` | `false` | Offer `memorySearch` for diary summaries and remembered facts, plus the meal log tools. Only a saved boolean true permits access |
+| `_share_long_term_memory` | `false` | Offer `memorySearch` for diary summaries and remembered facts, the meal log tools and `savedPlaces` (`memory/saved_places.spec.md`). Only a saved boolean true permits access |
 | `_share_lists_reminders` | `true` | Expose `scheduleControl`, `listControl` and `noteControl`, so the mode can set and read timers, alarms, reminders, lists and notes. Independent of `_share_long_term_memory`. Off means no reminder, list or note content is disclosed through Jarvis |
 | `_max_tool_calls` | 8 | Executed tool calls per request |
 

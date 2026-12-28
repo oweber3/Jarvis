@@ -95,11 +95,18 @@ def _alias_key(name: str) -> str:
     return ' '.join(unicodedata.normalize('NFKC', name).casefold().split())
 
 
-def resolve_path(target: str, searcher=None, aliases=None) -> tuple:
+def is_reserved_name(name: str) -> bool:
+    """Whether ``openPath`` reads ``name`` as something other than a name to look up, so it cannot be saved."""
+    name = name.strip()
+    return not name or name.casefold() in KNOWN_FOLDERS or _looks_like_path(name) or bool(urlsplit(name).scheme)
+
+
+def resolve_path(target: str, searcher=None, aliases=None, saved=None) -> tuple:
     """The existing file or folder ``target`` names: ``(path, kind, source)``. Nothing is opened.
 
-    ``aliases`` maps saved names to paths and wins over the file index for a bare name. ``searcher``
-    replaces the file index (tests); it takes the name and returns a ``Resolution``."""
+    ``aliases`` maps names set in the config file to paths and wins for a bare name. ``saved`` gives the path of
+    a name Jarvis was told, or ``None``, and comes next, before the file index. ``searcher`` replaces the file
+    index (tests); it takes the name and returns a ``Resolution``."""
     if not isinstance(target, str) or not target.strip():
         raise ValueError('A file or folder is required.')
     target = target.strip()
@@ -113,9 +120,12 @@ def resolve_path(target: str, searcher=None, aliases=None) -> tuple:
     if target.casefold() in KNOWN_FOLDERS:
         target = known_folder(target.casefold())
     elif not _looks_like_path(target):
-        saved = {_alias_key(name): path for name, path in (aliases or {}).items()}.get(_alias_key(target))
-        if saved is not None:
-            target, source = saved, 'alias'
+        alias = {_alias_key(name): path for name, path in (aliases or {}).items()}.get(_alias_key(target))
+        remembered = saved(target) if alias is None and saved is not None else None
+        if alias is not None:
+            target, source = alias, 'alias'
+        elif remembered is not None:
+            target, source = remembered, 'saved'
         else:
             target, source = _search(target, searcher), 'search'
     path = Path(os.path.expandvars(target)).expanduser()
@@ -136,9 +146,9 @@ def _opened(path: Path, kind: str, source: str, action: str = 'open_requested') 
     return {**result, 'source': source} if source != 'path' else result
 
 
-def open_path(target: str, searcher=None, aliases=None) -> dict:
-    """Open a path or a known folder; a bare name is a saved alias, else searched for in the local index."""
-    path, kind, source = resolve_path(target, searcher, aliases)
+def open_path(target: str, searcher=None, aliases=None, saved=None) -> dict:
+    """Open a path or a known folder; a bare name is a saved name, else searched for in the local index."""
+    path, kind, source = resolve_path(target, searcher, aliases, saved)
     _shell_open(str(path))
     debug_log(f'Windows {kind} open requested ({source}).', 'windows')
     return _opened(path, kind, source)

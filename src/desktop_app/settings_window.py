@@ -506,7 +506,8 @@ def _build_field_metadata() -> List[FieldMeta]:
         recipient = provider if mode == "api" else "OpenAI for Codex or Anthropic for Claude"
         cloud("share_long_term_memory", "Diary, Remembered Facts and Meal Log",
               f"Off by default. Let {recipient} search your diary summaries and remembered facts, "
-              "and read, add or delete entries in your meal log. Jarvis sends tool results on request. "
+              "read, add or delete entries in your meal log, and read, change or forget the names you gave "
+              "files and folders. Jarvis sends tool results on request. "
               "Changes apply from the next request.",
               "bool", shown_when=allowed)
         cloud("share_lists_reminders", "Timers, Reminders, Lists and Notes",
