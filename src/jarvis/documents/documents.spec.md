@@ -8,7 +8,7 @@ An opt-in, local semantic index of the user's own documents, so the user can ask
 - Only folders inside the home folder are indexed, with the same boundary and folder names as `localFiles` (`tools/builtin/local_files.spec.md`): a known folder name (`Documents`, `Desktop`, ...), a `~` or home-relative path, or a full path inside the home folder. A folder outside it, a network or device path, or a missing folder is skipped with a console warning and never read.
 - Local only: text is extracted on this PC and embedded with the configured embedding backend (`llm.get_embedding_backend`, `embedding_model`, normally `nomic-embed-text` through Ollama). No telemetry and no other network use.
 - File names, paths, queries and document text never appear in debug logs or the console (see Privacy).
-- Core Jarvis never imports `desktop_app`. The tray talks to the daemon through `documents/runtime.py` (bundled) or stdin lines (subprocess).
+- Core Jarvis never imports `desktop_app`. The desktop app talks to the daemon through `documents/runtime.py` (bundled) or stdin lines (subprocess).
 
 ## Layout
 
@@ -17,10 +17,10 @@ An opt-in, local semantic index of the user's own documents, so the user can ask
 | `documents/extract.py` | Text extraction from `.txt`, `.md`, `.pdf` (PDFium through `utils/pdf_text.py`) and `.docx` (standard library: the archive's `word/document.xml`), and chunking. No OS, network or model calls |
 | `documents/store.py` | `DocumentStore`: the index tables in the Jarvis SQLite file, vector search, delete-all |
 | `documents/indexer.py` | `scan_folders` (which files are eligible) and `DocumentIndexer` (one incremental pass, and the background thread that repeats it) |
-| `documents/runtime.py` | Process-wide start, stop, rebuild, delete, status, search and the cloud-sharing switch, shared by the daemon, the tray and the CLI |
+| `documents/runtime.py` | Process-wide start, stop, rebuild, delete, status, search and the cloud-sharing switch, shared by the daemon, desktop Settings and the CLI |
 | `documents/__main__.py` | `python -m jarvis.documents` diagnostic CLI |
 | `tools/builtin/document_search.py` | The `documentSearch` tool |
-| `desktop_app/documents_menu.py` | Tray items and the request path to the daemon |
+| `desktop_app/documents_menu.py` | Settings confirmation and the request path to the daemon |
 
 ## What is indexed
 
@@ -92,11 +92,13 @@ Low priority and bounded:
 - **Private turns.** A turn that used `documentSearch` is a private turn, exactly like one that used `activityLog` (`memory/activity_log.spec.md`, Diary and graph): the tool marks it, its messages stay in the hot window for follow-ups but out of the diary and therefore out of the knowledge graph, its reply is not printed to the console log, and follow-ups answered from the carried-over result are private too.
 - **Shared dialogue.** A private turn records the sources it quoted, in memory and in the web chat's rows in the Jarvis database. It is part of the recent dialogue sent to Codex or Claude only while every source it recorded is turned on and shared (`bridge.settings.share_private_turn`, `bridge/bridge.spec.md`): a turn that used `documentSearch` stays local while document search is off or `document_search_share_with_cloud` is off, whatever the other sources' switches say, and turns from other sources are not held back by it.
 - **Logs** record counts and reason codes (files indexed, skipped, removed, passages returned, why a pass stopped), never names, paths, queries or text. The tag is `documents`.
-- Turning document search off stops indexing and removes the tool at the next start. The index stays until deleted from the tray or the CLI.
+- Turning document search off stops indexing and removes the tool at the next start. The index stays until deleted from Settings or the CLI.
 
-## Tray
+## Desktop Settings
 
-- `Rebuild Document Index`: deletes the index and starts a fresh pass. Disabled, with a pointer to Settings, while document search is off.
+The buttons sit beside Search My Documents in Settings > Privacy.
+
+- `Rebuild Document Index…`: asks for confirmation (No is the default), deletes the index and starts a fresh pass. Available when Search My Documents is enabled in the saved settings.
 - `Delete Document Index…`: asks for confirmation (No is the default) and deletes every stored passage. Available while document search is off, so an old index can still be removed. With document search on, the next pass builds it again.
 - Both only request the change: bundled mode calls `jarvis.daemon.rebuild_document_index` and `delete_document_index` on a worker thread; subprocess mode writes `__DOCUMENTS__:{"action": "rebuild" | "delete" | "stop_sharing"}` to the daemon's stdin; with no daemon running, delete changes the database directly and rebuild waits for the next start.
 - Saving Settings with `Share With Codex and Claude` switched off sends `stop_sharing` while Jarvis runs. Switching it on takes effect at the next start.
@@ -140,5 +142,5 @@ Automated tests (no real documents, no network) assert:
 - Indexer with a fake embedder: first pass, unchanged files not reopened, changed files re-embedded, deleted files removed, oversized and empty files skipped, embedding failure stops and resumes, model change rebuilds, busy waits, the total cap, stop between passages, logs without names or text.
 - Tool: registration only when enabled, fenced results with file and page, marker spoofing defanged, empty-index and unavailable-embedding messages, the private-turn mark, limit bounds.
 - Cloud boundary: withheld from the Codex and Claude snapshots by default and for anything but a real `true`; offered when on; runtime stop; shared private turns follow `share_private_turn` (only while document search is on and shared).
-- Config defaults and bounds; Settings rows; tray items, confirmation default, request paths and IPC lines.
+- Config defaults and bounds; Settings rows and buttons, confirmation default, request paths and IPC lines.
 - Evals (`evals/test_document_search_routing.py`, live local model): document-content questions route to `documentSearch`; finding files by name, web questions and the open PDF route to their own tools.

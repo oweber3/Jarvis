@@ -6,7 +6,7 @@ Detailed settings, dictation, integrations and troubleshooting. Start with the d
 
 ## Configuration
 
-Most users won't need to change anything. Open **Settings** from the tray menu to configure Jarvis through a graphical interface: no JSON editing required. Settings are saved to `~/.config/jarvis/config.json`.
+Most users won't need to change anything. Open **Settings…** from the tray menu to configure Jarvis through a graphical interface: no JSON editing required. Settings are saved to `~/.config/jarvis/config.json`.
 
 <details>
 <summary><strong>LLM Provider (Ollama or OpenAI-compatible)</strong></summary>
@@ -682,7 +682,7 @@ Get API key at [composio.dev](https://composio.dev)
 
 **Warmup passes but intent detection times out?** Warmup checks model loading with a small request, not a full intent decision. Intent detection has its own `intent_judge_timeout_sec` (6 seconds by default), separate from chat. A timeout does not necessarily mean your server is offline; the log shows the configured limit.
 
-**Model downloads look paused?** Open **Logs** from the tray. The download card shows real transferred bytes, percentage, speed and estimated time remaining when available, without flooding the activity timeline. If updates pause, it shows how long it has been waiting. Whisper's first download can be large; loading and warming up are shown separately after its files are ready.
+**Model downloads look paused?** Open **Help > Logs** from the tray. The download card shows real transferred bytes, percentage, speed and estimated time remaining when available, without flooding the activity timeline. If updates pause, it shows how long it has been waiting. Whisper's first download can be large; loading and warming up are shown separately after its files are ready.
 
 <details>
 <summary><strong>Common issues</strong></summary>
@@ -693,7 +693,7 @@ Get API key at [composio.dev](https://composio.dev)
 
 **Linux says Listening but nothing is transcribed** - Open Logs and check for capture warnings. Missing callbacks mean the recording stream is not delivering blocks; silent samples mean blocks arrive but contain no usable signal. Check input mute and the recording source in PipeWire/PulseAudio (`pavucontrol` or `wpctl status`), and choose a microphone rather than an output monitor. Try the system default or the `pipewire` input where available. Enable `voice_debug` in Settings for periodic callback counts, signal peak, speech-frame counts and capture rate. These diagnostics do not save microphone audio. Native 44.1/48 kHz inputs are resampled for speech detection and transcription.
 
-**Not sure what is running** - Open the tray menu and click **Runtime Status**. It shows whether Jarvis is listening, whether Low Power Mode is active, whether Ollama is needed/running, which models are configured, and how many MCP servers are enabled.
+**Not sure what is running** - Choose **Help > Runtime Status** from the tray. It shows whether Jarvis is listening, whether Low Power Mode is active, whether Ollama is needed/running, which models are configured, and how many MCP servers are enabled.
 
 **Responses are slow** - Try a smaller model and check available memory. See [hardware and model choices](../README.md#quick-install); requirements depend on model size, quantisation and context length.
 
@@ -707,7 +707,7 @@ Get API key at [composio.dev](https://composio.dev)
 
 **Linux: No tray icon** - `sudo apt install libayatana-appindicator3-1`
 
-**Jarvis keeps deflecting on questions it answered before** - small models can record their own past failures into the diary, which then primes future sessions to repeat them. New writes are scrubbed automatically; to clean historical entries, open the Memory Viewer, switch to the Diary tab, and click **Clean up deflection narration** in the sidebar Maintenance section. Only sentences that narrate the assistant's failures are removed; the rest of each entry stays.
+**Jarvis keeps deflecting on questions it answered before** - small models can record their own past failures into the diary, which then primes future sessions to repeat them. New writes are scrubbed automatically; to clean historical entries, choose **History > Memory** from the tray, switch to the Diary tab, and click **Clean up deflection narration** in the sidebar Maintenance section. Only sentences that narrate the assistant's failures are removed; the rest of each entry stays.
 
 </details>
 
@@ -872,7 +872,7 @@ An opt-in record of the foreground application, a redacted window title and idle
 - `activity_log_excluded_processes` and `activity_log_private_title_markers` replace the built-in lists (password managers; Incognito, InPrivate and Private Browsing in many languages). An excluded application is not recorded at all, not even that it was used.
 - `activity_log_paused` is set by the tray's **Pause Activity Log**.
 - `activity_log_share_with_cloud` (default `false`) decides whether the cloud reply modes are offered the `activityLog` tool. The local model always has it while the log is on.
-- Delete the history from the tray (**Delete Activity History…**). Sessions older than `activity_log_retention_days` are pruned once a day.
+- Delete the history under **Settings > Privacy > Activity log** (**Delete Activity History…**). Sessions older than `activity_log_retention_days` are pruned once a day.
 
 Details: [`src/jarvis/memory/activity_log.spec.md`](../src/jarvis/memory/activity_log.spec.md).
 
@@ -894,7 +894,7 @@ An opt-in local index of your own documents, so you can ask "what did my lease s
 - `.txt`, `.md`, `.pdf` and `.docx` files are indexed. Hidden and system folders, `node_modules`, Office lock files, OneDrive online-only files and files over `document_search_max_file_mb` are skipped.
 - Indexing uses `embedding_model` (normally `nomic-embed-text` through Ollama), runs in the background only while Jarvis is idle, and checks for new or changed files every `document_search_rescan_minutes`. Changing the embedding model rebuilds the index.
 - `document_search_share_with_cloud` (default `false`) decides whether the cloud reply modes are offered the `documentSearch` tool. The local model always has it while document search is on.
-- Rebuild or delete the index from the tray (**Rebuild Document Index**, **Delete Document Index…**). To check indexing on a test folder: `PYTHONPATH=src python -m jarvis.documents index --folder <folder> --db <file>`, then `search <words>` or `status` with the same `--db`.
+- Rebuild or delete the index under **Settings > Privacy > Document search** (**Rebuild Document Index…**, **Delete Document Index…**). To check indexing on a test folder: `PYTHONPATH=src python -m jarvis.documents index --folder <folder> --db <file>`, then `search <words>` or `status` with the same `--db`.
 
 Details: [`src/jarvis/documents/documents.spec.md`](../src/jarvis/documents/documents.spec.md).
 
@@ -971,7 +971,7 @@ An opt-in web app the daemon serves to paired phones: the web chat's conversatio
 - `remote_access_quick_actions` are sent as typed requests; an empty list hides the buttons.
 - `remote_access_tls_cert`, `remote_access_tls_key` and `remote_access_tls_host` turn the same port into HTTPS (needed for the phone's microphone). Leave them to a command, which saves the certificate next to `config.json` and fills the three keys in: `python -m jarvis.remote cert --local` makes one on this PC for phones on your home network (no account; the phone installs this PC's certificate once from a page the command opens, and `--share` opens that page again for another phone), and `python -m jarvis.remote cert` gets one from your local Tailscale (works away from home too). A certificate or key that cannot be loaded stops phone access from starting (it never falls back to plain HTTP); renewing the files needs no restart.
 - Voice from the phone uses the local Whisper model of dictation (so `dictation_enabled` must be on) and the voice you chose in Settings (`tts_engine`); nothing is sent to any service.
-- Pair phones from the tray (**Phone Access**) or with `python -m jarvis.remote pair`. Paired phones are kept in `remote_devices.json` next to the database, as hashed keys.
+- Pair phones from the tray (**Phone Access…**) or with `python -m jarvis.remote pair`. Paired phones are kept in `remote_devices.json` next to the database, as hashed keys.
 
 Details: [`src/jarvis/remote/remote.spec.md`](../src/jarvis/remote/remote.spec.md).
 

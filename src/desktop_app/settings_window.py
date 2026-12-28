@@ -605,7 +605,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Updates")
     f("update_check_on_startup", "Check for Updates at Start-up",
       "Off by default. When on, the installed app asks GitHub whether a newer version exists each time it "
-      "starts. When off, nothing is sent until you choose Check for Updates in the tray menu.",
+      "starts. When off, nothing is sent until you choose Help > Check for Updates in the tray menu.",
       "privacy", "bool")
     heading("Activity log")
     logging = _on("activity_log_enabled")
@@ -613,8 +613,8 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Off by default. When on, Jarvis records which application is in the foreground and its window "
       "title (with emails, tokens and similar secrets removed), and when you are idle, so you can ask "
       "what you were working on. It is stored only in Jarvis's database on this PC. It never records "
-      "keystrokes, screen contents, files, or password managers and private browsing windows. Pause or "
-      "delete it from the tray at any time. Takes effect after Jarvis restarts.",
+      "keystrokes, screen contents, files, or password managers and private browsing windows. Pause "
+      "recording from the tray, or delete the history here. Takes effect after Jarvis restarts.",
       "privacy", "bool")
     f("activity_log_paused", "Paused",
       "Stop recording without turning the log off. Also available from the tray.",
@@ -646,7 +646,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "builds a search index on this PC with your local embedding model, so you can ask what a document "
       "says (\"what did my lease say about pets?\"). The index is stored only in Jarvis's database on this "
       "PC. Hidden folders and files kept only in the cloud (OneDrive online-only files) are never read. "
-      "Indexing runs in the background while Jarvis is idle. Rebuild or delete the index from the tray. "
+      "Indexing runs in the background while Jarvis is idle. Rebuild or delete the index here. "
       "Takes effect after Jarvis restarts.",
       "privacy", "bool")
     f("document_search_folders", "Folders to Index",
@@ -1179,8 +1179,9 @@ def get_input_devices() -> List[tuple[str, str]]:
 class SettingsWindow(QDialog):
     """Auto-generated settings UI driven by config field metadata."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, daemon_owner=None):
         super().__init__(parent)
+        self._daemon_owner = daemon_owner
         self.setWindowTitle("Jarvis Settings")
         self.setMinimumSize(780, 560)
         self.resize(840, 620)
@@ -1386,6 +1387,8 @@ class SettingsWindow(QDialog):
             cell_layout.setSpacing(2)
             cell_layout.addWidget(widget)
             cell_layout.addWidget(self._hint(fm.description))
+            if fm.key in ("activity_log_enabled", "document_search_enabled"):
+                self._add_privacy_actions(cell_layout, fm.key)
 
             form.addRow(label, cell)
             self._field_rows[fm.key] = lambda shown, w=cell: form.setRowVisible(w, shown)
@@ -1399,6 +1402,35 @@ class SettingsWindow(QDialog):
 
         scroll.setWidget(container)
         return scroll
+
+    def _add_privacy_actions(self, layout: QVBoxLayout, key: str) -> None:
+        from desktop_app import activity_menu, documents_menu
+
+        def add_button(label, role, callback):
+            button = QPushButton(label)
+            set_role(button, role)
+            button.clicked.connect(callback)
+            layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            return button
+
+        if key == "activity_log_enabled":
+            def delete_activity():
+                if activity_menu.confirm_delete(self):
+                    activity_menu.send_request(self._daemon_owner, "delete")
+
+            add_button("Delete Activity History…", "danger", delete_activity)
+            return
+
+        def change_index(action):
+            if documents_menu.confirm_change(self, action):
+                documents_menu.send_request(self._daemon_owner, action)
+
+        rebuild = add_button("Rebuild Document Index…", "secondary", lambda: change_index("rebuild"))
+        rebuild.setEnabled(self._current_config.get("document_search_enabled") is True)
+        add_button("Delete Document Index…", "danger", lambda: change_index("delete"))
+        if not rebuild.isEnabled():
+            set_role(rebuild, "")
+            layout.addWidget(self._hint("Save Settings with Search My Documents on to enable rebuilding."))
 
     def _build_column_grid(self, fields: List[FieldMeta]) -> QGridLayout:
         """One row per setting with each column's field side by side (Codex and Claude), its explanation

@@ -148,6 +148,8 @@ def follow_assistant_state() -> Callable[[], None]:
 class FaceWindow(QWidget):
     """A standalone window containing the Jarvis orb."""
 
+    visibility_changed = pyqtSignal(bool)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Jarvis")
@@ -167,6 +169,15 @@ class FaceWindow(QWidget):
         layout.addWidget(self.orb)
 
         self._position_on_right()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.visibility_changed.emit(True)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        # Minimising can deliver a spontaneous hide while Qt still marks the window visible.
+        self.visibility_changed.emit(self.isVisible() and not self.isMinimized())
 
     def _position_on_right(self):
         """Position the window on the right side of the screen, vertically centered."""

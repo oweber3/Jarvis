@@ -108,7 +108,7 @@ Both are written atomically (temporary file, then replace). `DeviceStore` re-rea
 
 Pairing:
 
-1. On the PC, the user opens `Phone Access` from the tray and presses **Pair a phone**, or runs `python -m jarvis.remote pair`. A six-digit code is created, valid for five minutes. Starting a new code replaces the old one.
+1. On the PC, the user opens `Phone Access…` from the tray and presses **Pair a phone**, or runs `python -m jarvis.remote pair`. A six-digit code is created, valid for five minutes. Starting a new code replaces the old one.
 2. On the phone, the user opens the address the dialog shows. The page asks for the code and a device name.
 3. `POST /api/pair` checks the code in constant time. A correct code issues a 256-bit token, stores its hash with the device, and deletes the pairing file, so a code works once. Each wrong code counts; the fifth wrong attempt deletes the code. An expired code is deleted when it is checked.
 4. The phone keeps the token in its browser storage and sends it as `Authorization: Bearer <token>`.
@@ -228,7 +228,7 @@ The page polls with the long-poll endpoint and backs off (1 s, doubling to 15 s)
 
 ## Desktop dialog
 
-A `Phone Access` tray entry (with a phone line icon) opens a dialog (shared HUD theme, plain text, no emoji) that:
+A `Phone Access…` tray entry (with a phone line icon) opens a dialog (shared HUD theme, plain text, no emoji) that:
 
 - says whether phone access is on and, when it is off, offers **Turn on**, which writes `remote_access_enabled: true` and asks for a restart;
 - lists the addresses to open on the phone: with a certificate configured, `https://<remote_access_tls_host>:<port>/`; otherwise `http://<address>:<port>/` for each private IPv4 address of this PC and its host name, with a note that voice needs HTTPS and the command that sets it up (`python -m jarvis.remote cert`);

@@ -325,7 +325,7 @@ def _print_cuda_unavailable_hint(missing_libs: list[str]) -> None:
     if missing_libs:
         print(f"     Missing: {', '.join(missing_libs)}", flush=True)
     print(
-        "  💡 For GPU acceleration, click 'Reinstall GPU libraries' in the Jarvis tray menu",
+        "  💡 For GPU acceleration, choose Help > Reinstall GPU libraries in the Jarvis tray menu",
         flush=True,
     )
 

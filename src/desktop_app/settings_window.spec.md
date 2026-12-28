@@ -146,6 +146,12 @@ The General page's Windows control section holds `fast_commands_enabled` ("Quick
 
 `low_power_mode` ("Low Power Mode", General) is a boolean toggle. When enabled, the voice listener skips LLM startup warmup and every Ollama request uses a short keep-alive (1m) instead of `llm_keep_alive`.
 
+### Privacy
+
+- **Activity log** offers **Delete Activity History…** beside **Record Activity**, even when recording is off.
+- **Document search** offers **Rebuild Document Index…** and **Delete Document Index…** beside **Search My Documents**. Rebuild requires document search to be enabled in the saved settings. Delete is always available.
+- The buttons confirm with No as the default. They act on saved configuration and leave unsaved edits in the window.
+
 ## Hardware Device Selection
 
 The Claude Model and Codex Model dropdowns list the models that runtime last reported (`cloud_models.json`, `bridge/bridge.spec.md`, Cloud models), named with their versions such as "Sonnet 5.5", read when the window opens. Before a mode has ever been checked they offer a built-in list. A saved model missing from the list is shown and kept.
@@ -172,7 +178,7 @@ The Listening page includes a device dropdown populated at window open time via 
 
 ## Integration
 
-- Accessed via "Settings" in the system tray menu.
+- Accessed via `Settings…` in the system tray menu.
 - Opens as a modal QDialog.
 - Lazy-imported to avoid loading sounddevice at startup.
 

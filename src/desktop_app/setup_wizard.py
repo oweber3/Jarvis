@@ -335,7 +335,7 @@ def should_show_setup_wizard(force_server_check: bool = False) -> bool:
     """
     # An OpenAI-compatible user has opted out of the local Ollama stack,
     # so the Ollama-centric prerequisites don't apply — never auto-show.
-    # (The wizard can still be opened manually from the tray to switch back.)
+    # (The wizard is available under Help in the tray to switch back.)
     try:
         cfg = load_settings()
         if getattr(cfg, "llm_provider", "ollama") == "openai_compatible":
@@ -4342,13 +4342,13 @@ class CompletePage(ScrollableWizardPage):
             "• After Jarvis replies, speak your follow-up; no need to repeat the wake word\n"
             "• Jarvis will appear in your system tray (menu bar on macOS)\n"
             "• Right-click the tray icon to access settings and controls\n"
-            "• View logs by clicking 'View Logs' in the tray menu"
+            "• Open Help > Logs in the tray menu to see startup details"
         )
         tips.setWordWrap(True)
         card_layout.addWidget(tips)
 
         # Memory viewer tip with special styling
-        brain_tip = QLabel("Peek inside Jarvis's brain: open the Memory Viewer to see what he remembers")
+        brain_tip = QLabel("Open History > Memory in the tray menu to see what Jarvis remembers")
         brain_tip.setWordWrap(True)
         brain_tip.setObjectName("tip")
         card_layout.addWidget(brain_tip)
