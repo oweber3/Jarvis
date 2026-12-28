@@ -110,6 +110,17 @@ class TestCloudModels:
 
         monkeypatch.setattr(daemon, "_global_cfg", C())
 
+    def test_api_reports_only_the_configured_model_and_label(self, world, monkeypatch):
+        from types import SimpleNamespace
+        monkeypatch.setattr(modes, "active_mode", lambda: "api")
+        monkeypatch.setattr(daemon, "_global_cfg", SimpleNamespace(
+            api_model="my/model", api_display_name="My provider", api_base_url="https://private.invalid"))
+        backend = DaemonBackend()
+        assert backend.cloud_model_state() == {"mode": "api", "model": "my/model", "effort": "", "ready": True}
+        model, = backend.cloud_models()
+        assert model["id"] == "my/model" and model["name"] == "My provider"
+        assert model["efforts"] == [] and "private.invalid" not in str(model)
+
     def test_local_mode_has_no_cloud_choice(self, world, monkeypatch):
         monkeypatch.setattr(modes, "active_mode", lambda: "local")
         assert DaemonBackend().cloud_model_state() is None

@@ -728,6 +728,14 @@ class TestCloudModesPage:
         assert wizard.openai_compat_page.nextId() == wizard.cloud_modes_page_id
         assert wizard.cloud_modes_page.nextId() == wizard.dictation_page_id
 
+    def test_api_setup_is_in_settings_and_the_wizard_leaves_it_alone(self, wizard, config):
+        from PyQt6.QtWidgets import QLabel
+        config.write_text(json.dumps({"api_enabled": True}))
+        page = wizard.cloud_modes_page
+        self._open(page)
+        assert any("API Replies" in label.text() and "Settings" in label.text() for label in page.findChildren(QLabel))
+        assert page.validatePage() and json.loads(config.read_text()) == {"api_enabled": True}
+
     def test_skipping_with_nothing_ticked_changes_no_config(self, wizard, config):
         config.write_text(json.dumps({"reply_mode": "local", "other": 1}))
         page = wizard.cloud_modes_page

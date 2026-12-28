@@ -1,6 +1,6 @@
 """Reply modes: which model answers requests, and switching between them at runtime.
 
-``local`` is the offline baseline and starts nothing. A cloud mode (``codex``, ``claude``) runs its
+``local`` is the offline baseline and starts nothing. A cloud mode (``codex``, ``claude``, ``api``) runs its
 bridge service, registered in ``runtime``, and can be switched to only when it is allowed in
 Settings (``<mode>_enabled``), so a misheard command never sends anything to the cloud. The active
 mode is process-wide runtime state initialised from ``reply_mode``; a switch is persisted back to it.
@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..debug import debug_log
 from . import runtime
 
-LOCAL, CODEX, CLAUDE = "local", "codex", "claude"
+LOCAL, CODEX, CLAUDE, API = "local", "codex", "claude", "api"
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,7 @@ class Provider:
 PROVIDERS = {
     CODEX: Provider("ChatGPT (Codex)", "Codex", "OpenAI through Codex", "jarvis.codex_bridge"),
     CLAUDE: Provider("Claude", "Claude", "Anthropic through Claude Code", "jarvis.claude_bridge"),
+    API: Provider("API", "API", "your configured API provider (billed separately)", "jarvis.api_bridge"),
 }
 CLOUD_MODES = tuple(PROVIDERS)
 MODES = (LOCAL,) + CLOUD_MODES

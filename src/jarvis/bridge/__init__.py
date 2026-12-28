@@ -1,1 +1,1 @@
-"""Shared pieces of the optional background reply bridges (Codex and Claude). See ``bridge.spec.md``."""
+"""Shared pieces of the optional background reply bridges. See ``bridge.spec.md``."""

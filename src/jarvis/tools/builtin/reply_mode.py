@@ -1,4 +1,4 @@
-"""Switch which model answers requests: local, ChatGPT through Codex, or Claude.
+"""Switch which model answers requests: local, ChatGPT through Codex, Claude or API.
 
 Offered only when at least one cloud mode is allowed in Settings, and never to a cloud model. The
 switch itself, the allowed-mode check and persistence belong to ``bridge.modes``; this tool only
@@ -14,6 +14,7 @@ _DISCLOSURE = {
     "local": "Everything stays on this PC.",
     "codex": "Requests now go to OpenAI through Codex.",
     "claude": "Requests now go to Anthropic through Claude Code.",
+    "api": "Requests now go to your configured API provider and are billed separately.",
 }
 
 
@@ -24,7 +25,7 @@ class ReplyModeTool(Tool):
 
     @property
     def description(self) -> str:
-        return ("Switch which model answers Jarvis: local (on this PC), ChatGPT (Codex) or Claude, or say which "
+        return ("Switch which model answers Jarvis: local (on this PC), ChatGPT (Codex), Claude or API, or say which "
                 "one is active. NOT for opening or focusing the ChatGPT or Claude apps; use appControl.")
 
     @property
@@ -34,8 +35,8 @@ class ReplyModeTool(Tool):
             "properties": {
                 "action": {"type": "string", "enum": ["set", "get"],
                            "description": "set switches the reply mode; get reports the active one."},
-                "mode": {"type": "string", "enum": ["local", "codex", "claude"],
-                         "description": "For set: local, codex (ChatGPT) or claude."},
+                "mode": {"type": "string", "enum": ["local", "codex", "claude", "api"],
+                         "description": "For set: local, codex (ChatGPT), claude or api."},
             },
             "required": ["action"],
         }
@@ -52,7 +53,7 @@ class ReplyModeTool(Tool):
         wanted = args.get("mode")
         if args.get("action") != "set" or wanted not in modes.MODES:
             return ToolExecutionResult(success=False, reply_text=None,
-                                       error_message="Say local, ChatGPT or Claude to switch the reply mode.")
+                                       error_message="Say local, ChatGPT, Claude or API to switch the reply mode.")
         result = modes.switch(wanted)
         debug_log(f"replyMode set {wanted}: {result.reason or 'ok'}", "tools")
         label = modes.LABELS[wanted]

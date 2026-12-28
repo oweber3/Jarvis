@@ -53,7 +53,7 @@ def isolated(monkeypatch):
     get_confirmation_store().clear_pending()
 
 
-@pytest.fixture(params=["codex", "claude"])
+@pytest.fixture(params=["codex", "claude", "api"])
 def mode(request):
     return request.param
 
@@ -64,6 +64,7 @@ def codex_cfg(mock_config, mode):
     mock_config.reply_mode = mode
     mock_config.codex_enabled = mode == "codex"
     mock_config.claude_enabled = mode == "claude"
+    mock_config.api_enabled = mode == "api"
     setattr(mock_config, f"{mode}_share_recent_dialogue", True)
     setattr(mock_config, f"{mode}_recent_dialogue_messages", 6)
     setattr(mock_config, f"{mode}_share_desktop_referents", True)

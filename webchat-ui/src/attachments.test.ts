@@ -125,6 +125,7 @@ describe("sendGate", () => {
 
 describe("cloudNote", () => {
   it("says an attachment goes to the provider only in a cloud mode", () => {
+    expect(cloudNote("api")).toBe("Will be sent to your API provider")
     expect(cloudNote("claude")).toBe("Will be sent to Claude")
     expect(cloudNote("codex")).toBe("Will be sent to ChatGPT (Codex)")
     expect(cloudNote(null)).toBeNull()

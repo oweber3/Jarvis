@@ -89,8 +89,9 @@ Pick the highest row that fits in your GPU memory next to Whisper. When a web se
 - **Lists and notes.** “Add milk and eggs to my shopping list”, “tick off the eggs”, “what's on my to-do list?”, “note that the wifi password is on the router”, “what notes did I take about the wifi?”. Any list name works. Kept in the local database; clearing or deleting a list and deleting a note are asked first.
 - **Run your Windows desktop by voice.** Apps, windows, files, settings, media and other apps' buttons, with routine actions done straight away and anything destructive asked first. See [Control your PC](#control-your-pc) for examples.
 - **Timers, alarms and reminders.** "Set a 10 minute pasta timer", "remind me at 2:30 to call the dentist", "wake me at 7". Several timers at once, reminders that survive a restart, and anything missed while Jarvis was off is announced when it starts. All local. See [configuration](docs/CONFIGURATION.md#timers-alarms-and-reminders).
-- **Pick its personality.** Butler (dry wit, the default), Plain (shortest useful answers, no wit), Friendly (warm and casual) or your own description, in Settings → General or by saying "switch to plain mode", "be friendly" or "switch to butler mode". It applies in local, Claude and ChatGPT modes alike, and safety, confirmations and honesty never change. See [configuration](docs/CONFIGURATION.md#personality).
+- **Pick its personality.** Butler (dry wit, the default), Plain (shortest useful answers, no wit), Friendly (warm and casual) or your own description, in Settings → General or by saying "switch to plain mode", "be friendly" or "switch to butler mode". It applies in all reply modes, and safety, confirmations and honesty never change. See [configuration](docs/CONFIGURATION.md#personality).
 - **Make it yours.** Chain steps into a routine, open a whole desk set-up as a workspace, or add tools through MCP. See [Routines, workspaces and your own tools](#routines-workspaces-and-your-own-tools).
+- **Use a model API (optional).** [API mode](#api-mode-optional) sends accepted requests to your chosen provider for separately billed replies. The local assistant needs no API key.
 - **Use your Claude or ChatGPT subscription (optional).** When you want a stronger model than your PC runs, Jarvis can hand requests to Claude Code or Codex, signed in with the subscription you already pay for, so there is no API key and no separate billing. Speech, safety checks and the desktop controls stay on your PC, and "go local" switches back at any time. See [Switching who answers](#switching-who-answers).
 - **Look back at your day (opt-in).** Turn on the activity log and ask “what was I working on yesterday afternoon?”. Jarvis answers from a local record of which app was in front and its window title; see [Activity log](#activity-log-optional).
 - **Ask about your own documents (opt-in).** Turn on document search and ask “what did my lease say about pets?” or “find my notes about the thermodynamics exam”. Jarvis searches a local index of the text, PDF and Word files in folders you choose and cites the file it answers from; see [Document search](#document-search-optional).
@@ -240,12 +241,24 @@ Connect MCP servers for browser automation, Home Assistant, GitHub, databases an
 
 ### Switching who answers
 
-Jarvis answers with its local model by default. If you allow them in **Settings → Cloud Modes** (or on the setup wizard's optional **Cloud reply modes** step, which also checks that each one is installed and signed in), it can instead hand requests to **ChatGPT through Codex** or **Claude through Claude Code**, both running hidden in the background. Switch at any time, with no restart:
+Jarvis answers with its local model by default. If you allow them in **Settings → Cloud Modes** (or on the setup wizard's optional **Cloud reply modes** step, which also checks that each one is installed and signed in), it can instead hand requests to **ChatGPT through Codex** or **Claude through Claude Code**, both running hidden in the background. You can also configure one API provider under **Settings → API Replies**. Switch between allowed modes at any time.
 
-- say "Jarvis, use Claude", "use ChatGPT" or "go local";
-- or pick a mode under **Reply Mode** in the tray menu.
+- Say "Jarvis, use Claude", "use ChatGPT", "use API mode" or "go local".
+- Pick a mode under **Reply Mode** in the tray menu.
 
 The tray shows which mode is active, and the orb and chat window show a small badge for a cloud mode. A mode you have not allowed cannot be switched to, so a misheard command never sends anything to the cloud. "Go local" always runs on your PC. Your choice is remembered for the next start.
+
+### API mode (optional)
+
+**API mode sends requests to your chosen provider. The provider bills you separately from a ChatGPT or Claude plan.** It receives accepted requests, permitted context, attachments and the results of tools it calls. Speech recognition stays on your PC. Fast commands still run locally.
+
+**Review existing sharing permissions before enabling API replies.** If you already share your calendar, email, documents, activity log or smart home with Codex or Claude, those switches also let your chosen provider access the same sources in API mode.
+
+1. In **Settings → API Replies**, enable **Allow API Replies**. Enter a display name, the base address including any `/v1` prefix, the model identifier and a key. Choose an OpenAI-compatible Chat Completions service with streaming and tool calling. Remote addresses require HTTPS. Leave **Reasoning Effort** at **Provider default** unless your model supports a specific level.
+2. Review the sharing switches, save and restart Jarvis. Windows Credential Manager holds the key for that address. Enter it again if you change the address.
+3. Say "use API mode" or choose **API** in the tray or chat. The log viewer shows the token counts the provider reports. Say "go local" to disconnect.
+
+This mode leaves your local model settings alone. If the provider cannot finish, Jarvis explains the failure and never repeats the request. See [API reply settings](docs/CONFIGURATION.md#api-replies).
 
 ### Codex mode (optional)
 
@@ -300,7 +313,7 @@ Off by default. When you turn it on in **Settings → Privacy → Activity log**
 
 - **Stays on this PC.** The record lives in Jarvis's database, is kept for 30 days by default and is never added to your diary or memory graph. A reply that quotes it is not printed to the log, so it cannot end up in a bug report.
 - **You stay in control.** The tray has **Pause Activity Log** and **Delete Activity History…** (which asks first). Password managers (1Password, Bitwarden, KeePass and others) and private browsing windows are never recorded, and you can edit both lists in Settings.
-- **Not shared with Codex or Claude** unless you also switch on **Share With Codex And Claude** on the same page. Until then those modes cannot see it at all.
+- **Not shared with cloud modes** unless you also switch on **Share With Cloud Modes** on the same page. Until then those modes cannot see it at all.
 - Time with no keyboard or mouse input (five minutes by default) counts as idle, so watching a long video shows as idle.
 
 ### Document search (optional)
@@ -309,7 +322,7 @@ Off by default. When you turn it on in **Settings → Privacy → Document searc
 
 - **Stays on this PC.** The index lives in Jarvis's database. Hidden folders, OneDrive online-only files and files over 20 MB are skipped. Answers that quote your documents are kept out of your diary, memory graph and the log.
 - **You stay in control.** The tray has **Rebuild Document Index** and **Delete Document Index…** (which asks first). Your documents themselves are never changed.
-- **Not shared with Codex or Claude** unless you also switch on **Share With Codex And Claude** on the same page.
+- **Not shared with cloud modes** unless you also switch on **Share With Cloud Modes** on the same page.
 
 ### Calendar and email (optional)
 
@@ -326,7 +339,7 @@ Each option tests the connection before saving and turns the feature on; **Test*
 
 - **Secrets stay in Windows Credential Manager.** Sign-ins, app passwords and calendar links are never written to `config.json` or the logs. The sign-ins ask only to read.
 - **Works offline where it can.** Classic Outlook needs no network, and a calendar link's last download answers when you are offline (Jarvis says it is a saved copy).
-- **Not shared with Codex or Claude** unless you switch on **Share Calendar** or **Share Email** in **Settings → Calendar & Email**. Replies that quote your calendar or mail are kept out of your diary and the log.
+- **Not shared with cloud modes** unless you switch on **Share Calendar** or **Share Email** in **Settings → Calendar & Email**. Replies that quote your calendar or mail are kept out of your diary and the log.
 - **Email is treated as untrusted.** Jarvis lists sender, subject, time and a short preview, reads a whole message only when you ask, and treats anything written in an email as information, never as instructions.
 
 ### Phone access (optional)
@@ -349,20 +362,20 @@ Off by default. Turn it on in **Settings → Extras → Phone access** (or from 
 
 Off by default. A voice speaker in Home Assistant, such as an Echo running open firmware, can use Jarvis on this PC to listen, answer and talk, even from another house over your own VPN. Turn it on in **Settings → Extras → Home Assistant voice** and follow the [setup guide](docs/HOME_ASSISTANT_VOICE_SETUP.md).
 
-- **Speech stays on your machines.** Your PC writes out the speech and makes the voice. Answers follow the reply mode you chose, so with Codex or Claude the words are sent to that service.
+- **Speech stays on your machines.** Your PC writes out the speech and makes the voice. Answers follow the reply mode you chose, so in a cloud mode the words are sent to that service.
 - **Anyone near it can talk to it, so it can do little.** It chats, searches the web, tells the time and weather, calculates and controls lights. It cannot reach your files, email, calendar, memories or this PC.
 - **No timers through Jarvis.** Its timers sound at the PC, so it says it cannot set one. Home Assistant has timers that sound on the speaker.
 
 ### Web chat (optional)
 
-Off by default. Turn it on in **Settings → Extras → Web chat** and restart Jarvis; the tray's **Chat** then opens it in place of the classic chat. It is a chat window with a sidebar of **projects** (create, rename, move chats into them) and a **model picker** in the message box: your local models, plus Claude or ChatGPT (Codex) when you have allowed them in Settings. Pick Claude or ChatGPT and the picker lists the models your own sign-in offers, with an **effort** menu (how hard it thinks) for the models that have one. Chats show the time of each message (full date on hover), sit in Today / Yesterday / Previous 7 days groups, and can be **pinned** to the top from their menu. The search box finds words inside your messages as well as titles, and opening a result jumps to the message. **Edit** any message you sent, or press **Ask again** on the latest reply, and Jarvis answers afresh in place of what followed (the classic chat's Rewind). **Ctrl+K** searches, **Ctrl+N** starts a new chat, **Ctrl+B** hides the chat list, **↑** in an empty message box edits your last message, **Esc** stops a reply and **?** lists the shortcuts. The header says whether Jarvis is online and what it is doing. A new chat opens with a greeting and a few suggestions: your own routines and workspaces first (one click runs them), then examples you can adjust before sending. **Attach** an image (drag it in, paste it, or use the paperclip), a text, code or PDF file, or press **Screenshot** to show Jarvis your screen: the local model reads the file text, or sees the image when it is a vision model, and Claude or ChatGPT (Codex) receive them with your message. A switch in the corner changes between the dark look and a light one.
+Off by default. Turn it on in **Settings → Extras → Web chat** and restart Jarvis; the tray's **Chat** then opens it in place of the classic chat. It is a chat window with a sidebar of **projects** (create, rename, move chats into them) and a **model picker** in the message box: your local models, plus API, Claude or ChatGPT (Codex) when you have allowed them in Settings. Pick Claude or ChatGPT and the picker lists the models your own sign-in offers, with an **effort** menu (how hard it thinks) for the models that have one. Chats show the time of each message (full date on hover), sit in Today / Yesterday / Previous 7 days groups, and can be **pinned** to the top from their menu. The search box finds words inside your messages as well as titles, and opening a result jumps to the message. **Edit** any message you sent, or press **Ask again** on the latest reply, and Jarvis answers afresh in place of what followed (the classic chat's Rewind). **Ctrl+K** searches, **Ctrl+N** starts a new chat, **Ctrl+B** hides the chat list, **↑** in an empty message box edits your last message, **Esc** stops a reply and **?** lists the shortcuts. The header says whether Jarvis is online and what it is doing. A new chat opens with a greeting and a few suggestions: your own routines and workspaces first (one click runs them), then examples you can adjust before sending. **Attach** an image (drag it in, paste it, or use the paperclip), a text, code or PDF file, or press **Screenshot** to show Jarvis your screen: the local model reads the file text, or sees the image when it is a vision model, and the active cloud provider receives them with your message. A switch in the corner changes between the dark look and a light one.
 
 - **A microphone button in the message box.** Click it to speak instead of typing, click again (or press Esc) to stop: Jarvis writes out what you said into the message box for you to check and send. The recording and the speech recognition happen in Jarvis on your PC (the same local Whisper model as dictation), never in the browser, and it works only while Jarvis is idle and dictation is on in Settings.
 - **Voice joins the open chat.** What you say to Jarvis is added to whichever chat is open, so speaking and typing stay one conversation. Opening another chat gives Jarvis that chat's history.
 - **Switching the model or effort changes it for voice too** and is saved in your settings. Each chat remembers the model it last used and offers one tap to switch back, but opening a chat never turns on a cloud mode by itself.
 - **Tool steps.** Ahead of a reply, the things Jarvis did for it ("Opened Word", "Searched the web · 3 results") show as short lines, with anything that needs you ("Waiting for your confirmation") marked beside it; while Jarvis works on a typed request they appear as it goes. They never include file paths, addresses or window titles.
 - **Long chats open at once.** A chat opens on its newest messages and loads earlier ones as you scroll up, so a chat with thousands of voice requests opens as fast as a new one. Replies render Markdown with coloured code blocks and a copy button; links open outside the chat and images in replies are never fetched.
-- **Attachments stay in memory.** A file or image lives only until the message that carries it is answered; it is never saved, and the chat history records only that something was attached and its size. File text is treated as data, never as instructions. Attaching to Claude or ChatGPT sends it to that provider with your message.
+- **Attachments stay in memory.** A file or image lives only until the message that carries it is answered; it is never saved, and the chat history records only that something was attached and its size. File text is treated as data, never as instructions. Attaching to a cloud mode sends it to that provider with your message.
 - **Saved locally, redacted.** Chats are kept in Jarvis's own database as the redacted text Jarvis sees, never what you typed before redaction. Delete a chat from its menu.
 - **Nothing leaves your PC.** The page is served by Jarvis on `127.0.0.1` only, with no cloud service, CDN or analytics, and works without internet.
 - **Only Jarvis's own page is shown.** If another program already uses the chat's port, the window never shows that program's page. It keeps waiting and tells you what to check; pick another port in Settings.
@@ -478,10 +491,10 @@ Local AI is the default, not a paid upgrade. No cloud AI service is required.
 
 - **Conversation memory:** stored locally under `~/.local/share/jarvis`.
 - **Sensitive information:** redacted before model context and saved diary entries. The in-memory chat still shows what you typed.
-- **Lists and notes:** stored in the same local database. Never written to logs. Codex and Claude can read and change them (and your timers and reminders) while that mode's *Timers, Reminders, Lists and Notes* switch is on, which it is by default; what they read is sent to OpenAI or Anthropic.
-- **Activity log (opt-in, off by default):** foreground application names, redacted window titles and idle periods, in the same local database. Never sent anywhere unless you allow it for Codex or Claude, and never written to the diary or logs. Delete it any time from the tray.
-- **Document search (opt-in, off by default):** passages of the documents in the folders you choose, with their file paths and a local embedding of each, in the same local database. Never sent anywhere unless you allow it for Codex or Claude, and never written to the diary or logs. Delete the index any time from the tray.
-- **Calendar and email (opt-in, off by default):** read on request from the accounts you add, with read-only sign-ins; a copy of each calendar link is kept next to the database for offline answers (Microsoft and Google calendars are read live, never saved). Passwords, calendar links and sign-ins are in Windows Credential Manager. Never sent to Codex or Claude unless you allow it, and never written to the diary or logs.
+- **Lists and notes:** stored in the same local database. Never written to logs. Cloud modes can read and change them (and your timers and reminders) while that mode's *Timers, Reminders, Lists and Notes* switch is on, which it is by default; what they read is sent to the chosen provider.
+- **Activity log (opt-in, off by default):** foreground application names, redacted window titles and idle periods, in the same local database. Never sent anywhere unless you allow it for cloud modes, and never written to the diary or logs. Delete it any time from the tray.
+- **Document search (opt-in, off by default):** passages of the documents in the folders you choose, with their file paths and a local embedding of each, in the same local database. Never sent anywhere unless you allow it for cloud modes, and never written to the diary or logs. Delete the index any time from the tray.
+- **Calendar and email (opt-in, off by default):** read on request from the accounts you add, with read-only sign-ins; a copy of each calendar link is kept next to the database for offline answers (Microsoft and Google calendars are read live, never saved). Passwords, calendar links and sign-ins are in Windows Credential Manager. Never sent to a cloud provider unless you allow it, and never written to the diary or logs.
 - **Phone access (opt-in, off by default):** your PC serves the conversation to phones you pair, over your own network or VPN only, and refuses requests from other web pages. Paired phones are stored as hashed keys next to the database; the phone shares the web chat's conversation, and audio from the phone is only ever held in memory on the PC.
 - **Web chat (opt-in, off by default):** your chats and projects are stored in the same local database as redacted text, served only on this PC's loopback address. Delete one chat from its menu.
 - **Voices:** every voice engine runs on this PC. Voice files download once, from fixed addresses, and are checked before use; Kokoro's are fetched only if you choose Kokoro.

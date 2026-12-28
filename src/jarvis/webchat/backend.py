@@ -216,12 +216,14 @@ class DaemonBackend:
     # -- cloud models ------------------------------------------------------------
 
     def cloud_model_state(self) -> Optional[dict]:
-        """The active Claude or Codex mode's model and effort, or ``None`` in local mode. ``ready`` says
+        """The active cloud mode's model and effort, or ``None`` in local mode. ``ready`` says
         whether the bridge has reported the models it offers."""
         from .. import daemon
         from ..bridge import modes, runtime
         mode = modes.active_mode()
         cfg = daemon.get_settings()
+        if mode == "api" and cfg is not None:
+            return {"mode": mode, "model": cfg.api_model, "effort": "", "ready": True}
         if mode not in CLOUD_KEYS or cfg is None:
             return None
         model_key, effort_key = CLOUD_KEYS[mode]
@@ -234,6 +236,13 @@ class DaemonBackend:
         """The models (with their efforts) the active cloud bridge reported; empty in local mode."""
         from ..bridge import modes, runtime
         service = runtime.get_service()
+        if modes.active_mode() == "api":
+            from .. import daemon
+            from ..bridge.model_catalog import CloudModel
+            cfg = daemon.get_settings()
+            if not cfg or not cfg.api_model:
+                return []
+            return [CloudModel(cfg.api_model, cfg.api_display_name or cfg.api_model, description=cfg.api_model).to_dict()]
         if modes.active_mode() not in CLOUD_KEYS or service is None:
             return []
         return [model.to_dict() for model in service.available_models()]

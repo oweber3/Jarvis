@@ -106,7 +106,8 @@ def configure_screen_tool(cfg, *, platform=None):
 def configure_reply_mode_tool(cfg):
     """Offer the reply-mode switch only when at least one cloud reply mode is allowed in Settings."""
     BUILTIN_TOOLS.pop('replyMode', None)
-    if getattr(cfg, 'codex_enabled', False) is True or getattr(cfg, 'claude_enabled', False) is True:
+    from ..bridge.modes import enabled_modes
+    if len(enabled_modes(cfg)) > 1:
         from .builtin.reply_mode import ReplyModeTool
         BUILTIN_TOOLS['replyMode'] = ReplyModeTool()
 

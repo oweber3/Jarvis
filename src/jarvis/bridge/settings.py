@@ -19,14 +19,14 @@ class BridgeSettings:
     share_long_term_memory: bool = False
     # Timers, reminders, lists and notes: offered to the mode independently of long-term memory.
     share_lists_reminders: bool = True
-    # Shared by both modes: the opt-in private sources (the activity log, the user's documents, a calendar
+    # Shared by all modes: the opt-in private sources (the activity log, the user's documents, a calendar
     # or email) that are turned on and shared with the cloud now. A private turn may be part of the shared
     # recent dialogue only when every source it quoted is one of them; see ``share_private_turn``.
     shared_private_sources: FrozenSet[str] = frozenset()
 
 
 def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
-    """The bounds and sharing switches of ``mode`` (``codex`` or ``claude``)."""
+    """The bounds and sharing switches of ``mode``."""
     default = BridgeSettings()
 
     def get(name: str) -> Any:
@@ -48,7 +48,7 @@ def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
 
 def shared_private_sources(cfg: Any) -> FrozenSet[str]:
     """The opt-in private sources (``bridge.tools.CLOUD_GATED_TOOLS``) that are turned on and shared with
-    Codex and Claude now."""
+    cloud modes now."""
     return frozenset(name for name, source in CLOUD_GATED_TOOLS.items()
                      if source.enabled(cfg) is True and source.shared(cfg) is True)
 

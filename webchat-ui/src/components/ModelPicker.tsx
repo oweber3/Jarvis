@@ -5,7 +5,7 @@ import { MODE_LABELS, MODE_ORDER, MODE_SHORT_LABELS, cloudValue, effortName, loc
 import { cn } from "@/lib/utils"
 import { useJarvis } from "@/useJarvis"
 
-// The pickers in the message box, left to right: who answers (this PC, Codex or Claude), which model of
+// The pickers in the message box, left to right: who answers (this PC, Codex, Claude or API), which model of
 // that one, and for a cloud model that has effort levels, how hard it thinks.
 
 export const ModelPicker: FC = () => (
@@ -125,6 +125,7 @@ const ModelMenu: FC = () => {
     if (!cloud?.ready) return { options: [] as Option[], value: undefined }
     const listed: Option[] = cloudModels.map((m) => ({
       id: cloudValue(m.id),
+      disabled: cloud.mode === "api",
       name: m.name,
       ...(m.description ? { description: m.description } : {}),
       icon: <CloudIcon />,

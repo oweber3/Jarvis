@@ -15,7 +15,7 @@ def field(key):
 class TestReplyModeSettingsFields:
     def test_every_bridge_setting_is_exposed(self):
         exposed = {fm.key for fm in FIELD_METADATA}
-        keys = {k for k in get_default_config() if k.startswith(("codex_", "claude_"))} | MODE_KEYS
+        keys = {k for k in get_default_config() if k.startswith(("codex_", "claude_", "api_"))} | MODE_KEYS
         assert keys <= exposed, sorted(keys - exposed)
 
     def test_no_visible_chat_controls_remain(self):
@@ -38,10 +38,10 @@ class TestReplyModeSettingsFields:
             elif fm.key.startswith("claude_"):
                 assert (fm.category, fm.column) == ("cloud", "Claude"), fm.key
 
-    def test_reply_mode_is_a_choice_between_local_codex_and_claude(self):
+    def test_all_reply_modes_are_offered(self):
         fm = field("reply_mode")
         assert fm.field_type == "choice"
-        assert {value for value, _ in fm.choices} == {"local", "codex", "claude"}
+        assert {value for value, _ in fm.choices} == {"local", "codex", "claude", "api"}
 
     def test_the_mode_rows_state_the_cloud_disclosure_and_the_local_default(self):
         text = " ".join((field(k).description + " " + " ".join(label for _, label in (field(k).choices or [])))
@@ -139,3 +139,74 @@ class TestBridgeModelSelectors:
             assert json.loads(cfg.read_text()).get(key) == custom
         finally:
             win.close()
+
+
+@pytest.mark.unit
+def test_api_key_is_masked_bound_to_the_address_replaced_and_removed(open_window, monkeypatch):
+    from PyQt6.QtWidgets import QLineEdit
+    from desktop_app.settings_window import SettingsWindow
+    from jarvis import api_connection
+    from jarvis.config import load_settings
+    from api_bridge_fakes import FAKE_KEY
+
+    window, path = open_window
+    address = "https://example.invalid/v1"
+    window._widgets["api_enabled"].setChecked(True)
+    window._widgets["api_base_url"].setText(address)
+    window._widgets["api_model"].setText("test/model")
+    window._widgets["api_display_name"].setText("Test connection")
+    key = window._widgets["api_key"]
+    assert key._edit.echoMode() == QLineEdit.EchoMode.Password
+    key._edit.setText(FAKE_KEY)
+    window._on_save()
+    assert FAKE_KEY not in path.read_text() and "api_key" not in path.read_text()
+    cfg = load_settings()
+    assert cfg.api_enabled and cfg.api_model == "test/model" and FAKE_KEY not in repr(cfg)
+    assert api_connection.read_key(address) == FAKE_KEY
+    second = SettingsWindow()
+    key = second._widgets["api_key"]
+    assert not key._edit.text() and key._remove.isEnabled()
+    key._edit.setText("discarded")
+    second._widgets["api_base_url"].setText("https://other.invalid")
+    assert not key._edit.text() and key._status.text() != "Stored"
+    assert not api_connection.read_key("https://other.invalid")
+    key._edit.setText("replacement")
+    second._on_save()
+    assert not api_connection.read_key(address)
+    assert api_connection.read_key("https://other.invalid") == "replacement"
+    third = SettingsWindow()
+    third._widgets["api_key"]._remove.click()
+    third._on_save()
+    assert not api_connection.read_key("https://other.invalid")
+
+
+@pytest.mark.unit
+def test_shared_switches_name_the_recipient_for_each_mode():
+    switches = [fm for fm in FIELD_METADATA if fm.key.endswith("_share_with_cloud")]
+    assert len(switches) == 5
+    for fm in switches:
+        for term in ("Codex", "OpenAI", "Claude", "Anthropic", "API mode", "provider"):
+            assert term in fm.description, fm.key
+    description = field("api_enabled").description.lower()
+    for term in ("already", "calendar", "email", "documents", "activity log", "smart home", "provider"):
+        assert term in description
+
+
+@pytest.mark.unit
+def test_api_effort_defaults_to_provider_and_round_trips(open_window):
+    from jarvis.config import load_settings
+    from desktop_app.settings_window import SettingsWindow
+    window, _ = open_window
+    choice = window._widgets["api_reasoning_effort"]
+    assert choice.currentText() == "Provider default"
+    assert [choice.itemText(i) for i in range(choice.count())] == [
+        "Provider default", "None", "Minimal", "Low", "Medium", "High"]
+    assert load_settings().api_reasoning_effort == ""
+    choice.setCurrentIndex(choice.findData("none"))
+    window._on_save()
+    assert load_settings().api_reasoning_effort == "none"
+    second = SettingsWindow()
+    assert second._widgets["api_reasoning_effort"].currentText() == "None"
+    second._widgets["api_reasoning_effort"].setCurrentIndex(0)
+    second._on_save()
+    assert load_settings().api_reasoning_effort == ""

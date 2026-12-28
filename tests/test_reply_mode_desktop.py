@@ -19,12 +19,20 @@ class TestTrayMenu:
         menu = ReplyModeMenu()
         menu.set_state("codex", ["local", "codex"])
         actions = menu.actions_by_mode()
-        assert list(actions) == ["local", "codex", "claude"]
+        assert list(actions) == ["local", "codex", "claude", "api"]
         assert all(a.isCheckable() for a in actions.values())
         assert [m for m, a in actions.items() if a.isChecked()] == ["codex"]
-        assert {m: a.isEnabled() for m, a in actions.items()} == {"local": True, "codex": True, "claude": False}
+        assert {m: a.isEnabled() for m, a in actions.items()} == {"local": True, "codex": True, "claude": False, "api": False}
         assert "Settings" in actions["claude"].text()
         assert "codex" in menu.menu.title().lower() or "chatgpt" in menu.menu.title().lower()
+
+    def test_api_switch_is_available_only_when_allowed(self, qapp):
+        from desktop_app.reply_mode_menu import ReplyModeMenu
+
+        menu = ReplyModeMenu()
+        menu.set_state("api", ["local", "api"])
+        assert menu.actions_by_mode()["api"].isChecked()
+        assert "API" in menu.menu.title()
 
     def test_choosing_an_allowed_mode_requests_it_and_waits_for_the_daemon(self, qapp):
         from desktop_app.reply_mode_menu import ReplyModeMenu

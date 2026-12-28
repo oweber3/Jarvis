@@ -1,4 +1,4 @@
-"""The service contract at both wire boundaries, with no real provider or device."""
+"""The service contract at the wire boundaries, with no real provider or device."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -94,7 +94,38 @@ class Bridge:
             if mode == "codex":
                 model.finish()
 
-        if mode == "codex":
+        if mode == "api":
+            from api_bridge_fakes import Provider, FAKE_KEY
+            from jarvis.api_bridge.service import ApiBridgeService
+            from jarvis.api_connection import store_key
+
+            class Api(ApiBridgeService):
+                def _ensure_ready(self):
+                    bridge.gate.pause("preflight")
+                    return super()._ensure_ready()
+
+                def _open_session(self, key, *, spare):
+                    bridge.gate.pause("session")
+                    return super()._open_session(key, spare=spare)
+
+                def _start_turn(self, session, text, images):
+                    bridge.gate.pause("turn")
+                    return super()._start_turn(session, text, images)
+
+                def _interrupt(self, session):
+                    bridge.interrupted.set()
+                    super()._interrupt(session)
+
+                def _dispose(self, session):
+                    if session.turn_id:
+                        bridge.gate.pause("cleanup")
+                    super()._dispose(session)
+
+            self.server = Provider(reply)
+            self.cfg = self.server.cfg()
+            assert store_key(self.server.url, FAKE_KEY)
+            self.service = Api(self.cfg, **options)
+        elif mode == "codex":
             self.server = Server(reply)
             self.service = BridgeService(codex.make_cfg(), self.server, usage_sink=self.usage.append, **options)
         else:
@@ -115,10 +146,13 @@ class Bridge:
     def children_survive(self):
         if self.service.mode == "codex":
             return self.server.alive
+        if self.service.mode == "api":
+            self.server.stop()
+            return self.server.thread.is_alive()
         return any(session.alive for session in self.factory.started)
 
 
-@pytest.fixture(params=["codex", "claude"])
+@pytest.fixture(params=["codex", "claude", "api"])
 def bridge(request):
     instance = Bridge(request.param)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -157,7 +191,7 @@ def test_stop_while_a_spare_is_starting(bridge):
     assert [model.request["utterance"] for model in bridge.models] == ["second"]
 
 
-@pytest.mark.parametrize("mode", ["codex", "claude"])
+@pytest.mark.parametrize("mode", ["codex", "claude", "api"])
 def test_a_late_spare_cannot_keep_a_withdrawn_tool_in_the_next_snapshot(mode, monkeypatch):
     monkeypatch.setattr("jarvis.codex_bridge.service._RPC_TIMEOUT_SEC", 0.05)
     monkeypatch.setattr("jarvis.claude_bridge.service._CLOSE_TIMEOUT_SEC", 0.05)
@@ -169,8 +203,12 @@ def test_a_late_spare_cannot_keep_a_withdrawn_tool_in_the_next_snapshot(mode, mo
         model.answer("completed", "Finished.")
 
     bridge.script = attempt
-    cfg = (codex.make_cfg(codex_share_lists_reminders=False) if mode == "codex" else
-           claude.make_cfg(claude_share_lists_reminders=False))
+    if mode == "api":
+        cfg = bridge.server.cfg(api_share_lists_reminders=False)
+    elif mode == "codex":
+        cfg = codex.make_cfg(codex_share_lists_reminders=False)
+    else:
+        cfg = claude.make_cfg(claude_share_lists_reminders=False)
     with ThreadPoolExecutor(max_workers=1) as pool:
         try:
             assert bridge.service.prepare() is None
@@ -185,6 +223,7 @@ def test_a_late_spare_cannot_keep_a_withdrawn_tool_in_the_next_snapshot(mode, mo
         finally:
             bridge.gate.release.set()
             bridge.service.close()
+            assert not bridge.children_survive()
 
 
 def test_close_unblocks_pending_codex_preflight():
@@ -244,7 +283,7 @@ def test_slow_cleanup_cannot_delay_or_contaminate_either_answer(bridge):
             first.answer("completed", "stale")
             first.server.notify("turn/completed", {"threadId": first.thread_id,
                                                    "turn": {"id": first.turn_id, "status": "completed"}})
-        else:
+        elif bridge.service.mode == "claude":
             first.session.message({"type": "result", "subtype": "success",
                                    "structured_output": {"status": "completed", "reply": "stale"}})
         model.answer("completed", "fresh")

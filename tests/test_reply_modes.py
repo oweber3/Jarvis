@@ -80,12 +80,12 @@ def start(config, factories, saved):
 class TestStart:
     def test_local_mode_starts_and_imports_no_bridge(self, saved, monkeypatch):
         for name in list(sys.modules):
-            if name.startswith(("jarvis.codex_bridge", "jarvis.claude_bridge")):
+            if name.startswith(("jarvis.codex_bridge", "jarvis.claude_bridge", "jarvis.api_bridge")):
                 monkeypatch.delitem(sys.modules, name)
         factories = Factories()
         assert modes.start(cfg(), save=lambda v: saved.append(v)) == "local"
         assert modes.active_mode() == "local" and runtime.get_service() is None and factories.built == []
-        assert not any(name.startswith(("jarvis.codex_bridge", "jarvis.claude_bridge")) for name in sys.modules)
+        assert not any(name.startswith(("jarvis.codex_bridge", "jarvis.claude_bridge", "jarvis.api_bridge")) for name in sys.modules)
 
     def test_an_allowed_cloud_mode_starts_its_bridge_and_warms_it(self, saved, capsys):
         factories = Factories()

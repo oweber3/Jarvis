@@ -171,15 +171,15 @@ _sharing_stopped = False
 
 
 def stop_cloud_sharing() -> None:
-    """Withhold the activity log from Codex and Claude from now on, before the saved setting is reloaded."""
+    """Withhold the activity log from cloud modes from now on, before the saved setting is reloaded."""
     global _sharing_stopped
     _sharing_stopped = True
-    print("🔒 Activity log no longer shared with Codex or Claude", flush=True)
+    print("🔒 Activity log no longer shared with cloud modes", flush=True)
     debug_log("activity log cloud sharing stopped", "activity")
 
 
 def shared_with_cloud(cfg: Any) -> bool:
-    """Whether Codex and Claude may read the activity log: only a real ``True``, and not stopped since."""
+    """Whether cloud modes may read the activity log: only a real ``True``, and not stopped since."""
     return getattr(cfg, "activity_log_share_with_cloud", False) is True and not _sharing_stopped
 
 
