@@ -21,9 +21,8 @@ An OpenAI-compatible user has opted out of the local Ollama stack, so `should_sh
 
 ## Layout and overflow
 
-The wizard uses the shared orb HUD theme in `themes.py` (its rules live in the one
-stylesheet; pages name roles and hold no colours or stylesheets of their own), with dark top-lit
-cards edged in a cyan hairline, cyan selections and primary actions, and a four-stage header: Voice,
+The wizard follows the desktop appearance through the shared stylesheet in themes.py.
+Pages use plain titles and a four-stage header with Voice,
 Intelligence, Capabilities, Ready. Titles, buttons, status rows and messages are plain text, never
 emoji; status rows show their state in the status colour (`[tone]`), and the final page shows a
 line icon from the palette. The standard window is 960 × 780, bounded

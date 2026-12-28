@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .themes import apply_theme, divider, eyebrow, hud_heading, set_role
+from .themes import apply_theme, divider, section_label, window_heading, set_role
 from .updater import (
     DownloadSignals,
     DownloadWorker,
@@ -232,7 +232,7 @@ class _VersionCard(QFrame):
                 cat_row = QHBoxLayout()
                 cat_row.setContentsMargins(0, 0 if first_cat else 10, 0, 4)
 
-                cat_row.addWidget(eyebrow(cat_name))
+                cat_row.addWidget(section_label(cat_name))
                 cat_row.addStretch()
                 c_layout.addLayout(cat_row)
                 first_cat = False
@@ -335,7 +335,7 @@ class UpdateAvailableDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 20)
 
         # Title
-        heading, _, _ = hud_heading("Update", "Update Available")
+        heading, _, _ = window_heading("Update Available")
         layout.addWidget(heading)
         layout.addWidget(divider())
 
@@ -378,7 +378,7 @@ class UpdateAvailableDialog(QDialog):
             if len(releases) > 1
             else "What's New"
         )
-        layout.addWidget(eyebrow(section_title))
+        layout.addWidget(section_label(section_title))
 
         changelog = ChangelogWidget(releases)
         changelog.setMinimumHeight(200)
@@ -453,9 +453,6 @@ class UpdateProgressDialog(QDialog):
         layout.setSpacing(12)
         layout.setContentsMargins(24, 20, 24, 20)
 
-        caption = eyebrow("Jarvis  /  Update")
-        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(caption)
         self.title_label = QLabel("Downloading Update")
         self.title_label.setObjectName("title")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)

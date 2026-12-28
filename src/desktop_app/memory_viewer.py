@@ -885,7 +885,9 @@ def diary_optimise_topics() -> Response:
 def index() -> str:
     """Serve the memory viewer frontend: CSS variables from the shared palette, icons from its line icons."""
     return (_PAGE_TEMPLATE
-            .replace("/*__PALETTE_VARIABLES__*/", _palette_css_variables())
+            .replace("__APPEARANCE__", _appearance())
+            .replace("/*__PALETTE_VARIABLES__*/", _palette_css_variables("dark"))
+            .replace("/*__LIGHT_PALETTE__*/", _palette_css_variables("light"))
             .replace("<!--__ICON_SPRITE__-->", _icon_sprite()))
 
 
@@ -899,9 +901,21 @@ def _icon_sprite() -> str:
     return f'<svg xmlns="http://www.w3.org/2000/svg" style="display: none">{symbols}</svg>'
 
 
-def _palette_css_variables() -> str:
+def _appearance() -> str:
+    from jarvis.config import appearance_choice, read_config_file
+    return appearance_choice(read_config_file().get("appearance"))
+
+
+@app.get("/api/appearance")
+def appearance() -> Response:
+    """Read-only preference for viewers opened in an external browser."""
+    return jsonify(appearance=_appearance())
+
+
+def _palette_css_variables(mode: str) -> str:
     """The page's colour variables, one per palette key the page uses."""
-    from desktop_app.themes import HUD_COLORS
+    from desktop_app.themes import PALETTES
+    palette = PALETTES[mode]
     names = {
         "bg-primary": "bg_primary", "bg-secondary": "bg_secondary", "bg-tertiary": "bg_tertiary",
         "bg-card": "bg_card", "bg-hover": "bg_hover",
@@ -911,8 +925,8 @@ def _palette_css_variables() -> str:
         "border-color": "border", "border-glow": "border_glow", "hairline": "hairline",
         "success": "success", "warning": "warning", "error": "error", "error-glow": "error_glow",
     }
-    lines = [f"--{css}: {HUD_COLORS[key]};" for css, key in names.items()]
-    lines.append(f"--bg-primary-translucent: {_with_alpha(HUD_COLORS['bg_primary'], 0.85)};")
+    lines = [f"--{css}: {palette[key]};" for css, key in names.items()]
+    lines.append(f"--bg-primary-translucent: {_with_alpha(palette['bg_primary'], 0.85)};")
     return "\n            ".join(lines)
 
 
@@ -923,7 +937,7 @@ def _with_alpha(hex_colour: str, alpha: float) -> str:
 
 
 _PAGE_TEMPLATE = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-appearance="__APPEARANCE__">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -940,7 +954,10 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
             --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
             --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.5);
-            --shadow-glow: 0 0 40px var(--accent-glow);
+        }
+        :root[data-appearance="light"] { /*__LIGHT_PALETTE__*/ }
+        @media (prefers-color-scheme: light) {
+            :root[data-appearance="system"] { /*__LIGHT_PALETTE__*/ }
         }
 
         * {
@@ -1002,7 +1019,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             display: flex;
             color: var(--accent-primary);
             font-size: 1.75rem;
-            animation: pulse-glow 3s ease-in-out infinite;
         }
 
         .logo-text {
@@ -1011,13 +1027,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             line-height: 1.2;
         }
 
-        .eyebrow {
-            font-size: 0.65rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.25em;
-            color: var(--accent-primary);
-        }
 
         /* Line icons drawn from the shared theme, in the colour of their text */
         .icon {
@@ -1027,18 +1036,10 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             vertical-align: -0.15em;
         }
 
-        @keyframes pulse-glow {
-            0%, 100% { filter: drop-shadow(0 0 8px var(--accent-glow)); }
-            50% { filter: drop-shadow(0 0 16px var(--accent-primary)); }
-        }
 
         .logo h1 {
             font-size: 1.5rem;
             font-weight: 600;
-            background: linear-gradient(135deg, var(--text-primary), var(--accent-secondary));
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
         }
 
         /* Search bar */
@@ -1149,8 +1150,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
         .sidebar-title {
             font-size: 0.7rem;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.2em;
             color: var(--accent-primary);
             margin-bottom: 1rem;
             display: flex;
@@ -1272,7 +1271,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             top: 0;
             bottom: 0;
             width: 3px;
-            background: linear-gradient(180deg, var(--accent-primary), var(--accent-muted));
             opacity: 0;
             transition: opacity 0.2s ease;
         }
@@ -1515,7 +1513,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
         .macro-label {
             font-size: 0.7rem;
             color: var(--text-muted);
-            text-transform: uppercase;
         }
 
         /* Responsive */
@@ -1624,8 +1621,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             border-radius: var(--radius-sm);
             font-size: 0.7rem;
             font-weight: 700;
-            letter-spacing: 0.08em;
-            text-transform: uppercase;
         }
 
         .graph-explorer {
@@ -1651,8 +1646,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             padding: 0.75rem 1rem;
             font-size: 0.8rem;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
             color: var(--text-muted);
             border-bottom: 1px solid var(--hairline);
             display: flex;
@@ -1856,8 +1849,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
         .detail-section-title {
             font-size: 0.7rem;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.1em;
             color: var(--text-muted);
             margin-bottom: 0.5rem;
             display: flex;
@@ -1895,8 +1886,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
         .detail-meta-label {
             font-size: 0.65rem;
             color: var(--text-muted);
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
         }
 
         .detail-meta-value {
@@ -2034,8 +2023,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             font-size: 0.75rem;
             color: var(--text-muted);
             margin-bottom: 0.25rem;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
         }
 
         .modal-actions {
@@ -2124,7 +2111,6 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             <div class="logo">
                 <span class="logo-icon"><svg class="icon"><use href="#i-memory"/></svg></span>
                 <div class="logo-text">
-                    <span class="eyebrow">Jarvis / Memory</span>
                     <h1>Memory</h1>
                 </div>
             </div>
@@ -2928,6 +2914,23 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
         }
 
         // The graph is painted on a canvas, so it reads the palette variables the page defines.
+        function applyAppearance(choice) {
+            if (document.documentElement.dataset.appearance !== choice) {
+                document.documentElement.dataset.appearance = choice;
+                drawGraph();
+            }
+        }
+        matchMedia('(prefers-color-scheme: light)').addEventListener('change', drawGraph);
+        async function refreshAppearance() {
+            if (document.hidden) return;
+            try {
+                const response = await fetch('/api/appearance', {cache: 'no-store'});
+                if (response.ok) applyAppearance((await response.json()).appearance);
+            } catch { /* Keep the current appearance if the local server has stopped. */ }
+        }
+        document.addEventListener('visibilitychange', refreshAppearance);
+        setInterval(refreshAppearance, 1000);
+
         function themeColour(name) {
             return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
         }

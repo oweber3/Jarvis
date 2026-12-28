@@ -66,7 +66,7 @@ from jarvis.debug import debug_log
 from jarvis.config import default_config_path, _default_db_path, OFFERED_CHAT_MODELS, get_supported_model_ids
 from desktop_app.diary_dialog import DiaryUpdateDialog
 from desktop_app.themes import (
-    HUD_COLORS, ORB_PALETTE, apply_application_theme, apply_theme, divider, eyebrow, hud_heading, line_icon, line_icon_svg,
+    HUD_COLORS, ORB_PALETTE, apply_application_theme, apply_theme, divider, section_label, window_heading, line_icon, line_icon_svg,
     set_role,
 )
 from desktop_app.repository import issue_report_url
@@ -342,7 +342,7 @@ def _format_runtime_status(snapshot: RuntimeStatusSnapshot) -> str:
 class RuntimeStatusDialog(QDialog):
     """Themed diagnostic summary of Jarvis' active runtime.
 
-    Renders the collected snapshot as a HUD panel: section eyebrows, aligned
+    Renders the collected snapshot as a HUD panel: section section_labels, aligned
     key/value rows (muted keys, monospace values), and a Close button.
     Snapshot collection stays on the worker thread; this dialog only renders
     the data it is handed.
@@ -358,7 +358,7 @@ class RuntimeStatusDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
 
-        heading, _, _ = hud_heading("Diagnostics", "Runtime Status")
+        heading, _, _ = window_heading("Runtime Status")
         layout.addWidget(heading)
         layout.addWidget(divider())
 
@@ -371,7 +371,7 @@ class RuntimeStatusDialog(QDialog):
             if section != current_section:
                 if current_section is not None:
                     panel_layout.addSpacing(10)
-                panel_layout.addWidget(eyebrow(section))
+                panel_layout.addWidget(section_label(section))
                 current_section = section
             row = QHBoxLayout()
             key_label = QLabel(key)
@@ -902,7 +902,7 @@ def show_crash_report_dialog(crash_content: str) -> None:
                 layout.setSpacing(12)
 
                 # Header
-                heading, header, _ = hud_heading("Crash report", "Jarvis crashed in the previous session")
+                heading, header, _ = window_heading("Jarvis crashed in the previous session")
                 set_role(header, "title-error")
                 header.setWordWrap(True)
                 layout.addWidget(heading)
@@ -918,7 +918,7 @@ def show_crash_report_dialog(crash_content: str) -> None:
                 layout.addWidget(divider())
 
                 # Crash log preview
-                layout.addWidget(eyebrow("Crash details, included in the report"))
+                layout.addWidget(section_label("Crash details, included in the report"))
 
                 self.log_preview = QTextEdit()
                 self.log_preview.setObjectName("console")
@@ -1058,7 +1058,7 @@ def show_unsupported_model_dialog(model_name: str) -> bool:
                 layout.setContentsMargins(24, 24, 24, 24)
 
                 # Header
-                heading, _, _ = hud_heading("Models", "Using an unofficial model")
+                heading, _, _ = window_heading("Using an unofficial model")
                 layout.addWidget(heading)
                 layout.addWidget(divider())
 
@@ -1384,8 +1384,7 @@ class LogViewerWindow(QMainWindow):
         header_row_layout.setSpacing(8)
 
         # Title and subtitle on the left
-        title_section, _, _ = hud_heading(
-            "System", "Logs", "Timeline of what Jarvis is doing. Downloads stay visible above the log.")
+        title_section, _, _ = window_heading("Logs", "Timeline of what Jarvis is doing. Downloads stay visible above the log.")
 
         header_row_layout.addWidget(title_section, 1)
 
@@ -1409,7 +1408,7 @@ class LogViewerWindow(QMainWindow):
         self.download_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         download_layout = QVBoxLayout(self.download_card)
         download_layout.setContentsMargins(20, 16, 20, 16)
-        download_layout.addWidget(eyebrow("In progress"))
+        download_layout.addWidget(section_label("In progress"))
         self.download_title = QLabel()
         self.download_title.setObjectName("section_title")
         self.download_title.setTextFormat(Qt.TextFormat.PlainText)
@@ -1531,6 +1530,32 @@ class LogViewerWindow(QMainWindow):
         cursor.insertText(line + '\n', style)
         self.log_display.setTextCursor(cursor)
         self.log_display.ensureCursorVisible()
+
+    def refresh_appearance(self, previous):
+        """Recolour the existing events without replacing the log, selection or scroll position."""
+        document = self.log_display.document()
+        mapping = {previous[key]: HUD_COLORS[key] for key in
+                   ("text_muted", "text_primary", "error_light", "warning_light", "success_light")}
+        block = document.begin()
+        changes = []
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                colour = mapping.get(fragment.charFormat().foreground().color().name())
+                if colour:
+                    changes.append((fragment.position(), fragment.length(), colour))
+                it += 1
+            block = block.next()
+        cursor = QTextCursor(document)
+        cursor.beginEditBlock()
+        for position, length, colour in changes:
+            cursor.setPosition(position)
+            cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
+            style = QTextCharFormat()
+            style.setForeground(QColor(colour))
+            cursor.mergeCharFormat(style)
+        cursor.endEditBlock()
 
     def _refresh_download_status(self):
         elapsed = int(time.monotonic() - self._last_progress_at)
@@ -1667,6 +1692,7 @@ class MemoryViewerWindow(QMainWindow):
         # Apply theme
         apply_theme(self)
 
+        self._memory_error = None
         self.server_process: Optional[subprocess.Popen] = None
         self.server_log_path: Optional[Path] = None
         self.server_thread: Optional[threading.Thread] = None
@@ -1709,9 +1735,6 @@ class MemoryViewerWindow(QMainWindow):
             icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             fallback_layout.addWidget(icon_label)
 
-            caption = eyebrow("Jarvis  /  Memory")
-            caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            fallback_layout.addWidget(caption)
 
             title_label = QLabel("Memory Viewer")
             title_label.setObjectName("title")
@@ -1904,9 +1927,17 @@ class MemoryViewerWindow(QMainWindow):
             self.server_thread = None
             self.is_server_running = False
 
+    def refresh_appearance(self, previous):
+        if self._memory_error is not None:
+            self._show_error_page(self._memory_error)
+        elif self.web_view:
+            from desktop_app.themes import current_appearance
+            self.web_view.page().runJavaScript(f"window.applyAppearance?.('{current_appearance()}')")
+
     def _show_error_page(self, message: str) -> None:
         """Show an error page in the web view."""
         if self.web_view:
+            self._memory_error = message
             error_html = f"""
             <html>
             <head><style>
@@ -1936,6 +1967,7 @@ class MemoryViewerWindow(QMainWindow):
             if self.start_server():
                 if self.web_view:
                     # Set URL and load (URL is set here, not in __init__, to avoid WebEngine crash)
+                    self._memory_error = None
                     self.web_view.setUrl(QUrl(f"http://localhost:{self.MEMORY_VIEWER_PORT}"))
                 else:
                     # Open in system browser as fallback
@@ -3952,6 +3984,7 @@ def main() -> int:
             app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)
 
+        apply_application_theme(app)
         if not confirm_launch_location():
             print("🚪 Quitting so Jarvis can be moved into Applications", flush=True)
             return 0

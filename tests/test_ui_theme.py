@@ -1,4 +1,4 @@
-"""Behaviour tests for the single orb HUD theme every desktop window wears.
+"""Behaviour tests for the desktop theme every desktop window wears.
 
 The HUD palette (``HUD_COLORS``, derived from the orb's ``ORB_PALETTE``) is the
 only palette. See ``desktop_app.spec.md`` (Theme System). Per-window rendering
@@ -69,14 +69,11 @@ class TestOnePaletteSource:
         for name in ("COLORS", "JARVIS_THEME_STYLESHEET", "WIZARD_STYLESHEET"):
             assert not hasattr(themes, name), name
 
-    def test_status_colours_come_from_the_orb_palette(self):
-        from desktop_app.themes import HUD_COLORS, ORB_PALETTE
-        assert HUD_COLORS["success"] == ORB_PALETTE["green"]
-        assert HUD_COLORS["success_light"] == ORB_PALETTE["green_light"]
-        assert HUD_COLORS["warning"] == ORB_PALETTE["amber"]
-        assert HUD_COLORS["warning_light"] == ORB_PALETTE["amber_light"]
-        assert HUD_COLORS["error"] == ORB_PALETTE["red"]
-        assert HUD_COLORS["error_light"] == ORB_PALETTE["red_light"]
+    def test_desktop_palettes_are_independent_of_the_orb(self):
+        from desktop_app.themes import PALETTES, ORB_PALETTE
+        assert PALETTES["light"].keys() == PALETTES["dark"].keys()
+        for palette in PALETTES.values():
+            assert palette["bg_primary"] != ORB_PALETTE["backdrop"]
 
     def test_orb_looks_only_use_orb_palette_colours(self):
         from desktop_app.orb_widget import OrbState, _LOOKS
@@ -275,13 +272,10 @@ class TestStylingGoesThroughTheTheme:
         set_role(label, "status-error")
         assert label.palette().windowText().color().name() == QColor(HUD_COLORS["error_light"]).name()
 
-    def test_hud_heading_names_the_section_and_hides_an_empty_subtitle(self, qapp):
-        from PyQt6.QtGui import QFont
-        from desktop_app.themes import hud_heading
-        widget, title, subtitle = hud_heading("Settings", "Settings")
-        eyebrow = widget.findChild(type(title), "eyebrow")
-        assert "Settings" in eyebrow.text() and "Jarvis" in eyebrow.text()
-        assert eyebrow.font().capitalization() == QFont.Capitalization.AllUppercase
+    def test_heading_hides_an_empty_subtitle(self, qapp):
+        from desktop_app.themes import window_heading
+        widget, title, subtitle = window_heading("Settings")
+        assert not widget.findChild(type(title), "eyebrow")
         assert title.objectName() == "title" and title.text() == "Settings"
         assert subtitle.isHidden()
 

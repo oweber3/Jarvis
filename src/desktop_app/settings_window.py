@@ -34,7 +34,7 @@ from jarvis.output.kokoro import KOKORO_SPEED_RANGE, KOKORO_VOICES
 from jarvis.output.piper_voices import piper_voices
 from jarvis.voice_link.voices import voice_choices as voice_link_choices
 from jarvis.system_prompt import MAX_CUSTOM_CHARS
-from desktop_app.themes import apply_theme, divider, hud_heading, link, set_role
+from desktop_app.themes import apply_theme, divider, window_heading, link, set_role
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
 
 
@@ -1204,7 +1204,7 @@ class SettingsWindow(QDialog):
         layout.setSpacing(12)
 
         # Header
-        heading, _, _ = hud_heading("Settings", "Settings",
+        heading, _, _ = window_heading("Settings",
                                     "Changes are saved to config.json. Restart Jarvis to apply.")
         layout.addWidget(heading)
         layout.addWidget(divider())
@@ -2295,8 +2295,7 @@ class _MCPCatalogueDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
 
-        heading, _, _ = hud_heading(
-            "MCP", "Server Catalogue", "Select MCP servers to add. Already-configured servers are shown as checked.")
+        heading, _, _ = window_heading("Server Catalogue", "Select MCP servers to add. Already-configured servers are shown as checked.")
         layout.addWidget(heading)
         layout.addWidget(divider())
 
@@ -2434,7 +2433,7 @@ class _MCPEditDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
 
-        heading, _, _ = hud_heading("MCP", "Edit Server" if self._is_edit else "Add Custom Server")
+        heading, _, _ = window_heading("Edit Server" if self._is_edit else "Add Custom Server")
         layout.addWidget(heading)
         layout.addWidget(divider())
 

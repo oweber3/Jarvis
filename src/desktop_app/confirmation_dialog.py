@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from jarvis.debug import debug_log
 
-from .themes import apply_theme, divider, hud_heading
+from .themes import apply_theme, divider, window_heading
 
 
 class ActionConfirmationDialog(QDialog):
@@ -49,7 +49,7 @@ class ActionConfirmationDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 20)
 
         # Title
-        heading, _, _ = hud_heading("Confirm", "Confirmation required",
+        heading, _, _ = window_heading("Confirmation required",
                                     "Jarvis is waiting for your answer before it acts.")
         layout.addWidget(heading)
         layout.addWidget(divider())

@@ -10,7 +10,7 @@ from PyQt6.QtGui import QPainter, QPen, QColor, QBrush, QFont
 from PyQt6.QtCore import Qt, pyqtSignal
 
 from desktop_app.orb_widget import OrbState, OrbWidget
-from desktop_app.themes import HUD_COLORS, SPLASH_STATUS_STYLESHEET
+from desktop_app.themes import HUD_COLORS, apply_theme
 
 
 class SplashScreen(QWidget):
@@ -48,12 +48,12 @@ class SplashScreen(QWidget):
         layout.addWidget(self._orb, stretch=1)
 
         # Status label
-        self._status_label = QLabel("Initializing...")
+        self._status_label = QLabel("Initialising...")
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         status_font = QFont()
         status_font.setPointSize(11)
         self._status_label.setFont(status_font)
-        self._status_label.setStyleSheet(SPLASH_STATUS_STYLESHEET)
+        apply_theme(self)
         layout.addWidget(self._status_label)
 
     def _center_on_screen(self):
@@ -70,7 +70,7 @@ class SplashScreen(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # Rounded HUD panel behind the orb, edged with a faint cyan hairline
+        # Panel behind the orb
         bg_color = QColor(HUD_COLORS["bg_primary"])
         edge = QColor(HUD_COLORS["accent_primary"])
         edge.setAlphaF(0.3)

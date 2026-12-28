@@ -395,7 +395,7 @@ try:
     from PyQt6.QtGui import QFont, QColor, QPalette, QPixmap, QPainter
 
     from desktop_app.qt_worker import KeepAliveWorker
-    from desktop_app.themes import line_icon, link, set_role, set_state, themed_stylesheet
+    from desktop_app.themes import line_icon, link, set_role, set_state, apply_theme
     from desktop_app.mcp_catalogue import get_wizard_entries, MCPEntry
     from desktop_app import node_setup
 
@@ -529,9 +529,6 @@ class ScrollableWizardPage(QWizardPage):
         header = QHBoxLayout()
         if has_scroll and layout.contentsMargins().left() == 0:
             header.setContentsMargins(28, 20, 28, 0)
-        brand = QLabel("J A R V I S   /   SETUP")
-        brand.setObjectName("setupBrand")
-        header.addWidget(brand)
         header.addStretch()
         for index, name in enumerate(("Voice", "Intelligence", "Capabilities", "Ready")):
             label = QLabel(f"{index + 1:02}  {name}")
@@ -656,7 +653,7 @@ class SetupWizard(QWizard):
 
     def _apply_theme(self):
         """Apply the shared Jarvis theme with SVG indicator icons."""
-        self.setStyleSheet(themed_stylesheet())
+        apply_theme(self)
 
 
 class WelcomePage(ScrollableWizardPage):
@@ -673,7 +670,7 @@ class WelcomePage(ScrollableWizardPage):
         # Header
         header_layout = QVBoxLayout()
 
-        title = QLabel("Check Ollama on this PC")
+        title = QLabel("Check Ollama on this computer")
         title.setObjectName("title")
         header_layout.addWidget(title)
 
@@ -897,7 +894,7 @@ class ProviderChoicePage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Pick what runs Jarvis's language models: Ollama on this PC, or a "
+            "Pick what runs Jarvis's language models: Ollama on this computer, or a "
             "model server you already use. Either way they stay on hardware you "
             "control. You choose the models themselves on a later step."
         )
@@ -3553,7 +3550,7 @@ class CloudModesPage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Jarvis answers on this PC and works fully offline. If you use Claude or ChatGPT, "
+            "Jarvis answers on this computer and works fully offline. If you use Claude or ChatGPT, "
             "you can also allow Jarvis to hand requests to them. Leave both off to keep "
             "everything local."
         )
@@ -3913,7 +3910,7 @@ class MCPPage(ScrollableWizardPage):
 
         layout.addSpacing(8)
 
-        # Node.js note: only while a ticked server needs Node.js and this PC has none
+        # Node.js note: only while a ticked server needs Node.js and this computer has none
         self._node_ok = True
         self._node_worker: Optional[CommandWorker] = None
         self._node_box = QWidget()
@@ -4025,7 +4022,7 @@ class MCPPage(ScrollableWizardPage):
         else:
             how = (f"{link(node_setup.NODE_DOWNLOAD_URL, 'Download Node.js')}, install it, "
                    "then press Check again.")
-        self._node_note.setText(f"{listed} {need} Node.js, which this PC does not have yet. {how}")
+        self._node_note.setText(f"{listed} {need} Node.js, which this computer does not have yet. {how}")
         self._install_node_btn.setVisible(can_install)
         self._install_node_btn.setEnabled(not installing)
         self._recheck_node_btn.setEnabled(not installing)

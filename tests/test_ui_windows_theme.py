@@ -1,4 +1,4 @@
-"""Every desktop window renders in the orb HUD look, not the retired amber one.
+"""Every desktop window renders in the desktop theme.
 
 Each window is built offscreen from demo data (``scripts/ui_windows.py``) and
 rendered with ``grab()``; the checks sample the rendered pixels and compare
@@ -76,9 +76,11 @@ def _window_names():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("name", _window_names())
-class TestEveryWindowWearsTheHud:
+class TestEveryWindowUsesThePalette:
     def test_background_is_a_palette_surface(self, qapp, ui_windows, name):
         widget = ui_windows.build(name)
+        if name in ("face", "tray-menu", "reply-mode-menu"):
+            pytest.skip("Independent orb or native menu")
         counts = _surface_names(ui_windows.render(widget))
         dominant, _ = counts.most_common(1)[0]
         assert dominant in _palette_surfaces(), (name, dominant)
@@ -95,9 +97,9 @@ class TestEveryWindowWearsTheHud:
 
 
 @pytest.mark.unit
-class TestControlsUseTheHudAccent:
+class TestControlsUseThePalette:
     @pytest.mark.parametrize("name", ["crash-report", "unsupported-model"])
-    def test_primary_buttons_are_cyan_blue(self, qapp, ui_windows, name):
+    def test_primary_buttons_use_the_primary_colour(self, qapp, ui_windows, name):
         from PyQt6.QtWidgets import QPushButton
         widget = ui_windows.build(name)
         widget.show()
@@ -107,7 +109,8 @@ class TestControlsUseTheHudAccent:
         button = primary[0]
         point = button.mapTo(widget, button.rect().topLeft())
         colour = image.pixelColor(point.x() + 6, point.y() + button.height() // 2)
-        assert BLUE_HUE[0] <= colour.hslHueF() * 360 <= 215, colour.name()
+        from desktop_app.themes import HUD_COLORS
+        assert colour.name() == HUD_COLORS["accent_primary"]
         widget.close()
 
     def test_confirmation_dialog_confirm_is_the_themed_danger_button(self, qapp, ui_windows):
@@ -124,11 +127,10 @@ class TestControlsUseTheHudAccent:
             assert button.styleSheet() == "", button.text()
         widget.close()
 
-    def test_reply_mode_menu_is_styled_from_the_palette(self, qapp, ui_windows):
+    def test_reply_mode_menu_keeps_platform_styling(self, qapp, ui_windows):
         from desktop_app.themes import HUD_COLORS
         menu = ui_windows.build("reply-mode-menu")
-        assert HUD_COLORS["bg_card"] in menu.styleSheet()
-        assert HUD_COLORS["accent_glow"] in menu.styleSheet()
+        assert not menu.styleSheet()
         menu.close()
 
 
@@ -153,7 +155,7 @@ class TestSplashReusesTheOrb:
 
 @pytest.mark.unit
 class TestTrayContextMenu:
-    def test_the_real_tray_menu_and_its_submenu_are_styled_from_the_palette(self, qapp):
+    def test_the_tray_menu_and_its_submenu_keep_platform_styling(self, qapp):
         from types import SimpleNamespace
         from desktop_app import app as app_mod
         from desktop_app.themes import HUD_COLORS
@@ -162,8 +164,8 @@ class TestTrayContextMenu:
         tray.is_listening = False
         tray.is_bundled = False
         tray.create_menu()
-        assert HUD_COLORS["bg_card"] in tray.menu.styleSheet()
-        assert HUD_COLORS["bg_card"] in tray.reply_mode_menu.menu.styleSheet()
+        assert not tray.menu.styleSheet()
+        assert not tray.reply_mode_menu.menu.styleSheet()
 
 
 @pytest.mark.unit
@@ -220,14 +222,14 @@ class TestTrayMenuIcons:
 
 
 @pytest.mark.unit
-class TestWindowsOpenWithTheHudHeader:
+class TestWindowHeaders:
     @pytest.mark.parametrize("name", ["settings", "log-viewer", "dictation-history", "runtime-status",
                                       "phone-access", "confirmation", "update-available"])
-    def test_window_names_itself_in_a_jarvis_eyebrow(self, qapp, ui_windows, name):
+    def test_windows_have_plain_titles(self, qapp, ui_windows, name):
         from PyQt6.QtWidgets import QLabel
         widget = ui_windows.build(name)
         eyebrows = [label.text() for label in widget.findChildren(QLabel) if label.objectName() == "eyebrow"]
-        assert any(text.startswith("Jarvis") for text in eyebrows), (name, eyebrows)
+        assert not eyebrows and widget.windowTitle()
         widget.close()
 
 

@@ -1,0 +1,53 @@
+"""Live desktop appearance, contrast and the independent orb colours."""
+import pytest
+
+from desktop_app import themes
+
+
+def contrast(a, b):
+    def luminance(value):
+        rgb = [int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return sum(weight * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4)
+                   for weight, x in zip((.2126, .7152, .0722), rgb))
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + .05) / (low + .05)
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_every_surface_supports_readable_text_and_identifiable_controls(mode):
+    palette = themes.PALETTES[mode]
+    for surface in ("bg_primary", "bg_secondary", "bg_tertiary", "bg_card", "bg_hover"):
+        for role in ("text_primary", "text_secondary", "text_muted", "success", "warning", "error", "focus"):
+            assert contrast(palette[role], palette[surface]) >= 4.5, (role, surface)
+        for role in ("control_border", "switch_on", "switch_off"):
+            assert contrast(palette[role], palette[surface]) >= 3, (role, surface)
+    for role in ("switch_on", "switch_off"):
+        assert contrast(palette[role], palette["switch_thumb"]) >= 3
+
+
+def test_open_windows_follow_live_changes_without_changing_orb(qapp):
+    from PyQt6.QtWidgets import QDialog, QLabel, QVBoxLayout
+    orb = dict(themes.ORB_PALETTE)
+    windows = [QDialog(), QDialog()]
+    try:
+        for window in windows:
+            QVBoxLayout(window).addWidget(QLabel("Test"))
+            themes.apply_theme(window)
+            window.show()
+        for mode in ("light", "dark", "light"):
+            themes.set_appearance(mode)
+            qapp.processEvents()
+            for window in windows:
+                assert window.grab().toImage().pixelColor(3, 3).name() == themes.PALETTES[mode]["bg_primary"]
+            assert themes.ORB_PALETTE == orb
+    finally:
+        for window in windows:
+            window.close()
+        themes.set_appearance("dark")
+
+
+def test_match_system_treats_unreported_preference_as_dark():
+    from PyQt6.QtCore import Qt
+    assert themes.resolve_appearance("system", Qt.ColorScheme.Light) == "light"
+    assert themes.resolve_appearance("system", Qt.ColorScheme.Unknown) == "dark"
+    assert themes.resolve_appearance("light", Qt.ColorScheme.Dark) == "light"
