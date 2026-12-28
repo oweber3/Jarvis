@@ -724,6 +724,23 @@ def _choose(combo, value):
     combo.setCurrentIndex(index)
 
 
+def test_speech_detector_choice_round_trips_in_advanced_speech_recognition(settings_on):
+    from jarvis.config import load_settings
+
+    win, cfg, _ = settings_on({"settings_show_advanced": True})
+    field = next(f for f in FIELD_METADATA if f.key == "speech_detector")
+    assert field.advanced and field.section == "Speech recognition"
+    combo = win._widgets[field.key]
+    assert combo.currentData() == "webrtc"
+    _choose(combo, "silero")
+    win._on_save()
+    assert load_settings().speech_detector == "silero"
+    reopened, cfg, _ = settings_on(json.loads(cfg.read_text()))
+    _choose(reopened._widgets[field.key], "webrtc")
+    reopened._on_save()
+    assert field.key not in json.loads(cfg.read_text())
+
+
 class TestOfferedEmptyChoices:
     """An offered empty choice ("Model default", "Automatic") is a value of its own and survives save and load."""
 

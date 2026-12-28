@@ -103,6 +103,9 @@ def _run_windows(session, requests, failed):
 class Silero:
     """Single stream. Keep the last verdict between complete 32 ms windows."""
 
+    _window_samples = 512
+    window_ms = _window_samples * 1000 // 16000
+
     def __init__(self, session):
         self._requests = queue.SimpleQueue()
         self._failed = threading.Event()
@@ -118,14 +121,18 @@ class Silero:
         self._state = np.zeros((2, 1, 128), np.float32)
         self._speech = False
 
+    @property
+    def disabled(self) -> bool:
+        return not self._stop.alive or self._failed.is_set()
+
     def feed(self, pcm: np.ndarray) -> bool | None:
-        if not self._stop.alive or self._failed.is_set():
+        if self.disabled:
             return None
         self._pending = np.concatenate((self._pending, pcm))
-        if self._pending.size < 512:
+        if self._pending.size < self._window_samples:
             return self._speech
-        window = self._pending[:512].astype(np.float32) / 32768
-        self._pending = self._pending[512:]
+        window = self._pending[:self._window_samples].astype(np.float32) / 32768
+        self._pending = self._pending[self._window_samples:]
         inputs = {"input": np.concatenate((self._context, window))[None, :],
                   "state": self._state, "sr": np.array(16000, np.int64)}
         # A private reply queue keeps a late verdict out of every subsequent window.

@@ -216,6 +216,8 @@ Most people can use **Settings** from the tray. Advanced setups can edit `~/.con
 
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
+If background noise delays replies, try [Silero speech detection](docs/CONFIGURATION.md#speech-detection). It runs locally after a one-off 2.2 MB download. WebRTC is the default and takes over if Silero is unavailable.
+
 Ollama inference uses a stable context window (`llm_num_ctx`, default 8192) and keeps models loaded for `llm_keep_alive` after each request (default 30 minutes, 1 minute in Low Power Mode). Routing (8 s) and chat (45 s) have separate timeout settings from tool execution (300 s); explicit overrides are honoured.
 
 The guide covers local model servers, speech recognition, Low Power Mode, voices, dictation, location, MCP integrations, [monitor and zone placement](docs/CONFIGURATION.md#monitor-and-zone-placement) and troubleshooting.

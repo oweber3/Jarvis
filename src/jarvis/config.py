@@ -226,6 +226,7 @@ class Settings:
 
     # Voice Activity Detection (VAD)
     vad_enabled: bool
+    speech_detector: str
     vad_aggressiveness: int
     vad_frame_ms: int
     vad_pre_roll_ms: int
@@ -1234,6 +1235,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Voice Activity Detection (VAD)
         "vad_enabled": True,
+        "speech_detector": "webrtc",
         "vad_aggressiveness": 2,
         "vad_frame_ms": 20,
         "vad_pre_roll_ms": 240,
@@ -1498,6 +1500,9 @@ def load_settings() -> Settings:
     whisper_compute_type = str(merged.get("whisper_compute_type", "int8"))
     voice_min_energy = float(merged.get("voice_min_energy", 0.02))
     vad_enabled = bool(merged.get("vad_enabled", True))
+    speech_detector = str(merged.get("speech_detector")).strip().lower()
+    if speech_detector not in ("webrtc", "silero"):
+        speech_detector = defaults["speech_detector"]
     vad_aggressiveness = int(merged.get("vad_aggressiveness", 2))
     vad_frame_ms = int(merged.get("vad_frame_ms", 20))
     vad_pre_roll_ms = int(merged.get("vad_pre_roll_ms", 240))
@@ -1798,6 +1803,7 @@ def load_settings() -> Settings:
 
         # Voice Activity Detection (VAD)
         vad_enabled=vad_enabled,
+        speech_detector=speech_detector,
         vad_aggressiveness=vad_aggressiveness,
         vad_frame_ms=vad_frame_ms,
         vad_pre_roll_ms=vad_pre_roll_ms,

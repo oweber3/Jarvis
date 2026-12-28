@@ -15,6 +15,14 @@ def load(tmp_path, monkeypatch, values):
     return load_settings()
 
 
+@pytest.mark.parametrize("values, expected", [
+    ({}, "webrtc"), ({"speech_detector": " SILERO "}, "silero"),
+    ({"speech_detector": "unknown"}, "webrtc"), ({"speech_detector": None}, "webrtc"),
+])
+def test_silero_requires_an_explicit_choice(tmp_path, monkeypatch, values, expected):
+    assert load(tmp_path, monkeypatch, values).speech_detector == expected
+
+
 @pytest.mark.unit
 def test_defaults_leave_every_option_off(tmp_path, monkeypatch):
     cfg, defaults = load(tmp_path, monkeypatch, {}), get_default_config()

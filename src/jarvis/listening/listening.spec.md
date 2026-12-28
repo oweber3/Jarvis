@@ -23,12 +23,24 @@ on audio-state resets. WebRTC VAD receives a 16 kHz mono PCM copy, including whe
 the hardware captures at 44.1 or 48 kHz. Utterances retain native-rate samples
 until resampling for Whisper, preserving their duration.
 
+With speech detection enabled, WebRTC processes every frame. Selecting
+`silero` starts a background check and, if needed, a verified download at
+startup. Each listener feeds its own Silero stream the same 16 kHz PCM in
+order. WebRTC decides while Silero loads, on any unavailable frame and for
+the rest of the session if Silero fails. Disabling speech detection leaves
+only the energy threshold.
+
+Silero resets at each utterance boundary and audio reset. Pre-roll keeps
+at least one 32 ms window, rounded up to whole frames, including when speech
+resumes after a pause. The first voiced frame marks onset. The last voiced
+frame, including a held verdict, anchors silence, collection and latency.
+
 Every processed frame's loudness is published as a single 0..1 number for the orb
 (`jarvis.voice_levels`, see `src/desktop_app/orb_widget.spec.md`); no audio leaves
 the listener this way.
 
-VAD errors emit a single warning and use the configured energy threshold instead
-of silently discarding speech. Capture health is checked every five seconds with
+WebRTC errors emit a single warning and use the configured energy threshold
+as the fallback. Capture health is checked every five seconds with
 a monotonic clock. Missing callbacks, silent samples, callback errors, PortAudio
 status flags and dropped queue blocks are reported outside the audio callback.
 Warnings are transition-based; dictation pauses suspend health checks. With
@@ -546,6 +558,7 @@ listener filters and logs rejected segments without notifying any consumer.
 | `whisper_hint_words` | [] | Additional names and phrases, one per entry. |
 | `whisper_language` | empty | Optional Whisper language code for commands. Empty enables automatic detection. |
 | `whisper_min_confidence` | 0.3 | Minimum `avg_logprob`-derived confidence score for a transcribed segment. Segments below this are discarded before the intent judge sees them. |
+| `speech_detector` | `webrtc` | `webrtc` or `silero` while `vad_enabled` is on. |
 | `endpoint_silence_ms` | 600 | VAD silence that ends an utterance and queues it for Whisper. The end of speech (last voiced frame) anchors the collection pause and the per-turn latency marks. |
 | `voice_collect_seconds` | 1.0 | Silence after the end of speech before a collected query is dispatched. Never elapses while the user is speaking or an utterance awaits transcription. |
 | `voice_wake_wait_seconds` | 4.5 | Silence allowed after a bare wake word while waiting for the request itself. |
