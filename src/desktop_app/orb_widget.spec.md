@@ -1,53 +1,45 @@
-# Orb Widget Specification
+# Floating voice orb
 
-The face window shows a reactive sphere of light, the orb (`orb_widget.py`), hosted by `FaceWindow` in `face_widget.py`. `face_widget.py` also owns the file-backed `JarvisState` channel; the desktop app writes the daemon's state to it (`desktop_app.spec.md`, Face state), core never imports it, and the orb only reads it.
+The desktop face (`face_widget.FaceWindow`) and startup splash (`splash_screen.SplashScreen`) host one `OrbWidget` each. Their shared `OrbWindow` is a frameless transparent tool window. The light floats directly over the desktop. There is no panel, text, badge, logo or particle layer. The state is in the tooltip and accessible name. The splash exposes progress through its accessible description.
 
-## Layers
+## Light and motion
 
-| Layer | Responsibility |
-|-------|----------------|
-| `orb_state_for` / `OrbState` | Map `JarvisState` values to visual states. Unknown values read as `OFFLINE`; `dictation_processing` reads as `THINKING`. `MUTED` and `ERROR` exist only as overrides |
-| `state_colours` / `synthetic_speech_level` | The colour and accent of each state, and the speech-like envelope used when no real amplitude exists. Shared with the wake screen effect (`wake_overlay.spec.md`) so both read as one look |
-| `build_sphere` / `SpherePoints` | Qt-free. The fixed set of `SPHERE_POINTS` (5,000) points, built once per process (`shared_sphere`) and never regenerated per frame |
-| `OrbModel` | Qt-free animation maths. Smooths glow, rotation, the voice level (`voice`), the thinking glow (`think`) and the wake flash towards per-state targets, and projects the sphere for each frame (`sphere_frame`) with numpy. Frame gaps are clamped |
-| `OrbWidget` | `QPainter` renderer. Owns the timer, polls state (about 10 Hz), reads audio level, paints the model. Emits `clicked` on a left-button release over it; the host decides what a click means |
-| `shared_voice_level` / `AudioLevelSource` | Where the orb reads its 0..1 level: by default the live level the daemon shares (`jarvis.voice_levels`), or any object with `current()`; `AudioLevelSource` is a thread-safe in-process one with staleness expiry |
+The desktop and phone compile the [assistant-ui voice orb](https://www.assistant-ui.com/elements/orb) shader in `orb_shader.py` (MIT, see `THIRD_PARTY_NOTICES.md`). Its six 3D simplex noise samples, colour mixing, veins, depth, rim and two lights sit inside a fixed anti-aliased circle. The viewport crops unused space equally on each side, so the circle occupies about 80% of the window width. The outer glow tapers to transparent in the remaining margin. No desktop pixels are read.
 
-## Look: a sphere of light that moves as one
+When all three output channels exceed 0.84, a soft limit brings the smallest channel towards 0.93 and scales the other two proportionally before display clipping. Colours below the threshold are unchanged.
 
-The orb is a see-through sphere made of evenly spread points of light. There are no lines, streaks or trails: every point keeps its place on the sphere, and the whole surface moves together.
+The Qt-free `OrbModel` in `orb_light.py` starts with idle parameters and eases each parameter 0.045 of the remaining distance per animated frame. Elapsed time drives the pulse. Phase integrates speed plus 0.4 times volume. Volume in [0, 1] adds up to 0.12 amplitude and 0.2 glow. Only listening, dictating and speaking read levels. A missing level gives synthetic syllables while speaking and zero elsewhere. Measured silence always takes precedence.
 
-- **Two spheres**: four fifths of the points spread evenly over the outer sphere (equal area per point, so no clumps or gaps); the rest form a smaller, dimmer inner sphere that fills the middle and moves out of step with the outer one.
-- **Depth and see-through**: the sphere is projected from 3D, seen from a little above. The back shows through dimmer than the front, and the outline is the brightest band. The brightest points are whiter and round; the rest are small dots of the state colour, and the inner sphere takes the accent colour.
-- **Turning**: the sphere turns slowly about its vertical axis, faster while thinking.
-- **The whole surface reacts to the voice**: a smooth shape flows over the sphere (`_surface_field`). At rest it barely moves; with sound the surface rises and falls with the level, reshaping the outline, the raised parts catch more light, and the shape flows faster. The level rises quickly and falls back more slowly, like a level meter.
-- **Light is additive**: points and glows add light over the dark backdrop. A soft haze of the state colour surrounds the sphere, strongest at its rim, and swells with the voice.
-- **Thinking lights it from within**: the inner sphere brightens, the sphere pulses gently, faint rings ripple across it and a band of light sweeps over it from top to bottom.
-- **Wake flash**: moving from a resting state (offline, idle, muted, error) into an active one (listening, thinking, speaking, dictating) fires one flash: a soft ring of light spreads out from the centre and the sphere swells and flares, fading within about two seconds. Moving between active states never flashes.
+`orb_state_for` maps the desktop's file-backed `JarvisState` channel to visual states. Unknown values and asleep map to offline, and dictation processing maps to thinking. Explicit overrides take priority. The desktop continues to forward bundled and subprocess state changes through `JarvisStateManager` (see `desktop_app.spec.md`). A state signal wakes a stationary face. During animation the widget also checks the channel about eight times per second.
 
-## Visual states
+| State | Appearance |
+|---|---|
+| Offline | Muted parameters, still |
+| Idle | Slow drift in the chosen colour |
+| Listening | Brighter, with the microphone driving distortion, speed and glow |
+| Thinking | The connecting pulse, independent of audio |
+| Speaking | The fastest and brightest response, following the reply |
+| Dictating | Listening with a shallow pulse |
+| Muted | Dim and desaturated, still, on Stop Listening |
+| Error | The connecting pulse in red on a failed start or unexpected daemon exit |
+| Starting up | The connecting pulse in the selected colour |
 
-| State | Look |
-|-------|------|
-| offline | Very dim slate sphere, near static |
-| idle | Dim but full cyan sphere, slow turning, the surface barely moving |
-| listening | Brighter; the surface swells and ripples with the input level |
-| thinking | Indigo, turns faster, the inner sphere glows and a band of light sweeps over it; it ignores sound (distinct from listening) |
-| speaking | Brightest; the surface and its haze move with the output level, reshaping further and flowing faster than listening does at the same level |
-| dictating | Green, listening-style response |
-| muted / error | Slate / red, set via `set_state_override` |
+Entering listening, thinking, speaking or dictating from a resting state gives one soft lift in brightness and glow that clears within 650 ms. It does not repeat between active states. The state and audio channel carry no visual settings.
 
-The footer shows the state label, or a caption set with `set_caption` (the splash uses "starting up") until it is cleared.
+## Rendering and power
 
-Text is minimal: a `J.A.R.V.I.S.` header and a single state label footer.
+- `orb_renderer.py` uses a private OpenGL 4.1 core context and a reusable offscreen framebuffer at device pixel resolution. The WebGL source-alpha blend and straight-alpha readback produce a transparent Qt image for the ordinary widget painter. Hiding releases the GPU resources.
+- A missing or lost context, shader failure or invalid frame switches that widget to the NumPy port of the same shader. It evaluates at most 64 pixels per side and Qt scales the result smoothly. No display server or graphics context is required for this path.
+- A precise timer runs at 33 ms when active, 125 ms when idle. The timer stops when hidden, offline, muted or using reduced motion. On show, system animation preferences are read on Windows and macOS when available. Reduced motion paints a still frame for each state and colour.
+- `orb_colour` shares a single choice across the face, splash, wake effect and pointer ring. Settings > Listening > Orb Colour and the orb menu both write `orb_colour`. The choices are blue (default), grey, violet and emerald. Saving applies immediately. `themes.ORB_VARIANTS` holds the three colours for each variant, independent of the window theme and icon palette. `state_colours` draws the wake effect and pointer ring tones from these colours.
 
-## Principles
+## Window and controls
 
-- **Lightweight**: the timer runs only while the widget is visible (show/hide events): about 32 FPS (30 ms) in an active state or during the wake flash, about 16 FPS (62 ms) at rest. The sphere is projected with one matrix product per frame and drawn in batches by sphere and brightness step (steps on a square-root scale so dim points still show). Each frame's points go into one numpy-backed `sip.array` that `QPainter` reads in place, so no Qt object is built per point. Only the brightest steps are antialiased, so a frame costs about 3.5 ms at rest and under 4 ms when speaking at the face window's default size.
-- **Resizes**: geometry derives from the widget size, with space reserved for header and footer; tiny sizes paint without error.
-- **Real amplitude is optional**: with no fresh level, listening stays calm and speaking uses a synthetic speech-like envelope. A producer that stops publishing never freezes the orb.
-- **One palette**: the orb's state colours and backdrop come from `ORB_PALETTE` in `themes.py`, which the chat window's HUD palette is derived from. Dictating (green) and error (red) take their hues from the status colours in `ORB_PALETTE`. The splash screen hosts this widget rather than painting an orb of its own.
-- **Core independence**: the orb depends on core only for `debug_log` and the shared voice levels (`jarvis.voice_levels`); core never depends on the orb's internals.
+- The default size is 128 logical pixels. Scrolling, pinching and the Size submenu resize around the centre between 80 and 280. A left drag moves the window. Crossing the platform drag threshold cancels the click even if the pointer returns. A left click on the light uses the tray's manual wake, deactivate and stop behaviour.
+- Right-click offers Open Chat, Colour, Size, Always on Top (default on) and Hide. The tray exposes Orb Options for keyboard access and Show Jarvis to bring it back.
+- The tool does not take focus on show. Windows also sets the non-activating style and uses the layered window's transparent input corners. macOS keeps the tool visible when another app is active.
+- `orb-window.json` beside the config is per-machine. It remembers explicit visibility, topmost choice, logical size, monitor and relative position within the available movement range. Application shutdown leaves the visibility choice alone. Placement is checked against the available screen area at launch, on show, after moving or resizing and when displays or scaling change. A missing display falls back to the primary. With no valid placement the orb starts near the right edge, vertically centred. Window placement is never logged or shared.
+- The splash is centred, transparent to input and uses the starting-up state. It closes when the tray starts. Starting or stopping the daemon never changes the user's window visibility choice.
 
 ## Audio level wiring
 
@@ -60,6 +52,6 @@ Loudness is the block's RMS on a decibel scale, so quiet-room noise reads near 0
 
 Only the two numbers and their times are shared: never audio, and nothing is logged. Publishing never raises; when the file cannot be used the orb falls back as above. Tests point the channel at a file of their own (`tests/conftest.py`), so they never move the orb of a Jarvis running on the same machine.
 
-## The phone's orb
+## Phone Access
 
-Phone Access draws the same sphere on a canvas (`webchat-ui/src/phone/orb*.ts`, `remote/remote.spec.md`, The phone app). It is a port of `OrbModel`, not a second design: the same `_LOOKS` table (glow, spin, think, voice gain, stir, swell, colours, labels), the same two-sphere point set, `_surface_field`, view tilt, breathing, thinking band and ripples, wake flash, level meter smoothing and synthetic speech envelope, with the colours generated from `ORB_PALETTE` (`webchat-ui/src/generated/orbPalette.ts`, kept current by `tests/test_webchat_theme.py`). Differences, all forced by the medium: the point count is 3,200 for the phone, the points are drawn on a 2D canvas with additive blending in brightness batches, the state comes from the phone (the PC's state from the poll, plus the phone's own listening and speaking) and the level comes from the phone's microphone while it listens and from the reply audio while it speaks.
+Voice mode uses WebGL 2 on a transparent canvas (`webchat-ui/src/phone/Orb.tsx`). `desktop_app.web_chat_theme` generates the shader sources, variant colours and state parameters. `orbModel.ts` implements the same timing and volume handling. A missing or lost context switches to `orbSoftware.ts` at up to 64 pixels per side. Both implementations check their uniforms and software pixel samples against `orbModel.golden.json`. The paired phone receives the validated colour name on its normal long poll. It follows its own voice session first and the PC's state otherwise. See `jarvis/remote/remote.spec.md`.

@@ -157,6 +157,8 @@ _THEME_TEMPLATE = Template("""
         font-family: $font_ui;
     }
 
+    QWidget#voiceOrb { background: transparent; }
+
     /* ---- Text roles ---------------------------------------------------- */
 
     QLabel {
@@ -1213,15 +1215,6 @@ _CHAT_TEMPLATE = Template("""
 """)
 
 CHAT_THEME_STYLESHEET = _CHAT_TEMPLATE.substitute(_TOKENS)
-
-
-# Small surfaces that wear the HUD outside the shared stylesheet's windows:
-# the splash screen's status line.
-FACE_STYLESHEET = Template("background-color: $bg_primary;").substitute(_TOKENS)
-
-SPLASH_STATUS_STYLESHEET = Template(
-    "QLabel { color: $text_secondary; background: transparent; }"
-).substitute(_TOKENS)
 
 
 # ---- Line icons ------------------------------------------------------------

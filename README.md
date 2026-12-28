@@ -24,7 +24,7 @@ Say “Jarvis” anywhere in a sentence and follow up naturally. Speech recognit
 Your conversation memory stays on your computer by default. Sensitive information is redacted before it reaches model context or the saved diary. Web search, weather and connected tools use the network when you ask for those capabilities; local conversation does not require a cloud AI account.
 
 <p align="center">
-  <img src="docs/img/face.png" alt="Jarvis's orb, a see-through sphere of evenly spread cyan points of light that swells and ripples with the voice, listening, the desktop presence of your local voice assistant" width="460">
+  <img src="docs/img/face.png" alt="Jarvis's orb, a blue light that floats directly on your desktop and moves with your voice" width="420">
 </p>
 
 <p align="center"><sub>A voice, a face, and a place in the conversation.</sub></p>
@@ -47,7 +47,9 @@ Your conversation memory stays on your computer by default. Sensitive informatio
 
 Open **Chat** from the tray menu when you would rather type. Text replies are silent.
 
-Click the orb in the Jarvis window to wake him without speaking, exactly as if you had said "Jarvis". Click it again to deactivate him.
+Click the floating orb to wake Jarvis. Click again to deactivate him, or click during a reply to stop it. Drag to move it and scroll or pinch to resize. Right-click for Chat, size, colour, Always on Top and Hide. The tray's **Orb Options** menu offers the same controls by keyboard. Jarvis remembers your placement and whether you hid the orb.
+
+Choose **Blue** (default), **Grey**, **Violet** or **Emerald** under **Settings > Listening > Orb Colour** (`orb_colour`). The wake screen effect, pointer ring and paired phone follow your choice. The orb respects reduced motion.
 
 When you wake him, the edges of every screen fill with soft holographic light that breathes with what he is doing (a slow breath while listening, a quicker pulse while thinking, following his voice while speaking) and fades once the conversation ends. It never takes focus, clicks pass straight through it, and screens showing a full-screen game or video are left alone. Turn it off in **Settings → Listening → Wake Screen Effect**.
 
@@ -187,7 +189,7 @@ Voice files come from fixed addresses and are checked before use; after that the
 When speaking is inconvenient, open Chat from the tray. It picks up the same conversation and memory, without reading text replies aloud. Away from the desk, [phone access](#phone-access-optional) brings the same conversation, and a full-screen voice mode with the orb, to your phone's browser. For several conversations at once, turn on the [web chat](#web-chat-optional): chats grouped into projects, with a model picker.
 
 <p align="center">
-  <img src="docs/img/chat-window.png" alt="Jarvis companion chat in its rounded steel-blue phone-style window, showing illustrative messages in the orb's cyan and blue" width="480">
+  <img src="docs/img/chat-window.png" alt="Jarvis companion chat in its rounded steel-blue phone-style window, showing illustrative messages in cyan and blue" width="480">
 </p>
 
 ## Known limitations
@@ -248,7 +250,7 @@ Jarvis answers with its local model by default. If you allow them in **Settings 
 - Say "Jarvis, use Claude", "use ChatGPT", "use API mode" or "go local".
 - Pick a mode under **Reply Mode** in the tray menu.
 
-The tray shows which mode is active, and the orb and chat window show a small badge for a cloud mode. A mode you have not allowed cannot be switched to, so a misheard command never sends anything to the cloud. "Go local" always runs on your PC. Your choice is remembered for the next start.
+The tray shows which mode is active. A mode you have not allowed cannot be switched to, so a misheard command never sends anything to the cloud. "Go local" always runs on your PC. Your choice is remembered for the next start.
 
 **Send Voice Requests Early** in **Settings → General** is off by default. Turning it on lets Codex, Claude or your API provider start answering while Jarvis checks a wake-word request. If you say Stop, keep talking or Jarvis revises the wording, the first version may already have reached the provider and used your allowance or cost money. A revised request can cost extra. Tools and replies still wait for the final request. Local mode always waits.
 
@@ -357,7 +359,7 @@ Off by default. Turn it on in **Settings → Extras → Phone access** (or from 
 1. Open **Phone Access** from the tray and press **Pair a phone**. It shows a six-digit code and the links to open, such as `http://192.168.1.20:8765/`.
 2. Open the link on your phone, enter the code and give the phone a name. Add the page to your home screen if you like.
 
-**Talking from the phone needs HTTPS** (browsers only give a page the microphone over a secure connection). On your home Wi-Fi, run `python -m jarvis.remote cert --local`: it makes a certificate on this PC and opens a page to visit on the phone, which installs this PC's certificate once (on iPhone, then turn it on in Settings > General > About > Certificate Trust Settings). Restart Jarvis once afterwards. To use voice away from home too: with [Tailscale](https://tailscale.com) installed and signed in on the PC, and **HTTPS Certificates** enabled once on the DNS page of the Tailscale admin console, run `python -m jarvis.remote cert`. It asks your local Tailscale for a certificate for the PC's `ts.net` name, saves it and prints the `https://` link to open on the phone; run it again every few weeks to renew (no restart needed), and restart Jarvis once after the first time. Then tap the microphone button by the message box and speak one request, or tap the **voice mode** button beside it for a hands-free conversation: the live particle-sphere orb fills the screen and Jarvis listens again after each answer (turn **Conversation** off there to stop that). Tap the orb to send early or to interrupt Jarvis, and the close button to end voice mode and let go of the microphone. The phone records, your PC transcribes it with the same local Whisper model as dictation, answers, and speaks the reply in Jarvis's own voice, played on the phone and not on the PC speakers. Dictation must be on in Settings.
+**Talking from the phone needs HTTPS** (browsers only give a page the microphone over a secure connection). On your home Wi-Fi, run `python -m jarvis.remote cert --local`: it makes a certificate on this PC and opens a page to visit on the phone, which installs this PC's certificate once (on iPhone, then turn it on in Settings > General > About > Certificate Trust Settings). Restart Jarvis once afterwards. To use voice away from home too: with [Tailscale](https://tailscale.com) installed and signed in on the PC, and **HTTPS Certificates** enabled once on the DNS page of the Tailscale admin console, run `python -m jarvis.remote cert`. It asks your local Tailscale for a certificate for the PC's `ts.net` name, saves it and prints the `https://` link to open on the phone; run it again every few weeks to renew (no restart needed), and restart Jarvis once after the first time. Then tap the microphone button by the message box and speak one request, or tap the **voice mode** button beside it for a hands-free conversation: the same voice orb appears and Jarvis listens again after each answer (turn **Conversation** off there to stop that). Tap the orb to send early or to interrupt Jarvis, and the close button to end voice mode and let go of the microphone. The phone records, your PC transcribes it with the same local Whisper model as dictation, answers, and speaks the reply in Jarvis's own voice, played on the phone and not on the PC speakers. Dictation must be on in Settings.
 
 - **No cloud in between.** The phone talks straight to your PC. Away from home, use your own VPN such as Tailscale, Headscale or WireGuard; Jarvis answers only private network addresses, so an accidental port forward exposes nothing.
 - **Only phones you pair.** Each phone gets its own key, stored on the PC only as a hash. Remove a phone in **Phone Access** and it stops working at once.
@@ -530,5 +532,7 @@ These options are not a network firewall. Other online tools and an update check
 </details>
 
 ## About this project
+
+The voice orb adapts [assistant-ui’s orb](https://www.assistant-ui.com/elements/orb) under the [MIT licence](THIRD_PARTY_NOTICES.md).
 
 This project is based on [isair/jarvis](https://github.com/isair/jarvis), the original work by Baris Sencan, and is released under the same non-commercial licence: it is free for personal, non-commercial use under the terms in [LICENSE](LICENSE). It keeps the local-first, offline-by-default design and adds Windows desktop control, reply modes (local, Codex and Claude), routines, workspaces, local extensions and the orb HUD interface. Bugs and ideas for this version go to its [issue tracker](https://github.com/oweber3/jarvis/issues).

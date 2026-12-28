@@ -15,12 +15,18 @@ import os
 import tempfile
 import threading
 from enum import Enum
+from functools import partial
 from typing import Callable, Optional
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QApplication
-from PyQt6.QtCore import Qt, pyqtSignal, QObject
 
-from desktop_app.themes import FACE_STYLESHEET
-from desktop_app.orb_widget import OrbWidget, OrbState
+from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtCore import QEvent, Qt, pyqtSignal, QObject
+
+from desktop_app.themes import apply_theme
+from desktop_app.orb_widget import OrbState, orb_colour
+from desktop_app.orb_window import DEFAULT_SIZE, MIN_SIZE, MAX_SIZE, OrbWindow, fit, restored_geometry, screens
+from jarvis.config import ORB_COLOURS, _config_path, _load_json, _save_json, update_config_values
+from jarvis.debug import debug_log
+
 
 class JarvisState(Enum):
     """Overall Jarvis state for face animation."""
@@ -145,45 +151,154 @@ def follow_assistant_state() -> Callable[[], None]:
     return stop
 
 
-class FaceWindow(QWidget):
-    """A standalone window containing the Jarvis orb."""
+class FaceWindow(OrbWindow):
+    """The interactive desktop light. Geometry and visibility are local to this installation."""
+
+    open_chat = pyqtSignal()
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        self._path = _config_path().with_name("orb-window.json")
+        self._saved = _load_json(self._path)
+        self.launch_visible = self._saved.get("visible") is not False
+        self._top = self._saved.get("on_top") is not False
+        # Create the state channel on the GUI thread even when starting hidden.
+        super().__init__(parent, on_top=self._top, state_manager=get_jarvis_state())
         self.setWindowTitle("Jarvis")
-        self.setMinimumSize(300, 340)
-        self.resize(380, 440)
+        self._pinch_size = DEFAULT_SIZE
+        self._restore()
+        self.orb.dragged.connect(self.move)
+        self.orb.dropped.connect(self._settle)
+        self.grabGesture(Qt.GestureType.PinchGesture)
+        self._menu = QMenu("Orb Options", self)
+        apply_theme(self._menu)
+        self._menu.aboutToShow.connect(self._populate)
+        for screen in QApplication.screens():
+            self._watch(screen)
+        app = QApplication.instance()
+        self.orb.installEventFilter(self)
+        app.screenAdded.connect(self._watch)
+        app.screenRemoved.connect(self._restore)
 
-        self.setWindowFlags(
-            Qt.WindowType.Window |
-            Qt.WindowType.WindowStaysOnTopHint
-        )
-        self.setStyleSheet(FACE_STYLESHEET)
+    def _watch(self, screen):
+        screen.availableGeometryChanged.connect(self._restore)
+        screen.logicalDotsPerInchChanged.connect(self._restore)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+    def _restore(self):
+        rect = restored_geometry(self._saved, screens())
+        self.setFixedSize(rect.size())
+        self.move(rect.topLeft())
+        self._zoom = float(rect.width())
 
-        self.orb = OrbWidget()
-        layout.addWidget(self.orb)
-
-        self._position_on_right()
-
-    def _position_on_right(self):
-        """Position the window on the right side of the screen, vertically centered."""
-        screen = QApplication.primaryScreen()
+    def _settle(self):
+        screen = QApplication.screenAt(self.geometry().center()) or self.screen() or QApplication.primaryScreen()
         if screen is None:
             return
+        area = screen.availableGeometry()
+        rect = fit(self.geometry(), area)
+        self.move(rect.topLeft())
+        self._saved.update(
+            screen=screen.name(), size=rect.width(),
+            x=(rect.x() - area.x()) / max(1, area.width() - rect.width()),
+            y=(rect.y() - area.y()) / max(1, area.height() - rect.height()),
+        )
+        self._save()
 
-        screen_geometry = screen.availableGeometry()
-        window_width = self.width()
-        window_height = self.height()
+    def _save(self):
+        self._saved.update(on_top=self._top, visible=self.launch_visible)
+        if not _save_json(self._path, self._saved):
+            debug_log("could not save orb placement", "desktop")
 
-        margin = 20
-        x = screen_geometry.right() - window_width - margin
-        y = screen_geometry.top() + (screen_geometry.height() - window_height) // 2
+    def showEvent(self, event):
+        self._restore()
+        super().showEvent(event)
+        if not self.launch_visible:
+            self.launch_visible = True
+            self._save()
 
-        self.move(x, y)
+    def hide(self):
+        # Only an explicit Hide changes the preference. Qt closes tools when quitting
+        # and temporarily hides them when changing the always-on-top flag.
+        self.launch_visible = False
+        self._settle()
+        super().hide()
+
+    def set_size(self, size: float):
+        self._zoom = min(MAX_SIZE, max(MIN_SIZE, size))
+        side = round(self._zoom)
+        if side == self.width():
+            return
+        centre = self.geometry().center()
+        self.setFixedSize(side, side)
+        self.move(centre - self.rect().center())
+        self._settle()
+
+    def eventFilter(self, watched, event):
+        if watched is self.orb and event.type() == QEvent.Type.Wheel:
+            self.wheelEvent(event)
+            return True
+        return False
+
+    def wheelEvent(self, event):
+        delta = event.pixelDelta().y() or event.angleDelta().y() / 5
+        self.set_size(self._zoom + delta / 3)
+        event.accept()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.NativeGesture and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            self.set_size(self._zoom * (1 + event.value()))
+            return True
+        if event.type() == QEvent.Type.Gesture:
+            pinch = event.gesture(Qt.GestureType.PinchGesture)
+            if pinch:
+                if pinch.state() == Qt.GestureState.GestureStarted:
+                    self._pinch_size = self.width()
+                self.set_size(self._pinch_size * pinch.totalScaleFactor())
+                event.accept(pinch)
+                return True
+        return super().event(event)
+
+    def _set_top(self, checked):
+        visible = self.isVisible()
+        self._top = checked
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, checked)
+        if visible:
+            self.show()
+        self._save()
+
+    def _set_colour(self, name):
+        if update_config_values({"orb_colour": name}):
+            orb_colour().reload()
+
+    def _populate(self):
+        menu = self._menu
+        menu.clear()
+        menu.addAction("Open Chat", self.open_chat.emit)
+        colours = menu.addMenu("Colour")
+        for name in ORB_COLOURS:
+            action = colours.addAction(name.title(), partial(self._set_colour, name))
+            action.setCheckable(True)
+            action.setChecked(name == orb_colour().name)
+        sizes = menu.addMenu("Size")
+        for size in sorted({MIN_SIZE, 96, DEFAULT_SIZE, 160, 192, 240, MAX_SIZE, self.width()}):
+            action = sizes.addAction(f"{size} px", partial(self.set_size, size))
+            action.setCheckable(True)
+            action.setChecked(size == self.width())
+        top = menu.addAction("Always on Top")
+        top.setCheckable(True)
+        top.setChecked(self._top)
+        top.triggered.connect(self._set_top)
+        menu.addAction("Hide" if self.isVisible() else "Show", self.hide if self.isVisible() else self.show)
+
+    def options_menu(self):
+        self._populate()
+        return self._menu
+
+    def contextMenuEvent(self, event):
+        self._menu.popup(event.globalPos())
 
     def set_state_override(self, state: Optional[OrbState]) -> None:
-        """Force a visual state such as MUTED or ERROR; ``None`` follows the daemon."""
         self.orb.set_state_override(state)
+
+    def daemon_status(self, status: str):
+        self.set_state_override({"crashed": OrbState.ERROR, "starting": OrbState.STARTING,
+                                 "stopped": OrbState.MUTED}.get(status))

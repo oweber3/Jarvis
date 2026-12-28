@@ -25,7 +25,7 @@ from PyQt6.QtGui import QFont
 
 from jarvis import credentials
 from jarvis.config import (
-    get_default_config, load_config,
+    get_default_config, load_config, ORB_COLOURS,
     default_config_path, _save_json, _load_json, _move_secrets_to_store,
     API_REASONING_EFFORTS, SUPPORTED_CHAT_MODELS, TOOL_USE_CHAT_MODELS,
 )
@@ -330,6 +330,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       "How long Jarvis keeps listening for a follow-up after a reply.",
       "listening", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s",
       shown_when=_on("hot_window_enabled"))
+    f("orb_colour", "Orb Colour",
+      "The colour of the floating orb, wake screen effect, pointer ring and phone orb. Applies when saved.",
+      "listening", "choice", choices=[(name, name.title()) for name in ORB_COLOURS])
     f("wake_overlay_enabled", "Wake Screen Effect",
       "Fill the edges of every screen with soft light that breathes and pulses while Jarvis is awake, "
       "from the wake word until the conversation ends. Click-through and never takes focus; screens showing a "
@@ -2204,6 +2207,9 @@ class SettingsWindow(QDialog):
 
         if _save_json(self._config_path, config):
             debug_log("settings saved to config.json", "settings")
+            if "orb_colour" in self.changed_values:
+                from desktop_app.orb_widget import orb_colour
+                orb_colour().reload()
             QMessageBox.information(
                 self, "Settings saved",
                 "Settings saved. Restart Jarvis for changes to take effect."

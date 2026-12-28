@@ -73,25 +73,8 @@ def _all_stylesheets(win) -> str:
 
 
 @pytest.mark.unit
-class TestOrbPaletteIsSharedFromOnePlace:
-    def test_orb_looks_take_their_colours_from_the_shared_palette(self):
-        from desktop_app.orb_widget import OrbState, _LOOKS
-        from desktop_app.themes import ORB_PALETTE
-        assert _LOOKS[OrbState.IDLE].colour == ORB_PALETTE["cyan"]
-        assert _LOOKS[OrbState.IDLE].accent == ORB_PALETTE["sky"]
-        assert _LOOKS[OrbState.LISTENING].accent == ORB_PALETTE["blue_light"]
-        assert _LOOKS[OrbState.THINKING].colour == ORB_PALETTE["indigo"]
-        assert _LOOKS[OrbState.SPEAKING].colour == ORB_PALETTE["cyan_light"]
-        assert _LOOKS[OrbState.SPEAKING].accent == ORB_PALETTE["blue"]
-        assert _LOOKS[OrbState.OFFLINE].colour == ORB_PALETTE["slate_dark"]
-        assert _LOOKS[OrbState.MUTED].accent == ORB_PALETTE["slate_light"]
-
-    def test_orb_backdrop_is_the_shared_backdrop(self):
-        from desktop_app.orb_widget import OrbWidget
-        from desktop_app.themes import ORB_PALETTE
-        assert OrbWidget.BG_COLOR.name() == ORB_PALETTE["backdrop"]
-
-    def test_hud_palette_is_derived_from_the_orb(self):
+class TestEmblemPaletteIsSharedFromOnePlace:
+    def test_hud_palette_is_derived_from_the_emblem(self):
         from desktop_app.themes import HUD_COLORS, ORB_PALETTE
         assert HUD_COLORS["bg_primary"] == ORB_PALETTE["backdrop"]
         assert HUD_COLORS["accent_primary"] == ORB_PALETTE["cyan"]

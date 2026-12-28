@@ -114,7 +114,6 @@ def _face():
     from desktop_app.face_widget import FaceWindow
     from desktop_app.orb_widget import OrbState
     window = FaceWindow()
-    window.resize(380, 440)
     window.orb.set_state_override(OrbState.LISTENING)
     for _ in range(40):
         window.orb.tick(1 / 30)
@@ -159,7 +158,7 @@ def _splash():
     splash = SplashScreen()
     splash.set_status("Starting daemon...")
     for _ in range(40):
-        splash._orb.tick(1 / 30)
+        splash.orb.tick(1 / 30)
     return splash
 
 

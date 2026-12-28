@@ -2061,9 +2061,6 @@ class JarvisSystemTray:
         # Create memory viewer window (hidden by default)
         self.memory_viewer = MemoryViewerWindow()
 
-        # Create face window (hidden by default)
-        # Note: Creating the face window also initializes the SpeakingState singleton
-        # in the main thread, which is important for cross-thread signal delivery
         self.face_window = FaceWindow()
 
         # Wake screen effect: the edges of every screen breathe with light from the wake word until
@@ -2157,6 +2154,10 @@ class JarvisSystemTray:
 
         # Clicking the orb wakes Jarvis like saying his name; clicking again deactivates
         self.face_window.orb.clicked.connect(self.toggle_jarvis)
+        self.face_window.open_chat.connect(self.show_chat)
+        options = self.face_window.options_menu()
+        options.setIcon(line_icon("orb"))
+        self.menu.insertMenu(self.face_action, options)
 
         # Until a daemon reports its state, show the start-up mode from Settings.
         self._apply_reply_mode_state(*configured_state())
@@ -2306,7 +2307,7 @@ class JarvisSystemTray:
         self.menu.addAction(self.phone_access_action)
 
         # Face window action
-        self.face_action = QAction(line_icon("orb"), "Show Face")
+        self.face_action = QAction(line_icon("orb"), "Show Jarvis")
         self.face_action.triggered.connect(self.show_face_window)
         self.menu.addAction(self.face_action)
 
@@ -2694,8 +2695,8 @@ class JarvisSystemTray:
         self.log_viewer.show()
         self.log_viewer.raise_()
         self.log_viewer.activateWindow()
-        self.face_window.show()
-        self.face_window.raise_()
+        if self.face_window.launch_visible:
+            self.show_face_window()
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
@@ -2784,7 +2785,10 @@ class JarvisSystemTray:
         self._set_chat_daemon_status("running" if available else "stopped")
 
     def _set_chat_daemon_status(self, status: str) -> None:
-        """Update an existing chat window with daemon lifecycle state."""
+        """Keep the desktop orb and any open chats in sync with the daemon."""
+        face = getattr(self, "face_window", None)
+        if face is not None:
+            face.daemon_status(status)
         relay = getattr(self, "_confirm_relay", None)
         if relay is not None and status != "running":
             # Nobody will hear an answer any more: close the dialogs unanswered (refused).
@@ -2833,7 +2837,6 @@ class JarvisSystemTray:
         """Show the face window and bring it to front."""
         self.face_window.show()
         self.face_window.raise_()
-        self.face_window.activateWindow()
 
     def open_directory(self, directory_path: Path, directory_name: str) -> None:
         """Open a directory in the system file manager."""
@@ -4299,10 +4302,7 @@ def main() -> int:
         # Close splash screen
         splash.close_splash()
 
-        # Open the log and face windows once at launch. start_daemon and
-        # stop_daemon never change window visibility (the tray menu's
-        # View Logs / Show Face actions are the only controls after this),
-        # so the launch windows are opened here explicitly.
+        # Restore the launch windows independently of daemon starts and stops.
         tray_instance.show_launch_windows()
 
         if crash_log_file:

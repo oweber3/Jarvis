@@ -28,12 +28,12 @@ The whole effect is one soft glow hugging the screen edges, brightest at the edg
 
 | State | Rhythm |
 |-------|--------|
-| listening | Calm, slow breath (about 3 seconds), cyan and blue; louder input brightens it |
-| thinking | A quicker, crisper pulse (about once a second), indigo and sky |
-| speaking | Follows the voice level, with a light breath under it, bright cyan and blue |
+| listening | Calm, slow breath (about 3 seconds), two tones of the chosen orb colour; louder input brightens it |
+| thinking | A quicker, crisper pulse (about once a second), deeper tones of the same colour |
+| speaking | Follows the voice level, with a light breath under it, brighter tones of the chosen colour |
 
 - **Wake heartbeat**: on wake the light flares in with two quick beats a third of a second apart, the first the strongest, then settles into breathing within about two seconds.
-- **Holographic**: the glow has two tones that alternate round the screen (the state's colour and accent from `state_colours`, so the frame and the orb are one look) and fine horizontal scanlines, as on the orb.
+- **Holographic**: the glow has two tones that alternate round the screen (the state's colour and accent from `state_colours`, so the frame and the orb are one look) and fine horizontal scanlines. A change to Orb Colour uses the same cross-fade as a change of state.
 - **Readable on any screen**: the glow is strong enough at the very edge to show on white as well as dark screens, and fades to nothing well before the middle.
 
 ## Smooth start and changes of colour

@@ -78,15 +78,12 @@ class TestOnePaletteSource:
         assert HUD_COLORS["error"] == ORB_PALETTE["red"]
         assert HUD_COLORS["error_light"] == ORB_PALETTE["red_light"]
 
-    def test_orb_looks_only_use_orb_palette_colours(self):
-        from desktop_app.orb_widget import OrbState, _LOOKS
-        from desktop_app.themes import ORB_PALETTE
-        palette_values = set(ORB_PALETTE.values())
-        for state in OrbState:
-            assert _LOOKS[state].colour in palette_values, state
-            assert _LOOKS[state].accent in palette_values, state
-        assert _LOOKS[OrbState.ERROR].colour == ORB_PALETTE["red"]
-        assert _LOOKS[OrbState.DICTATING].colour != _LOOKS[OrbState.LISTENING].colour
+    def test_changing_orb_colour_leaves_the_window_palette_alone(self):
+        from desktop_app.themes import HUD_COLORS
+        from desktop_app.orb_widget import OrbState, state_colours
+        original = dict(HUD_COLORS)
+        assert state_colours(OrbState.IDLE, "blue") != state_colours(OrbState.IDLE, "grey")
+        assert HUD_COLORS == original
 
     def test_every_window_module_takes_colours_from_the_palette(self):
         offenders = {}

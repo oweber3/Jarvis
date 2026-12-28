@@ -44,7 +44,7 @@ class TestSplashScreenFunctionality:
         from desktop_app.splash_screen import SplashScreen
         splash = SplashScreen()
         splash.set_status("Test status message")
-        assert splash._status_label.text() == "Test status message"
+        assert splash.accessibleDescription() == "Test status message"
         splash.close()
 
     def test_splash_screen_close_splash(self, qapp):
@@ -52,32 +52,28 @@ class TestSplashScreenFunctionality:
         from desktop_app.splash_screen import SplashScreen
         splash = SplashScreen()
         splash.show()
-        assert splash._orb.is_animating()
+        assert splash.orb.is_animating()
         splash.close_splash()
-        assert not splash._orb.is_animating()
+        assert not splash.orb.is_animating()
 
-    def test_splash_shows_the_live_orb_in_its_thinking_look(self, qapp):
+    def test_splash_shows_the_live_orb_starting_up(self, qapp):
         """The splash hosts the same OrbWidget as the face window."""
         from desktop_app.orb_widget import OrbState, OrbWidget
         from desktop_app.splash_screen import SplashScreen
         splash = SplashScreen()
-        assert isinstance(splash._orb, OrbWidget)
-        splash._orb.tick(0.1)
-        assert splash._orb.orb_state is OrbState.THINKING
+        assert isinstance(splash.orb, OrbWidget)
+        splash.orb.tick(0.1)
+        assert splash.orb.orb_state is OrbState.STARTING
         splash.close()
 
 
-class TestSplashScreenColors:
-    """Tests for splash screen theme colors."""
-
-    def test_panel_is_the_orb_backdrop_with_a_palette_border(self, qapp):
-        """The rounded panel is painted from the shared palette."""
-        from desktop_app.splash_screen import SplashScreen
-        from desktop_app.themes import HUD_COLORS
-        splash = SplashScreen()
-        splash.show()
-        image = splash.grab().toImage()
-        # A pixel in the panel margin, outside the orb widget.
-        pixel = image.pixelColor(image.width() // 2, 6)
-        assert pixel.name() == HUD_COLORS["bg_primary"]
-        splash.close()
+def test_splash_is_a_wordless_floating_orb(qapp):
+    from PyQt6.QtWidgets import QLabel
+    from desktop_app.splash_screen import SplashScreen
+    splash = SplashScreen()
+    splash.show()
+    image = splash.grab().toImage()
+    assert not splash.findChildren(QLabel)
+    assert image.pixelColor(4, 4).alpha() == 0
+    assert image.pixelColor(image.width() // 2, image.height() // 2).alpha() == 255
+    splash.close()
