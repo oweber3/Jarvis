@@ -5,7 +5,7 @@ import re
 import sys
 from math import gcd
 from pathlib import Path
-from time import perf_counter_ns
+from time import perf_counter_ns, sleep
 
 import numpy as np
 from scipy import signal
@@ -43,7 +43,7 @@ def write_wav(path, samples):
 
 
 def align_reference(reference, microphone):
-    """Estimate a constant offset within ±1 s, keeping the microphone timeline."""
+    """Estimate a constant offset within Â±1 s, keeping the microphone timeline."""
     # Use the first five seconds, which should include a speaker-only lead-in.
     far = reference[: 5 * RATE]
     near = microphone[: 5 * RATE]
@@ -94,7 +94,21 @@ def voice_metrics(samples, clean_voice):
     return ratio_db(gain**2, 1), ratio_db(voice_power, power(samples - clean_voice))
 
 
-def record(clip, output, repository, devices):
+def aligned_voice_metrics(samples, clean_voice, region):
+    limit = round(0.030 * RATE)
+    start = max(region.start, limit)
+    end = min(region.stop, len(samples) - limit)
+    if end <= start:
+        raise ValueError("Overlap is too short for speech alignment.")
+    clean = clean_voice[start:end]
+    candidates = samples[start - limit:end + limit]
+    correlation = signal.correlate(candidates, clean, mode="valid", method="fft")
+    lag = int(np.argmax(np.abs(correlation))) - limit
+    gain, quality = voice_metrics(samples[start + lag:end + lag], clean)
+    return lag, gain, quality
+
+
+def record(clip, output, repository, devices, pause=sleep):
     output = output.resolve()
     if output.is_relative_to(repository.resolve()) or any(
         (parent / ".git").exists() for parent in (output, *output.parents)
@@ -103,6 +117,9 @@ def record(clip, output, repository, devices):
     reference = read_wav(clip)
     if len(reference) > 30 * RATE:
         raise ValueError("Recording mode accepts a test clip of at most 30 seconds.")
+    clip_seconds = len(reference) / RATE
+    speak_at = round(0.5 + clip_seconds * 0.46, 2)
+    stop_at = round(0.5 + clip_seconds * 0.88, 2)
     reference = np.pad(reference, (RATE // 2, RATE))
     output.mkdir(parents=True, exist_ok=False)
     print(
@@ -113,13 +130,20 @@ def record(clip, output, repository, devices):
     if devices is None:
         import sounddevice as devices
     microphone = devices.playrec(
-        reference[:, None], samplerate=RATE, channels=1, dtype="float32", blocking=True
+        reference[:, None], samplerate=RATE, channels=1, dtype="float32", blocking=False
     )
-    if devices.get_status():
+    print("🤫  Stay quiet.", flush=True)
+    pause(speak_at)
+    print("🗣️  Speak now.", flush=True)
+    pause(stop_at - speak_at)
+    print("🤫  Stop speaking.", flush=True)
+    if devices.wait():
         raise ValueError("Audio I/O reported an overflow or underflow. Repeat the take.")
     write_wav(output / "reference.wav", reference)
     write_wav(output / "microphone.wav", microphone[:, 0])
     print("💾  Saved reference.wav and microphone.wav.")
+    print(f"    Scoring intervals: --echo-only 0.5 {speak_at:g} "
+          f"--overlap {speak_at:g} {stop_at:g}")
 
 
 def interval(bounds, length):
@@ -144,24 +168,104 @@ def word_errors(expected, actual):
     return previous[-1]
 
 
-def score_speech(model_path, transcript_path, raw, filtered, language):
+def load_asr(model_path):
     from faster_whisper import WhisperModel
 
     if not model_path.is_dir():
         raise ValueError("Provide an existing local faster-whisper model directory.")
+    return WhisperModel(str(model_path), device="cpu", compute_type="int8",
+                        local_files_only=True)
+
+
+def decode(model, audio, language):
+    segments, _ = model.transcribe(audio, language=language)
+    return words(" ".join(segment.text for segment in segments))
+
+
+def score_speech(model_path, transcript_path, raw, filtered, language):
     expected = words(transcript_path.read_text(encoding="utf-8-sig"))
     if not expected:
         raise ValueError("Provide the words spoken during overlap.")
-    model = WhisperModel(str(model_path), device="cpu", compute_type="int8",
-                         local_files_only=True)
-    scores = []
-    for audio in (raw, filtered):
-        segments, _ = model.transcribe(audio, language=language)
-        heard = words(" ".join(segment.text for segment in segments))
-        scores.append(word_errors(expected, heard))
+    model = load_asr(model_path)
+    scores = [word_errors(expected, decode(model, audio, language))
+              for audio in (raw, filtered)]
     print(f"🗣️  Overlap word errors before/after: {scores[0]}/{scores[1]} "
           f"over {len(expected)} reference words "
           f"({scores[0] / len(expected):.1%}/{scores[1] / len(expected):.1%} WER)")
+
+
+def simulate(folder, model_path, language):
+    from pywebrtc_audio import EchoCanceller
+
+    lines = (folder / "lines.txt").read_text(encoding="utf-8-sig").splitlines()
+    lines = [line.strip() for line in lines if line.strip()]
+    phrases = ("Stop.", "Yes, go ahead.")
+    if len(lines) < 4 or not all(phrase in lines for phrase in phrases):
+        raise ValueError("Simulation lines.txt must include four lines and both short phrases.")
+    indices = list(dict.fromkeys([0, 1, 2, 3, *(lines.index(p) for p in phrases)]))
+    with np.load(folder / "af_heart.npz") as clips:
+        far = np.concatenate([clips[key] for key in sorted(clips.files)])
+    far = far[:14 * RATE] * np.float32(0.6)
+    rng = np.random.default_rng(33)
+    room = rng.normal(0, 0.003, 3200) * np.exp(-np.arange(3200) / 850)
+    room[[0, 173, 499, 1011]] += [0.65, 0.22, -0.15, 0.08]
+    playback = signal.fftconvolve(far, room)
+    samples = np.arange(len(far))
+    echo = np.interp((samples - 1040) * 1.000080, np.arange(len(playback)),
+                     playback, left=0)
+    noise = rng.normal(0, 0.0015, len(far))
+    echo_only = slice(3 * RATE, 7 * RATE)
+    cases = []
+    with np.load(folder / "bm_george.npz") as clips:
+        for index in indices:
+            utterance = clips[f"u{index:02d}"] * np.float32(0.35)
+            overlap = slice(8 * RATE, 8 * RATE + len(utterance))
+            if overlap.stop > len(far):
+                raise ValueError("Simulation clips must fit after the eight-second lead-in.")
+            clean = np.zeros_like(far)
+            clean[overlap] = utterance
+            cases.append((lines[index], clean, overlap))
+
+    model = load_asr(model_path)
+    print("🧪  Simulated echo. Decoding raw / AEC / AEC with level restoration.", flush=True)
+    for level in (0.15, 0.4, 1.0):
+        totals = np.zeros(3, dtype=int)
+        reductions, gains, qualities, lags, timings = [], [], [], [], []
+        total_words = 0
+        print(f"🔊  Echo multiplier {level:g}", flush=True)
+        for phrase, clean, overlap in cases:
+            raw = np.asarray((clean + level * echo + noise).clip(-1, 1), dtype=np.float32)
+            reference, _ = align_reference(far, raw)
+            filtered, duration = cancel(reference, raw, EchoCanceller(sample_rate=RATE))
+            timings.extend(duration)
+            reductions.append(ratio_db(power(raw[echo_only]), power(filtered[echo_only])))
+            lag, gain, quality = aligned_voice_metrics(filtered, clean, overlap)
+            gains.append(gain)
+            qualities.append(quality)
+            lags.append(lag * 1000 / RATE)
+            before, after = raw[overlap], filtered[overlap]
+            scale = np.sqrt(power(before) / max(power(after), 1e-12))
+            restored = np.asarray((after * scale).clip(-1, 1), dtype=np.float32)
+            expected = words(phrase)
+            decoded = [decode(model, audio, language) for audio in (before, after, restored)]
+            errors = [word_errors(expected, heard) for heard in decoded]
+            totals += errors
+            total_words += len(expected)
+            print(f"    {phrase} Errors: {errors[0]}/{errors[1]}/{errors[2]}", flush=True)
+            if phrase in phrases:
+                present = [
+                    any(heard[i:i + len(expected)] == expected for i in range(len(heard)))
+                    for heard in decoded
+                ]
+                recognition = "/".join("yes" if matched else "no" for matched in present)
+                print(f"    Phrase present: {recognition}", flush=True)
+        print(f"    Total errors: {totals[0]}/{totals[1]}/{totals[2]} "
+              f"over {total_words} words. Mean echo reduction {np.mean(reductions):.2f} dB.")
+        print(f"    Speech lag {min(lags):+.2f} to {max(lags):+.2f} ms, "
+              f"gain {min(gains):+.2f} to {max(gains):+.2f} dB, "
+              f"speech-to-error ratio {min(qualities):+.2f} to {max(qualities):+.2f} dB.")
+        print(f"    AEC call time per 10 ms frame: mean {np.mean(timings):.3f} ms, "
+              f"p95 {np.percentile(timings, 95):.3f} ms.", flush=True)
 
 
 class EmojiParser(argparse.ArgumentParser):
@@ -171,8 +275,9 @@ class EmojiParser(argparse.ArgumentParser):
 
 def main():
     parser = EmojiParser(description=__doc__)
-    parser.add_argument("reference", type=Path)
+    parser.add_argument("reference", type=Path, nargs="?")
     parser.add_argument("microphone", type=Path, nargs="?")
+    parser.add_argument("--simulate", type=Path, metavar="CLIP_FOLDER")
     parser.add_argument("--record", type=Path, metavar="NEW_FOLDER")
     parser.add_argument("--echo-only", type=float, nargs=2, metavar=("START", "END"))
     parser.add_argument("--overlap", type=float, nargs=2, metavar=("START", "END"))
@@ -182,6 +287,16 @@ def main():
     parser.add_argument("--language", help="Whisper language code for both decodes")
     parser.add_argument("--filtered", type=Path, help="Save filtered WAV to a new file")
     args = parser.parse_args()
+    if args.simulate is not None:
+        if args.asr_model is None or any(value is not None for value in (
+            args.reference, args.microphone, args.record, args.echo_only, args.overlap,
+            args.clean_voice, args.transcript, args.filtered,
+        )):
+            parser.error("--simulate requires --asr-model and accepts --language.")
+        simulate(args.simulate, args.asr_model, args.language)
+        return
+    if args.reference is None:
+        parser.error("Supply a reference WAV or use --simulate.")
     if args.record is not None:
         if any(value is not None for value in (
             args.microphone, args.echo_only, args.overlap, args.clean_voice,
@@ -220,8 +335,8 @@ def main():
         if len(clean) < overlap.stop:
             raise ValueError("Clean speech WAV must cover the microphone overlap interval.")
         for label, audio in (("Before", raw), ("After", filtered)):
-            gain, quality = voice_metrics(audio[overlap], clean[overlap])
-            print(f"    {label}: speech gain {gain:+.2f} dB, "
+            lag, gain, quality = aligned_voice_metrics(audio, clean, overlap)
+            print(f"    {label}: speech lag {1000 * lag / RATE:+.2f} ms, gain {gain:+.2f} dB, "
                   f"speech-to-error ratio {quality:+.2f} dB")
     if args.asr_model:
         score_speech(args.asr_model, args.transcript, raw[overlap],

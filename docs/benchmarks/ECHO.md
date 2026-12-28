@@ -1,4 +1,4 @@
-﻿# Echo cancellation benchmark
+# Echo cancellation benchmark
 
 **Decision pending.** The owner's microphone and speakers need to show at least 6 dB less echo and no increase in overlap word errors on the same recordings. This is a standalone benchmark. Jarvis's listening and playback paths are unchanged.
 
@@ -16,18 +16,27 @@ Use **pywebrtc-audio 0.2.0** for the desk measurement. Its direct AEC3 binding i
 
 ## Simulated Windows results
 
-One 12-second mono take at 16 kHz. The far signal used the first 12 seconds of concatenated Kokoro af_heart clips in key order at 0.6 amplitude. The near signal was bm_george clip u00 at 0.35 amplitude, inserted at 6 s. The acoustic path used a 65 ms delay, direct and reflected taps of 0.65, 0.22, -0.15 and 0.08 at samples 0, 173, 499 and 1011, and a 3,200-sample decaying random tail. Clock skew was 80 ppm. Additive white noise had a standard deviation of 0.0015 full scale. The random seed was 33. Echo was scored at 1–6 s and speech at 6–9.12 s.
+Six Kokoro near-end phrases at each of three echo levels, using one 14-second, 16 kHz far-end signal. The simulation uses af_heart for playback and bm_george for near-end speech, which starts at 8 s. It models 65 ms of delay, four room reflections including the direct path, a decaying 200 ms room tail, 80 ppm clock skew and white microphone noise at 0.0015 full scale. It scores echo from 3 to 7 s and decodes each full overlapping utterance using local faster-whisper small.en on CPU with int8. The three decoder inputs are raw, AEC, and AEC scaled to the raw overlap RMS and clipped to the WAV amplitude range.
 
-| Metric | Simulated result |
-| --- | --- |
-| Estimated constant reference offset | +64.81 ms |
-| Echo-only power reduction, including noise | 13.75 dB |
-| Zero-lag speech gain before / after | +0.05 / −19.15 dB |
-| Speech-to-error ratio before / after | +0.05 / −2.67 dB |
-| Overlap word errors, local faster-whisper small.en CPU int8 | 4 → 1 out of 5 words (80% → 20% WER) |
-| AEC call time per 10 ms frame, 1,200 frames | 0.090 ms mean, 0.127 ms p95 |
+Each score triplet is raw / AEC / AEC with level restoration. Errors count substitutions, deletions and insertions, so a one-word phrase can incur multiple errors.
 
-Speech gain projects the output onto the time-aligned clean speech. Speech-to-error ratio compares clean speech power with the power of the sample-wise error. Both waveform scores are sensitive to canceller latency and phase changes. The WER result covers one short phrase. Alignment removes one constant offset using the first five seconds and leaves drift for the canceller to handle. This is an offline measurement with access to the captured WAV. Frame timings cover calls to AEC, excluding WAV I/O, alignment and transcription.
+| Echo multiplier | Echo reduction | Estimated output lag | Lag-corrected speech gain | Total errors out of 22 words | Stop errors | Yes, go ahead errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.15 | 9.46 dB | 7.62 to 7.88 ms | -5.41 to -4.42 dB | 6 / 12 / 12 | 2 / 3 / 3 | 0 / 1 / 1 |
+| 0.40 | 12.49 dB | 7.62 to 7.88 ms | -5.41 to -4.55 dB | 11 / 8 / 11 | 2 / 3 / 3 | 0 / 1 / 1 |
+| 1.00 | 12.01 dB | 7.69 to 7.88 ms | -8.22 to -5.60 dB | 27 / 14 / 16 | 4 / 1 / 1 | 6 / 2 / 2 |
+
+The decoder never emitted the word Stop at any level, with or without cancellation or level restoration. It emitted the complete phrase Yes, go ahead in the raw audio at multipliers 0.15 and 0.40 and lost it after cancellation at both levels. At 1.00 the complete phrase was absent in all three paths.
+
+Level restoration did not improve total word errors at any tested echo level. This simulation found a recognition cost for short phrases at the two lower levels, despite clearing the 6 dB echo target at every level. No filtered take gave an exact one-word Stop transcript. AEC calls averaged 0.08 to 0.09 ms per 10 ms frame, with p95 around 0.12 ms.
+
+Speech gain projects the processed waveform onto the clean voice after estimating lag by peak absolute cross-correlation within 30 ms either way. Speech-to-error ratio compares clean speech power with the power of the aligned sample-wise error. Lag is an estimate and may be unreliable when the speech is heavily suppressed. Speaker-reference alignment removes one constant offset and leaves clock drift in the signal. AEC timings exclude alignment, transcription and WAV I/O.
+
+To reproduce, point the script to a local folder containing `lines.txt` and the 16 kHz float32 archives `af_heart.npz` and `bm_george.npz`, with keys `u00`, `u01` and so on keyed to the non-empty lines. Use the existing Python and wheel setup below.
+
+```powershell
+& $py scripts/measure_echo.py --simulate $clips --asr-model $model --language en
+```
 
 ## Owner's desk session
 
@@ -53,7 +62,7 @@ Speech gain projects the output onto the time-aligned clean speech. Speech-to-er
 
    ```powershell
    $model = 'C:/path/to/existing/faster-whisper-model-snapshot'
-   & $py scripts/measure_echo.py "$take/reference.wav" "$take/microphone.wav" --echo-only 1 5 --overlap 6 11 --asr-model $model --transcript "$take/words.txt" --language en --filtered "$take/filtered.wav"
+   & $py scripts/measure_echo.py "$take/reference.wav" "$take/microphone.wav" --echo-only 0.5 6.02 --overlap 6.02 11.06 --asr-model $model --transcript "$take/words.txt" --language en --filtered "$take/filtered.wav"
    ```
 
 4. Repeat with new take folders and include a take where the only near-end word is “Stop”. Compare before and after at normal speaking volume. Record the echo reduction and word errors for each take. A go requires at least 6 dB less echo with no increase in word errors. Keep the WAVs local and remove them when finished reviewing.
