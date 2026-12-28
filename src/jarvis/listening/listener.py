@@ -1100,15 +1100,6 @@ class VoiceListener(threading.Thread):
         if not has_engagement_signal:
             debug_log("skipping intent judge for ambient speech", "voice")
 
-        # Only a complete, literal leading name can justify speculative work.
-        # Preserve case, punctuation and internal spacing in the request.
-        candidate = ""
-        if self._wake_timestamp is not None and not could_be_hot_window and not received_during_tts:
-            for name in sorted(bare_aliases, key=len, reverse=True):
-                if name.strip() and (match := re.match(rf"\s*{re.escape(name)}(?!\w)", text, re.I)):
-                    candidate = text[match.end():].lstrip(" ,.!?;:").strip()
-                    break
-
         decide = functools.partial(
             self._apply_intent, text_lower=text_lower, could_be_hot_window=could_be_hot_window,
             echo_reference=echo_reference, engaged_here=engaged_here, received_during_tts=received_during_tts,
@@ -1132,14 +1123,16 @@ class VoiceListener(threading.Thread):
                     self._judge_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-judge")
                 cancel = threading.Event()
                 started = time.perf_counter()
-                ready = candidate and self._turn is not None and not self._speech_pending()
+                ready = (getattr(self.cfg, "early_cloud_requests", False) is True
+                         and self._wake_timestamp is not None and self._turn is not None
+                         and not could_be_hot_window and not received_during_tts and not self._speech_pending())
                 self._judging = _Judging(self._judge_executor.submit(_judge, call, cancel),
                                          cancel, started, decide, engaged_here)
                 if (ready and engaged_here
                         and not holds_stop_phrase and not _collecting and not self._reply_active()
                         and (speaker_accepted or (self._speaker_verifier is None
                                                  and getattr(self.cfg, "speaker_verification", "off") == "off"))):
-                    self._prepare_reply(candidate)
+                    self._prepare_reply(text, bare_aliases)
             debug_log("intent judge submitted", "voice")
             return
         decide(None, judged=False)
@@ -1322,14 +1315,21 @@ class VoiceListener(threading.Thread):
             return
         self._speak_reply(text)
 
-    def _prepare_reply(self, query: str) -> None:
-        """Start one gated request on the normal serial reply worker."""
+    def _prepare_reply(self, text: str, names: list[str]) -> None:
+        """Start one opted-in cloud request on the normal serial reply worker."""
         from ..daemon import is_query_running
-        if self._early_reply is not None or is_query_running():
-            return
         mode = reply_modes.active_mode()
-        send = getattr(self.cfg, "early_cloud_requests", False) is True
-        if mode == "api" and send:
+        if mode not in reply_modes.CLOUD_MODES or self._early_reply is not None or is_query_running():
+            return
+        # Require a literal leading name and preserve the request's case and punctuation.
+        query = ""
+        for name in sorted(names, key=len, reverse=True):
+            if name.strip() and (match := re.match(rf"\s*{re.escape(name)}(?!\w)", text, re.I)):
+                query = text[match.end():].lstrip(" ,.!?;:").strip()
+                break
+        if not query:
+            return
+        if mode == reply_modes.API:
             # A loopback API can be the same serial server used by the judge.
             from urllib.parse import urlsplit
             server = (self.cfg.ollama_base_url if self.cfg.llm_provider == "ollama" else self.cfg.llm_base_url)
@@ -1339,10 +1339,11 @@ class VoiceListener(threading.Thread):
                 shared_host = api.hostname == judge.hostname or {api.hostname, judge.hostname} <= loopback
                 api_port = api.port or (443 if api.scheme == 'https' else 80)
                 judge_port = judge.port or (443 if judge.scheme == 'https' else 80)
-                send = not (shared_host and api_port == judge_port)
+                if shared_host and api_port == judge_port:
+                    return
             except ValueError:
-                send = False
-        signal = EarlyReply(mode, send)
+                return
+        signal = EarlyReply(mode)
         self._early_reply = query, signal
         self._submit_reply(query, signal, True)
         debug_log("voice reply preparation started", "voice")

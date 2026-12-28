@@ -236,7 +236,7 @@ sequenceDiagram
 
 ### Preparing a voice reply
 
-The serial voice worker can run the normal engine with an approval gate on the request's Stop signal. Before dispatch it can redact and match commands, and prepare permitted bridge context. Local inference, tool execution, confirmation handling, dialogue and diary writes, journal and referent updates, chat output and speech wait for dispatch. A cancelled preparation produces no reply. The bridge contract governs early provider access.
+Local mode, the default cloud settings and an API sharing the judge's host and port leave the shared query lock free during judgement. Only an eligible cloud request with `early_cloud_requests` enabled starts the serial voice worker early. It takes the usual query lock and runs the normal engine with an approval gate on the request's Stop signal. Local inference, tool execution, confirmation handling, dialogue and diary writes, journal and referent updates, chat output and speech wait for dispatch. A cancelled preparation produces no reply. The bridge contract governs early provider access.
 
 ### Stopping a reply
 

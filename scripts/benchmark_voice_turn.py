@@ -136,7 +136,6 @@ def compare_early(turns, delay_ms):
         print(f"  📏 Simulated serial server, reply queued first | extra judge delay {statistics.median(penalties):.1f} ms")
         for label, mode, send in (("local", "local", False), ("cloud off", "codex", False),
                                   ("cloud on", "codex", True)):
-            cfg.early_cloud_requests = send
             results = []
             with (redirect_stdout(io.StringIO()), patch.object(modes, "active_mode", return_value=mode),
                   patch.object(runtime, "get_service", return_value=service if mode != "local" else None),
@@ -146,7 +145,6 @@ def compare_early(turns, delay_ms):
                                return_value={"message": {"content": "Synthetic answer."}})):
                 listener = VoiceListener(None, cfg, None, None)
                 listener._intent_judge = SimpleNamespace(available=True, judge=judge)
-                prepare = listener._prepare_reply
                 done = threading.Event()
 
                 def deliver(reply, *args, **kwargs):
@@ -159,7 +157,7 @@ def compare_early(turns, delay_ms):
                     for pair in range(turns + 1):  # exclude a warm-up pair
                         row = {}
                         for early in ((True, False) if pair % 2 else (False, True)):
-                            listener._prepare_reply = prepare if early else lambda query: None
+                            cfg.early_cloud_requests = early and send
                             done.clear()
                             stamps.clear()
                             now = time.time()
@@ -185,7 +183,8 @@ def compare_early(turns, delay_ms):
             def gain(key):
                 return statistics.median(row[False][key] - row[True][key] for row in results)
 
-            print(f"  🔹 {label} | first model call {median(False, 'start'):.1f} to {median(True, 'start'):.1f} ms"
+            overlaps = sum(row[True]["start"] < row[True]["judge"] for row in results)
+            print(f"  🔹 {label} | early calls {overlaps}/{turns} | first model call {median(False, 'start'):.1f} to {median(True, 'start'):.1f} ms"
                   f" | start gain {gain('start'):.1f} ms | delivery gain {gain('delivery'):.1f} ms"
                   f" | judge {median(False, 'judge'):.1f} to {median(True, 'judge'):.1f} ms")
 

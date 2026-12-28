@@ -26,10 +26,9 @@ _action: ContextVar[Optional[threading.Event]] = ContextVar("jarvis_action", def
 class EarlyReply(threading.Event):
     """A voice request's normal Stop signal, with a gate opened only at final dispatch."""
 
-    def __init__(self, mode: str, send_early: bool):
+    def __init__(self, mode: str):
         super().__init__()
         self.mode = mode
-        self.send_early = send_early
         self.approved = threading.Event()
 
 

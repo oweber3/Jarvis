@@ -130,7 +130,7 @@ def run_bridge_reply(mode: str, db: Any, cfg: Any, tts: Any, redacted: str, dial
     desktop = build_desktop_context(cfg, settings, origin, read_foreground)
     cancel = current_cancel()
     if isinstance(cancel, EarlyReply) and not (
-        cancel.send_early and cancel.mode == mode and origin == "voice"
+        cancel.mode == mode and origin == "voice"
         and getattr(cfg, "early_cloud_requests", False) is True
     ):
         wait_for_approval()
