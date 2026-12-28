@@ -302,6 +302,16 @@ def test_untrusted_certificate_gets_no_request_then_trusted_tls_reuses_socket(tm
         server.stop()
 
 
+@pytest.mark.parametrize("limit,connections", [(3600, 1), (0, 2)])
+def test_a_connection_idle_past_the_limit_is_replaced_before_sending(provider, api, monkeypatch, limit, connections):
+    """A router can drop a quiet connection silently, which would hang the next request."""
+    from jarvis.api_bridge import transport
+    monkeypatch.setattr(transport, "MAX_IDLE_SEC", limit)
+    bridge = api()
+    assert bridge.ask().kind == "reply" and bridge.ask().kind == "reply"
+    assert len(set(provider.ports)) == connections
+
+
 def test_shared_speaker_never_receives_the_owners_custom_voice(provider, api):
     from jarvis.tools.request_scope import request_scope
     bridge = api(personality="custom", personality_custom_text="Personal greeting")

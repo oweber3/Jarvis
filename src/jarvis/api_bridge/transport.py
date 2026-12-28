@@ -16,6 +16,8 @@ from ..llm.errors import RequestCancelled
 from ..llm.backend import StreamError, _connect, _stream_json, _StreamMessage, _watch_request
 
 MAX_BYTES = 1024 * 1024
+# Routers can drop a quiet connection without telling either end.
+MAX_IDLE_SEC = 50.0
 _ERRORS = {400: "tools_unsupported", 401: "bad_key", 402: "no_credit", 403: "bad_key",
            404: "model_unavailable", 408: "timeout", 422: "tools_unsupported", 429: "rate_limit",
            504: "timeout"}
@@ -115,6 +117,7 @@ class Transport:
         self._lock = threading.Lock()
         self._idle = None
         self._origin = None
+        self._idle_since = 0.0
         self._closed = False
 
     def close(self):
@@ -131,7 +134,8 @@ class Transport:
                 raise OSError
         if conn:
             # A peer may close an idle keep-alive. Discard it before sending any bytes.
-            if self._origin == (url.scheme, url.netloc) and not select.select([conn.sock], [], [], 0)[0]:
+            if (self._origin == (url.scheme, url.netloc) and time.monotonic() - self._idle_since < MAX_IDLE_SEC
+                    and not select.select([conn.sock], [], [], 0)[0]):
                 return conn
             conn.close()
         secure = url.scheme == "https"
@@ -207,6 +211,7 @@ class Transport:
                 if (reuse and not self._closed and not cancelled.is_set() and time.monotonic() < deadline
                         and conn.sock is not None and self._idle is None):
                     self._idle = conn
+                    self._idle_since = time.monotonic()
                     self._origin = (url.scheme, url.netloc)
                 else:
                     conn.close()
