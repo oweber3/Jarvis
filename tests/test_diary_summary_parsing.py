@@ -101,3 +101,98 @@ def test_diary_debug_has_no_text(db, mock_config, monkeypatch):
     monkeypatch.setattr(conv, "generate_conversation_summary", lambda *a, **kw: ("secret summary", "secret tag"))
     assert conv.update_daily_conversation_summary(db, ["secret turn"], mock_config)
     assert logs and "secret" not in str(logs)
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ('```json\n{"summary":"Good","topics":["x"]}\n```', "Good"),
+    ('Here it is:\n{"summary":"Good","topics":["x"],"extra":1}\nDone.', "Good"),
+    ('{"outer":{"summary":"Good","topics":["x"]}', None),
+    ('{"summary":"A","topics":["x"]} {"summary":"B","topics":["y"]}', None),
+    ('[{"summary":"Good","topics":["x"]}]', None),
+])
+def test_only_one_complete_outer_object(reply, expected, mock_config, monkeypatch):
+    monkeypatch.setattr(conv, "_direct_llm", lambda *a, **kw: reply)
+    assert conv.generate_conversation_summary(["User: x"], None, mock_config)[0] == expected
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai_compatible"])
+def test_reasoning_retry_shows_only_the_readable_saved_answer(provider, db, mock_config, monkeypatch):
+    mock_config.llm_provider = provider
+    summary = "New line:\n\u65e5\u672c\u8a9e \"quoted\" \\ path"
+    visible = []
+
+    def stream_chat(model, messages, *, extra_options, **kw):
+        # The first 700 generated tokens are hidden reasoning.
+        insufficient = extra_options["max_tokens"] - 700 < 100
+        reason = "length" if insufficient else "stop"
+        text = json.dumps({"summary": "discarded" if insufficient else summary, "topics": ["x"]})
+        for char in text:
+            yield TextDelta(char)
+        meta = {"done_reason": reason} if provider == "ollama" else {"choices": [{"finish_reason": reason}]}
+        yield ChatEnd({"message": {"content": text}, **meta})
+
+    monkeypatch.setattr(conv, "get_llm_backend", lambda cfg: SimpleNamespace(stream_chat=stream_chat))
+    assert conv.update_daily_conversation_summary(db, ["User: new"], mock_config, on_token=visible.append)
+    assert "".join(visible) == summary == db.get_all_conversation_summaries()[0]["summary"]
+
+
+def test_bad_turn_isolated_while_later_turns_and_days_save(db, mock_config, monkeypatch):
+    memory = conv.DialogueMemory()
+    for when, note in [(datetime(2024, 2, 1, 22), "first"), (datetime(2024, 2, 1, 23), "difficult"),
+                       (datetime(2024, 2, 1, 23, 30), "later"), (datetime(2024, 2, 2, 1), "tomorrow")]:
+        with monkeypatch.context() as patch:
+            patch.setattr(conv.time, "time", when.timestamp)
+            memory.add_message("user", note)
+    memory.add_message("user", "private", diary=False)
+    recover = False
+
+    def summarise(chunks, previous, *a, **kw):
+        if len(chunks) > 1 or (not recover and "difficult" in chunks[0]):
+            return None, None
+        return (previous or "") + chunks[0], "tag"
+
+    monkeypatch.setattr(conv, "generate_conversation_summary", summarise)
+    visible = []
+    assert conv.update_diary_from_dialogue_memory(db, memory, mock_config, force=True, on_token=visible.append) is None
+    assert memory.get_pending_chunks() == ["User: difficult"]
+    assert memory.detach_unsaved().get_pending_chunks() == ["User: difficult"]
+    assert memory.should_update_diary()
+    assert "".join(visible) == "User: first\n\nUser: firstUser: later\n\nUser: tomorrow"
+    recover = True
+    assert conv.update_diary_from_dialogue_memory(db, memory, mock_config, force=True)
+    assert not memory.has_pending_chunks()
+    assert [row["summary"] for row in db.get_all_conversation_summaries()] == [
+        "User: firstUser: laterUser: difficult", "User: tomorrow"]
+
+
+def test_failed_attempts_share_one_batch_deadline(db, mock_config, monkeypatch):
+    clock = [0.0]
+
+    def fail(*a, timeout_sec, **kw):
+        clock[0] += timeout_sec
+        return None, None
+
+    monkeypatch.setattr(conv, "generate_conversation_summary", fail)
+    assert conv.update_daily_conversation_summary(
+        db, ["a", "b", "c"], mock_config, timeout_sec=2, clock=lambda: clock[0]) is None
+    assert clock[0] <= 2
+
+
+def test_a_timeout_cannot_block_the_same_neighbours_on_every_pass(db, mock_config, monkeypatch):
+    memory = conv.DialogueMemory()
+    memory.add_message("user", "stuck")
+    memory.add_message("user", "save me")
+    clock = [0.0]
+
+    def answer(chunks, previous, cfg, *, timeout_sec, **kw):
+        if "User: stuck" in chunks:
+            clock[0] += timeout_sec
+            return None, None
+        return "Saved neighbour", "topic"
+
+    monkeypatch.setattr(conv, "generate_conversation_summary", answer)
+    for _ in range(2):
+        conv.update_diary_from_dialogue_memory(db, memory, mock_config, force=True,
+                                               timeout_sec=1, clock=lambda: clock[0])
+    assert memory.get_pending_chunks() == ["User: stuck"]
+    assert db.get_all_conversation_summaries()[0]["summary"] == "Saved neighbour"

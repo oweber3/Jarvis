@@ -20,6 +20,7 @@ from typing import Iterator, NamedTuple, Optional
 
 from ..debug import debug_log
 from ..llm import get_llm_backend
+from ..llm.ollama import REASONING_ALLOWANCE_TOKENS
 from .structured import IncompleteAnswer, decode_answer, structured_answer
 from .graph import (
     BRANCH_DIRECTIVES,
@@ -54,6 +55,10 @@ def call_llm_direct(*, cfg, chat_model, system_prompt, user_content,
         except Exception as exc:
             debug_log(f"Graph model unavailable ({type(exc).__name__})", "memory")
             return None
+    # Ollama direct calls already provide an adaptive allowance. Compatible
+    # endpoints can count hidden reasoning against the picker's cap too.
+    if max_tokens is not None and cfg.llm_provider == "openai_compatible":
+        max_tokens += REASONING_ALLOWANCE_TOKENS
     return get_llm_backend(cfg).direct(
         chat_model, system_prompt, user_content,
         timeout_sec=timeout_sec, thinking=thinking,
@@ -108,22 +113,13 @@ def _bisect_summary(text):
     return None
 
 
-def _graph_json(text):
-    """Allow a prose or Markdown wrapper, never a nested fragment of a cut-off answer."""
-    opening = re.search(r"[\[\]{}]", text)
-    if not opening:
-        raise ValueError("Missing graph JSON")
-    end = max(text.rfind(char) for char in "[]{}")
-    return decode_answer(text[opening.start():end + 1])
-
-
 def _parse_extraction(text):
-    items = _graph_json(text)
+    items = decode_answer(text)
     if not isinstance(items, list):
         raise ValueError("Expected a list of facts")
     facts = []
     for item in items:
-        if (not isinstance(item, dict) or set(item) != {"branch", "fact"}
+        if (not isinstance(item, dict) or not {"branch", "fact"} <= item.keys()
                 or not isinstance(item["fact"], str) or not isinstance(item["branch"], str)):
             raise ValueError("Invalid fact")
         branch = _LABEL_TO_BRANCH.get(item["branch"].strip().upper(), BRANCH_USER)
@@ -642,10 +638,10 @@ def merge_node_data(
         return MergeResult(success=False)
 
     try:
-        parsed = _graph_json(response)
+        parsed = decode_answer(response)
     except ValueError:
         return MergeResult(success=False)
-    if not isinstance(parsed, dict) or set(parsed) != {"facts"} or not isinstance(parsed["facts"], list):
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("facts"), list):
         return MergeResult(success=False)
 
     cleaned: list[str] = []

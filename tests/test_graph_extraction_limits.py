@@ -154,3 +154,39 @@ def test_twenty_five_turns_reach_graph_through_the_diary(store, mock_config, mon
         assert not memory.has_pending_chunks()
     finally:
         db.close()
+
+
+def test_fenced_split_with_extra_keys(store, mock_config, monkeypatch):
+    store.update_node("user", data="Original " * ops.SPLIT_THRESHOLD)
+    reply = {"summary": "Combined", "extra": 1, "categories": [
+        {"name": "One", "description": "First", "facts": ["A"]},
+        {"name": "Two", "description": "Second", "facts": ["B"]},
+    ]}
+    monkeypatch.setattr(ops, "call_llm_direct", lambda **kw: "```json\n" + json.dumps(reply) + "\n```")
+    assert ops.auto_split_node(store, "user", mock_config, "test")
+    assert {node.data for node in store.get_children("user")} == {"A", "B"}
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai_compatible"])
+def test_reasoning_can_consume_extraction_cap(provider, mock_config, monkeypatch):
+    mock_config.llm_provider = provider
+
+    def stream_chat(model, messages, *, extra_options, **kw):
+        reason = "length" if extra_options["max_tokens"] - 700 < 100 else "stop"
+        meta = {"done_reason": reason} if provider == "ollama" else {"choices": [{"finish_reason": reason}]}
+        yield ChatEnd({"message": {"content": _facts(["Knows Ada"])}, **meta})
+
+    monkeypatch.setattr(ops, "get_llm_backend", lambda cfg: SimpleNamespace(stream_chat=stream_chat))
+    assert ops.extract_graph_memories("Ada", mock_config, "test") == [("user", "Knows Ada")]
+
+
+def test_compatible_picker_has_room_for_hidden_reasoning(store, mock_config, monkeypatch):
+    mock_config.llm_provider = "openai_compatible"
+    child = store.create_node(name="Music", description="Instruments", data="", parent_id="user")
+
+    def answer(*a, max_tokens, **kw):
+        return "1" if max_tokens > 700 else None
+
+    monkeypatch.setattr(ops, "get_llm_backend", lambda cfg: SimpleNamespace(direct=answer))
+    chosen = ops.find_best_node(store, "Plays cello", mock_config, "test", branch_root_id="user")
+    assert chosen == child.id

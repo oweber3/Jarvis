@@ -365,9 +365,8 @@ class TestShutdownBudget:
     def test_streamed_batches_are_separated(self, db, monkeypatch):
         streamed: list[str] = []
 
-        def fake_stream(cfg, system_prompt, user_content, *, on_token, **kwargs):
+        def fake_stream(cfg, system_prompt, user_content, **kwargs):
             text = json.dumps({"summary": f"Part {len(streamed)}.", "topics": ["a", "b", "c"]})
-            on_token(text)
             return text
 
         monkeypatch.setattr(conv, "_direct_llm", fake_stream)
@@ -375,7 +374,7 @@ class TestShutdownBudget:
 
         conv.update_daily_conversation_summary(db, chunks, _cfg(), on_token=streamed.append)
 
-        assert len(streamed) == 3 and streamed[1] == conv.DIARY_BATCH_SEPARATOR
+        assert streamed == ["Part 0.", conv.DIARY_BATCH_SEPARATOR, "Part 1."]
 
 
 try:

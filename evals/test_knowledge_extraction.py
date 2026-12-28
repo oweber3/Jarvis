@@ -57,6 +57,14 @@ class ExtractionTestCase:
 GOOD_EXTRACTION_CASES = [
     pytest.param(
         ExtractionTestCase(
+            summary="The user plays the cello.\\nTheir sister lives in Lisbon.\\nTheir dog is called Miso.",
+            should_extract_keywords=["cello", "Lisbon", "Miso"],
+            min_facts=3,
+        ),
+        id="Distinct facts across a multiline diary entry",
+    ),
+    pytest.param(
+        ExtractionTestCase(
             summary=(
                 "The user lives in York and teaches ceramics. Their dog is called Pepper. "
                 "They speak Icelandic. Their sister Bea lives in Bristol. "
