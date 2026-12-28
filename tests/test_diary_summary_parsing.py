@@ -196,3 +196,34 @@ def test_a_timeout_cannot_block_the_same_neighbours_on_every_pass(db, mock_confi
                                                timeout_sec=1, clock=lambda: clock[0])
     assert memory.get_pending_chunks() == ["User: stuck"]
     assert db.get_all_conversation_summaries()[0]["summary"] == "Saved neighbour"
+
+
+def test_viewer_uses_calendar_days_through_both_clock_changes():
+    import os
+    import shutil
+    import subprocess
+
+    pytest.importorskip("flask")
+    from desktop_app import memory_viewer
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is unavailable for the viewer date check")
+    page = memory_viewer.index()
+    formatter = page[page.index("function formatDate("):page.index("function renderMemories(")]
+    script = """
+        const NativeDate = Date;
+        let now;
+        global.Date = class extends NativeDate {
+            constructor(...args) { super(...(args.length ? args : [now])); }
+        };
+    """ + formatter + """
+        now = '2026-03-09T00:05:00';
+        console.log(formatDate('2026-03-08'));
+        now = '2026-11-01T23:55:00';
+        console.log(formatDate('2026-11-01'));
+        console.log(formatDate('2026-10-31'));
+    """
+    output = subprocess.check_output([node, "-e", script], text=True,
+                                     env={**os.environ, "TZ": "America/Chicago"}, timeout=10)
+    assert output.splitlines() == ["Yesterday", "Today", "Yesterday"]

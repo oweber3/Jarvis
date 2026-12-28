@@ -8,7 +8,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, NamedTuple, Optional, List, Tuple, Union, Callable
 from .db import Database
-from .diary_lock import diary_writer
+from .diary_lock import current_diary_row, diary_writer, graph_writer
 from .structured import decode_answer, structured_answer
 from .activity_log import private_sources as _private_sources
 from ..llm import Tier, get_embedding_backend, get_llm_backend, resolve_model
@@ -2096,27 +2096,19 @@ def update_diary_from_dialogue_memory(
             if not groups:
                 return None
 
-            def extract(day, summary):
-                try:
-                    _update_day_graph(db, day, summary, cfg, graph_picker_model,
-                                      thinking, timeout_sec, deadline, clock)
-                except Exception as exc:
-                    debug_log(f"Graph update failed ({type(exc).__name__})", "memory")
-
-            # With a shutdown deadline, give diary writes priority over extraction.
-            deferred = []
+            committed = []
             display = _summary_display(on_token)
             complete = True
             summary_id = None
             for day, batch in groups:
+                if deadline is not None and clock() >= deadline:
+                    complete = False
+                    break
 
                 def stored(start, stop, summary):
                     dialogue_memory.mark_batch_saved([ts for ts, _ in batch[start:stop]])
                     display(summary)
-                    if deadline is None:
-                        extract(day, summary)
-                    else:
-                        deferred.append((day, summary))
+                    committed.append((day, summary))
 
                 summary_id = _write_day(
                     db, day, [chunk for _, chunk in batch], cfg, source_app, timeout_sec,
@@ -2128,12 +2120,37 @@ def update_diary_from_dialogue_memory(
                 dialogue_memory.mark_saved_up_to(snapshot)
             else:
                 dialogue_memory.retry_pending_separately(snapshot)
-            for day, summary in deferred:
-                extract(day, summary)
-            return summary_id if complete else None
+            # All batches for one day share the final row version of this pass.
+            versions = {day: db.get_conversation_summary(day, source_app)
+                        for day in dict.fromkeys(day for day, _ in committed)}
+
+        if committed:
+            try:
+                _extract_committed(db, committed, versions, cfg, graph_picker_model, thinking,
+                                   timeout_sec, deadline, clock)
+            except Exception as exc:
+                debug_log(f"Graph update unavailable ({type(exc).__name__})", "memory")
+        return summary_id if complete else None
     except Exception as exc:
         debug_log(f"Diary update failed ({type(exc).__name__})", "memory")
         return None
+
+
+def _extract_committed(db, committed, versions, cfg, picker, thinking, timeout_sec, deadline, clock):
+    """Run outside the diary lock. A shutdown flush never waits for a busy graph."""
+    with graph_writer(db.db_path, db, 0 if deadline is not None else None) as acquired:
+        if not acquired:
+            return
+        for day, summary in committed:
+            if deadline is not None and clock() >= deadline:
+                break
+            try:
+                if not current_diary_row(db, versions[day]):
+                    debug_log("Skipping graph work for a removed or superseded diary row", "memory")
+                    continue
+                _update_day_graph(db, day, summary, cfg, picker, thinking, timeout_sec, deadline, clock)
+            except Exception as exc:
+                debug_log(f"Graph batch failed ({type(exc).__name__})", "memory")
 
 
 def _update_day_graph(db, day, summary, cfg, picker, thinking, timeout_sec, deadline, clock):

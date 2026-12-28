@@ -139,3 +139,123 @@ conv.update_daily_conversation_summary(
         assert db.get_all_conversation_summaries()[0]["summary"] == "Committed continued"
     finally:
         db.close()
+
+
+def test_shutdown_can_save_during_a_periodic_graph_update(tmp_path, mock_config, monkeypatch):
+    path = str(tmp_path / "shutdown.db")
+    db = Database(path)
+    memory = conv.DialogueMemory(inactivity_timeout=0)
+    memory.add_message("user", "first")
+    started, release = Event(), Event()
+    overlaps = []
+
+    def graph(**kwargs):
+        if started.is_set() and not release.is_set():
+            overlaps.append(kwargs["summary"])
+        started.set()
+        release.wait(5)
+        return GraphUpdateResult([], 0)
+
+    monkeypatch.setattr("jarvis.memory.graph_ops.update_graph_from_dialogue", graph)
+    monkeypatch.setattr(conv, "generate_conversation_summary",
+                        lambda chunks, previous, *a, **kw: ((previous or "") + chunks[0], "tag"))
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            periodic = pool.submit(conv.update_diary_from_dialogue_memory, db, memory, mock_config)
+            try:
+                assert started.wait(3)
+                memory.add_message("user", "second")
+                shutdown = pool.submit(conv.update_diary_from_dialogue_memory, db, memory, mock_config,
+                                       force=True, total_timeout_sec=0.5)
+                assert shutdown.result(timeout=1.5)
+                assert not memory.has_pending_chunks()
+                assert db.get_all_conversation_summaries()[0]["summary"] == "User: firstUser: second"
+                assert not overlaps
+            finally:
+                release.set()
+            assert periodic.result(timeout=3)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("busy_in", ["diary", "graph"])
+def test_busy_delete_returns_promptly_and_can_be_retried(tmp_path, mock_config, monkeypatch, busy_in):
+    pytest.importorskip("flask")
+    from desktop_app import memory_viewer
+
+    path = str(tmp_path / "busy.db")
+    db = Database(path)
+    memory = conv.DialogueMemory()
+    memory.add_message("user", "new")
+    day = datetime.now().date().isoformat()
+    sid = db.upsert_conversation_summary(day, "Old", "a")
+    monkeypatch.setattr(memory_viewer, "_get_db_path", lambda: path)
+    monkeypatch.setattr(memory_viewer, "_db_conn", None)
+    started, release = Event(), Event()
+
+    def block(phase):
+        if phase == busy_in:
+            started.set()
+            release.wait(5)
+
+    def summarise(*a, **kw):
+        block("diary")
+        return "Saved", "topic"
+
+    def graph(**kw):
+        block("graph")
+        return GraphUpdateResult([], 0)
+
+    monkeypatch.setattr(conv, "generate_conversation_summary", summarise)
+    monkeypatch.setattr("jarvis.memory.graph_ops.update_graph_from_dialogue", graph)
+    client = memory_viewer.app.test_client()
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            writer = pool.submit(conv.update_diary_from_dialogue_memory, db, memory, mock_config, force=True)
+            try:
+                assert started.wait(3)
+                response = pool.submit(client.delete, f"/api/memory/{sid}").result(timeout=1.5)
+                assert response.status_code == 409
+                assert "try again" in response.get_json()["error"].lower()
+                assert db.get_conversation_summary(day) is not None
+            finally:
+                release.set()
+            assert writer.result(timeout=3)
+        assert client.delete(f"/api/memory/{sid}").status_code == 200
+        assert db.get_conversation_summary(day) is None
+    finally:
+        memory_viewer.get_db().close()
+        db.close()
+
+
+def test_viewer_import_drops_snapshot_deleted_before_extraction(tmp_path, mock_config, monkeypatch):
+    pytest.importorskip("flask")
+    from desktop_app import memory_viewer
+    from jarvis.memory.graph import GraphMemoryStore
+
+    path = str(tmp_path / "gone.db")
+    db = Database(path)
+    store = GraphMemoryStore(path)
+    sid = db.upsert_conversation_summary("2024-01-01", "Deleted", "tag")
+    extracted = []
+
+    def graph(**kw):
+        extracted.append(kw["summary"])
+        return GraphUpdateResult([], 0)
+
+    monkeypatch.setattr("jarvis.config.load_settings", lambda: mock_config)
+    monkeypatch.setattr(memory_viewer, "_get_db_path", lambda: path)
+    monkeypatch.setattr(memory_viewer, "get_graph_store", lambda: store)
+    monkeypatch.setattr(memory_viewer, "_db_conn", None)
+    monkeypatch.setattr("jarvis.memory.graph_ops.update_graph_from_dialogue", graph)
+    client = memory_viewer.app.test_client()
+    try:
+        response = client.post("/api/graph/import-diary", buffered=False)
+        assert client.delete(f"/api/memory/{sid}").status_code == 200
+        assert b"complete" in response.get_data()
+        assert not extracted
+        assert not db.get_all_conversation_summaries()
+    finally:
+        memory_viewer.get_db().close()
+        store.close()
+        db.close()

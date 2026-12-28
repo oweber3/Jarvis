@@ -18,7 +18,7 @@ from flask import Flask, jsonify, request, Response
 from jarvis.config import load_settings
 from jarvis.debug import debug_log
 from jarvis.memory.db import delete_summary_rows
-from jarvis.memory.diary_lock import diary_writer
+from jarvis.memory.diary_lock import current_diary_row, diary_writer, graph_writer
 from jarvis.memory.graph import FIXED_BRANCH_IDS, GraphMemoryStore
 from jarvis.utils.local_guard import refusal
 
@@ -305,9 +305,17 @@ def delete_memory(memory_id: int) -> Response:
     try:
         # The summary goes with its search index entry and its stored embedding.
         path = conn.execute("PRAGMA database_list").fetchone()[2]
-        with diary_writer(path, conn):
-            deleted = delete_summary_rows(conn, memory_id)
-            conn.commit()
+        # A successful delete cannot race either a summary write or extraction.
+        # Never wait on graph work, which may involve many model requests.
+        busy = {"busy": True, "error": "Memory is busy. Please try again."}
+        with graph_writer(path, conn, 0) as graph_ready:
+            if not graph_ready:
+                return jsonify(busy), 409
+            with diary_writer(path, conn, 0.25) as diary_ready:
+                if not diary_ready:
+                    return jsonify(busy), 409
+                deleted = delete_summary_rows(conn, memory_id)
+                conn.commit()
 
         if deleted:
             return jsonify({"success": True, "message": "Memory deleted"})
@@ -556,20 +564,23 @@ def graph_import_diary() -> Response:
                 date_utc = row["date_utc"]
                 error_msg = None
 
+                facts_stored = 0
                 try:
-                    debug_log(f"graph import: processing {date_utc} ({len(summary_text)} chars)", "memory")
-                    result = update_graph_from_dialogue(
-                        store=store,
-                        summary=summary_text,
-                        cfg=settings,
-                        chat_model=resolve_model(settings, Tier.BACKGROUND),
-                        timeout_sec=settings.llm_chat_timeout_sec,
-                        thinking=getattr(settings, 'llm_thinking_enabled', False),
-                        date_utc=date_utc,
-                        picker_model=picker_model,
-                    )
-                    facts_stored = len(result.stored)
-                    total_facts += facts_stored
+                    with graph_writer(db_path, db):
+                        if current_diary_row(db, row):
+                            debug_log(f"graph import: processing {date_utc} ({len(summary_text)} chars)", "memory")
+                            result = update_graph_from_dialogue(
+                                store=store,
+                                summary=summary_text,
+                                cfg=settings,
+                                chat_model=resolve_model(settings, Tier.BACKGROUND),
+                                timeout_sec=settings.llm_chat_timeout_sec,
+                                thinking=getattr(settings, 'llm_thinking_enabled', False),
+                                date_utc=date_utc,
+                                picker_model=picker_model,
+                            )
+                            facts_stored = len(result.stored)
+                            total_facts += facts_stored
                 except Exception as e:
                     debug_log(f"graph import: failed for {date_utc} — {e}", "memory")
                     facts_stored = 0
@@ -2376,11 +2387,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
         function formatDate(dateStr) {
             const date = new Date(dateStr + 'T00:00:00');
             const now = new Date();
-            const diff = Math.floor((now - date) / (1000 * 60 * 60 * 24));
+            // Compare local calendar dates even when the clocks change.
+            const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+            const diff = (day(now) - day(date)) / 86400000;
 
             if (diff === 0) return 'Today';
             if (diff === 1) return 'Yesterday';
-            if (diff < 7) return `${diff} days ago`;
+            if (diff > 1 && diff < 7) return `${diff} days ago`;
 
             return date.toLocaleDateString('en-US', {
                 weekday: 'short',
@@ -2435,7 +2448,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                             showToast('Memory deleted', 'success');
                             loadStats();
                         } else {
-                            showToast('Failed to delete', 'error');
+                            showToast(result.busy ? 'Memory is busy. Please try again.' : 'Failed to delete', 'error');
                         }
                     }
                 });

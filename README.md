@@ -85,7 +85,7 @@ Pick the highest row that fits in your GPU memory next to Whisper. When a web se
 ## What you can do
 
 - **A third person in the room.** Bring Jarvis into an ongoing conversation with friends, talk through a problem aloud, or ask it to weigh in on a decision. “Jarvis, what do you think?” draws on the recent discussion, not just that one sentence.
-- **Remember beyond one session.** Search your local diary and knowledge graph. Jarvis groups new diary entries by the local day you spoke or typed. Browse what Jarvis has stored in the Memory Viewer.
+- **Remember beyond one session.** Search your local diary and knowledge graph. Jarvis groups new diary entries by the local day you spoke or typed. Browse what Jarvis has stored in the Memory Viewer. If a save is in progress, the viewer may ask you to retry a deletion.
 - **Lists and notes.** “Add milk and eggs to my shopping list”, “tick off the eggs”, “what's on my to-do list?”, “note that the wifi password is on the router”, “what notes did I take about the wifi?”. Any list name works. Kept in the local database; clearing or deleting a list and deleting a note are asked first.
 - **Run your Windows desktop by voice.** Apps, windows, files, settings, media and other apps' buttons, with routine actions done straight away and anything destructive asked first. See [Control your PC](#control-your-pc) for examples.
 - **Timers, alarms and reminders.** "Set a 10 minute pasta timer", "remind me at 2:30 to call the dentist", "wake me at 7". Several timers at once, reminders that survive a restart, and anything missed while Jarvis was off is announced when it starts. All local. See [configuration](docs/CONFIGURATION.md#timers-alarms-and-reminders).

@@ -21,6 +21,7 @@ from typing import Iterator, NamedTuple, Optional
 from ..debug import debug_log
 from ..llm import get_llm_backend
 from ..llm.ollama import REASONING_ALLOWANCE_TOKENS
+from .diary_lock import graph_writer
 from .structured import IncompleteAnswer, decode_answer, structured_answer
 from .graph import (
     BRANCH_DIRECTIVES,
@@ -1021,30 +1022,34 @@ def consolidate_all_populated_nodes(
     for node in all_nodes:
         if not is_populated_node(node):
             continue
-        before = len(_split_data_lines(node.data))
-        try:
-            result = merge_node_data(
-                store=store,
-                node_id=node.id,
-                new_facts=[],
-                cfg=cfg,
-                chat_model=chat_model,
-                timeout_sec=timeout_sec,
-                thinking=thinking,
-                picker_model=picker_model,
-                node=node,
-            )
-        except Exception as e:
-            debug_log(f"consolidate-all: failed for '{node.name}' — {e}", "memory")
-            result = MergeResult(success=False)
+        with graph_writer(store.db_path, store):
+            node = store.get_node(node.id)
+            if node is None or not is_populated_node(node):
+                continue
+            before = len(_split_data_lines(node.data))
+            try:
+                result = merge_node_data(
+                    store=store,
+                    node_id=node.id,
+                    new_facts=[],
+                    cfg=cfg,
+                    chat_model=chat_model,
+                    timeout_sec=timeout_sec,
+                    thinking=thinking,
+                    picker_model=picker_model,
+                    node=node,
+                )
+            except Exception as e:
+                debug_log(f"consolidate-all: failed for '{node.name}' — {e}", "memory")
+                result = MergeResult(success=False)
 
-        refreshed = store.get_node(node.id)
-        after = len(_split_data_lines(refreshed.data)) if refreshed else before
-        debug_log(
-            f"consolidate-all: '{node.name}' {before} → {after} lines "
-            f"(success={result.success})",
-            "memory",
-        )
+            refreshed = store.get_node(node.id)
+            after = len(_split_data_lines(refreshed.data)) if refreshed else before
+            debug_log(
+                f"consolidate-all: '{node.name}' {before} → {after} lines "
+                f"(success={result.success})",
+                "memory",
+            )
         yield (node.name, before, after)
 
 

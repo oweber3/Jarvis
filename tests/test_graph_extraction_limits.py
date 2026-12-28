@@ -190,3 +190,23 @@ def test_compatible_picker_has_room_for_hidden_reasoning(store, mock_config, mon
     monkeypatch.setattr(ops, "get_llm_backend", lambda cfg: SimpleNamespace(direct=answer))
     chosen = ops.find_best_node(store, "Plays cello", mock_config, "test", branch_root_id="user")
     assert chosen == child.id
+
+
+def test_unavailable_graph_batch_does_not_skip_later_commits(db, mock_config, monkeypatch):
+    memory = conv.DialogueMemory()
+    for i in range(conv.DIARY_BATCH_CHUNKS + 1):
+        memory.add_message("user", f"item {i}")
+    mock_config.embedding_model = ""
+    answers = iter([("First", "a"), ("Second", "b")])
+    monkeypatch.setattr(conv, "generate_conversation_summary", lambda *a, **kw: next(answers))
+    extracted = []
+
+    def graph(**kwargs):
+        if kwargs["summary"] == "First":
+            raise OSError()
+        extracted.append(kwargs["summary"])
+        return ops.GraphUpdateResult([], 0)
+
+    monkeypatch.setattr(ops, "update_graph_from_dialogue", graph)
+    assert conv.update_diary_from_dialogue_memory(db, memory, mock_config, force=True)
+    assert extracted == ["Second"]
