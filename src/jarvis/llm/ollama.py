@@ -161,7 +161,7 @@ class OllamaBackend(LLMBackend):
 
             self._apply_request_shape(payload)
             try:
-                data = self._direct_json(payload, timeout_sec, cancel)
+                data = self._post_json(self._chat_url, payload, timeout_sec, cancel)
             except requests.HTTPError as exc:
                 if exc.response is not None and exc.response.status_code == 400 and isinstance(think, str):
                     _REASONS_REGARDLESS[key] = False
@@ -395,13 +395,11 @@ class OllamaBackend(LLMBackend):
     ) -> Optional[List[float]]:
         """Embed ``text`` via Ollama's ``/api/embeddings``."""
         try:
-            resp = requests.post(
+            data = self._post_json(
                 f"{self._base_url}/api/embeddings",
-                json={"model": model, "prompt": text, "keep_alive": self._keep_alive},
-                timeout=timeout_sec,
+                {"model": model, "prompt": text, "keep_alive": self._keep_alive},
+                timeout_sec,
             )
-            resp.raise_for_status()
-            data = resp.json()
             vec = data.get("embedding")
             if isinstance(vec, list):
                 return [float(x) for x in vec]
@@ -415,10 +413,8 @@ class OllamaBackend(LLMBackend):
         if key in _VISION:
             return _VISION[key]
         try:
-            resp = requests.post(f"{self._base_url}/api/show", json={"model": chat_model},
-                                 timeout=_VISION_TIMEOUT_SEC)
-            resp.raise_for_status()
-            capabilities = resp.json().get("capabilities") or []
+            data = self._post_json(f"{self._base_url}/api/show", {"model": chat_model}, _VISION_TIMEOUT_SEC)
+            capabilities = data.get("capabilities") or []
         except Exception as exc:
             debug_log(f"model capabilities unavailable ({type(exc).__name__})", "llm")
             return False

@@ -365,10 +365,11 @@ class _QueuedTTS:
 
     def open_utterance(self, completion_callback: Optional[Callable[[], None]] = None,
                        duration_callback: Optional[Callable[[float], None]] = None,
-                       first_audio_callback: Optional[Callable[[], None]] = None) -> Utterance:
+                       first_audio_callback: Optional[Callable[[], None]] = None,
+                       *, cancel: Optional[threading.Event] = None) -> Utterance:
         reply = Utterance(self, completion_callback, duration_callback, first_audio_callback)
         with self._ready:
-            if not self.enabled or self._stopping:
+            if not self.enabled or self._stopping or (cancel is not None and cancel.is_set()):
                 reply._cancel()
                 return reply
             # Register before a potentially slow voice load so an interrupt reaches this reply too.
@@ -382,9 +383,10 @@ class _QueuedTTS:
 
     def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
               duration_callback: Optional[Callable[[float], None]] = None,
-              first_audio_callback: Optional[Callable[[], None]] = None) -> None:
+              first_audio_callback: Optional[Callable[[], None]] = None,
+              *, cancel: Optional[threading.Event] = None) -> None:
         if self.enabled and text.strip():
-            reply = self.open_utterance(completion_callback, duration_callback, first_audio_callback)
+            reply = self.open_utterance(completion_callback, duration_callback, first_audio_callback, cancel=cancel)
             try:
                 reply.append(text)
             finally:

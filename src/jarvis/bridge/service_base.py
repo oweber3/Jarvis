@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Generic, Mapping, TypeVar
 
 from ..debug import debug_log
+from ..llm.errors import RequestCancelled
 from ..reply.attachments import request_images, request_note
+from ..reply.cancellation import check_cancelled, current_cancel
 from ..tools.schema_validation import validate_arguments
 from ..tools.types import ToolImage
 from ..utils.redact import redact
@@ -197,6 +199,7 @@ class BridgeServiceBase(ABC, Generic[S, K]):
         cfg = self._runner.cfg
         tools = self._tools_provider(cfg)
         with self._lock:
+            check_cancelled()
             if self._closed:
                 return BridgeOutcome("cancelled", "Cancelled.", "cancelled")
             if cfg is not self._runner.cfg:
@@ -211,13 +214,16 @@ class BridgeServiceBase(ABC, Generic[S, K]):
         acquired = False
         try:
             while not (acquired := self._turn_lock.acquire(timeout=_SLICE_SEC)):
+                check_cancelled()
                 if self.broker.state_of(req.id) in TERMINAL:
                     return self._outcome(req)
             with self._lock:
                 if self._closed or self.broker.state_of(req.id) != State.QUEUED:
                     return self._outcome(req)
-                start = self._startup.submit(self._start, req, attachments)
+                check_cancelled()
+                start = self._startup.submit(self._start, req, attachments, current_cancel())
             while not start.done():
+                check_cancelled()
                 if self.broker.state_of(req.id) in TERMINAL:
                     start.cancel()
                     return self._outcome(req)
@@ -229,6 +235,10 @@ class BridgeServiceBase(ABC, Generic[S, K]):
                 return self._wait(req, session, db, quiet)
             finally:
                 self._collect_usage(session)
+        except RequestCancelled:
+            self.broker.cancel(req.id, "stop")
+            self._discard_confirmations([req.id])
+            raise
         finally:
             with self._lock:
                 self._inflight.discard(req.id)
@@ -238,7 +248,7 @@ class BridgeServiceBase(ABC, Generic[S, K]):
                 self._prestart()
                 self._turn_lock.release()
 
-    def _start(self, req: Request, attachments: tuple) -> S | None:
+    def _start(self, req: Request, attachments: tuple, cancel: threading.Event | None) -> S | None:
         """Own the session until the broker accepts its turn, even if the caller has already left."""
         session = None
         try:
@@ -254,6 +264,9 @@ class BridgeServiceBase(ABC, Generic[S, K]):
                 return None
             text = self._request_text(req, attachments)
             images = request_images(attachments)
+            if cancel is not None and cancel.is_set():
+                self.broker.cancel(req.id, "stop")
+                return None
             if self.broker.state_of(req.id) != State.SUBMITTED:
                 return None
             session.turn_id = self._start_turn(session, text, images)
@@ -286,11 +299,13 @@ class BridgeServiceBase(ABC, Generic[S, K]):
 
         def execute(call_id, envelope, thread_id, turn_id):
             nonlocal question
+            check_cancelled()
             data, question, images = self._runner.execute(req.id, call_id, envelope, thread_id, turn_id,
                                                            db, req.language, quiet, req.utterance)
             return data, images
 
         while self.broker.state_of(req.id) == State.ACTIVE:
+            check_cancelled()
             try:
                 result = self._poll(session, execute)
             except SessionFailure as exc:

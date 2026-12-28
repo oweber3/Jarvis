@@ -236,13 +236,11 @@ sequenceDiagram
 
 ### Stopping a reply
 
-A typed request can be stopped (the chat windows' Stop button, the orb). The daemon runs it inside `reply/cancellation.py`'s `cancel_scope`, whose event Stop sets. The engine then:
+Each voice, chat or phone request has its own Stop event in `cancel_scope`. Stop during a model call releases the shared query lock within one second, including during a blocked HTTP read. A stopped request starts no further model call, tool or routine step. It returns no answer, speaks nothing and adds neither the user's message nor an answer to dialogue memory. Only its own pending confirmation is discarded.
 
-- checks the signal before the planner, at the top of every turn, right after each model call and before each tool call; a Stop raises `RequestCancelled`, which `run_reply_engine` catches at the top of the request and returns `None`: nothing is delivered, spoken or added to the dialogue memory;
-- sends its chat calls through `LLMBackend.chat_cancellable`, so a model call in flight is dropped at once (`llm/llm.spec.md`, Cancelling a chat call) instead of running to its end;
-- cannot interrupt a tool that is already running, nor the short planner, router and enrichment calls: a Stop takes effect when they return, at the next check.
+The router, planner, step resolver, memory lookups, digests, tool model and chat model share the signal. The HTTP transport closes the connection on Stop. Codex and Claude check the same signal before submission, during the turn and before delivery.
 
-A request with no scope (voice) has no signal and behaves exactly as before. Background bridge replies (Codex, Claude) have their own cancel path (`bridge/bridge.spec.md`); on that route the engine checks the signal before handing the request to the bridge and again before delivering its answer, with the same outcome as above.
+An action already running finishes once on its query thread. The bounded worker pool lets it finish in the background after the lock is released. Its actual outcome still determines the journal and desktop referents. An unknown outcome is never treated as success or retried. A late stop or result cannot affect a later request.
 
 ### Notes
 - This document intentionally excludes ingestion specifics (voice/stdin, wake/hot-window, stop/echo), tool internals, and diary update scheduling. Those are documented separately.

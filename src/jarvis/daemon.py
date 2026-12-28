@@ -86,6 +86,10 @@ _diary_update_callbacks: dict = {
 # dialogue memory. Held for the duration of a single reply-engine run.
 _chat_query_lock = threading.Lock()
 
+# An owner Stop also reaches the current bridge and routine. Keep that short lookup and
+# cancellation together with respect to handing the query lock to the next request.
+query_handoff = threading.RLock()
+
 # Per-query cancellation flag for the text-chat path. Set by
 # ``cancel_active_chat_query`` (the chat window's Stop button), checked by the
 # chat worker after ``run_reply_engine`` returns so the reply is dropped
@@ -871,7 +875,8 @@ def query_lock():
     try:
         yield
     finally:
-        _chat_query_lock.release()
+        with query_handoff:
+            _chat_query_lock.release()
 
 
 def cancel_active_chat_query() -> None:
@@ -882,14 +887,16 @@ def cancel_active_chat_query() -> None:
     daemon shutdown): this does not stop the voice listener, save the diary,
     or close the database. Used by the chat window's Stop button.
     """
-    global _chat_cancel_event
-    if _chat_cancel_event is not None:
-        _chat_cancel_event.set()
-        debug_log("chat query cancellation requested", "chat")
     from .bridge import runtime as bridge_runtime
-    bridge_runtime.cancel_active_request("stop")
     from .routines import runner as routine_runner
-    routine_runner.stop_running()
+    with query_handoff:
+        event = _chat_cancel_event
+        routine_runner.stop_running()
+        if event is None:
+            bridge_runtime.cancel_active_request("stop")
+    if event is not None:
+        cancel_text_query(event)
+        debug_log("chat query cancellation requested", "chat")
 
 
 def cancel_text_query(event: threading.Event) -> None:
@@ -897,11 +904,13 @@ def cancel_text_query(event: threading.Event) -> None:
 
     ``cancel_active_chat_query`` is the owner's Stop: it also ends whatever else is running, a routine
     included. A voice satellite that gives up waiting may only end its own request."""
-    event.set()
-    if _chat_cancel_event is event:
-        # One query runs at a time, so the bridge's request is this one.
-        from .bridge import runtime as bridge_runtime
-        bridge_runtime.cancel_active_request("stop")
+    from .reply.cancellation import stop_request
+    stop_request(event)
+    # The worker can finish and a different request can acquire the lock while Stop wakes it.
+    with query_handoff:
+        if _chat_cancel_event is event:
+            from .bridge import runtime as bridge_runtime
+            bridge_runtime.cancel_active_request("stop")
 
 
 def submit_text_query(
@@ -1186,9 +1195,10 @@ def _start_text_query_worker(text: str, dm, cfg, db, *, callbacks: dict, use_ipc
             reply = None
         finally:
             global _chat_cancel_event
-            if _chat_cancel_event is cancel_event:
-                _chat_cancel_event = None
-            _chat_query_lock.release()
+            with query_handoff:
+                if _chat_cancel_event is cancel_event:
+                    _chat_cancel_event = None
+                _chat_query_lock.release()
         try:
             _notify_chat("complete", reply, callbacks=callbacks, use_ipc=use_ipc)
         except Exception as exc:
@@ -1249,10 +1259,11 @@ def toggle_manual_wake() -> None:
 
     A typed request in flight is cancelled instead of waking. A no-op while no listener is running.
     """
-    if _chat_cancel_event is not None:
-        debug_log("manual wake: stopping the typed request in progress", "jarvis")
-        cancel_active_chat_query()
-        return
+    with query_handoff:
+        if _chat_cancel_event is not None:
+            debug_log("manual wake: stopping the typed request in progress", "jarvis")
+            cancel_active_chat_query()
+            return
     listener = _global_voice_listener
     if listener is None:
         debug_log("manual wake ignored: no voice listener running", "jarvis")

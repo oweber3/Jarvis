@@ -153,7 +153,7 @@ class OpenAICompatibleBackend(LLMBackend):
             payload["max_tokens"] = max_tokens
 
         try:
-            data = self._direct_json(payload, timeout_sec, cancel)
+            data = self._post_json(self._chat_url, payload, timeout_sec, cancel)
 
             normalised = _normalise_response(data) if isinstance(data, dict) else None
             if normalised:
@@ -404,14 +404,7 @@ class OpenAICompatibleBackend(LLMBackend):
         timeout_sec: float = 15.0,
     ) -> Optional[List[float]]:
         try:
-            resp = requests.post(
-                f"{self._base_url}/embeddings",
-                json={"model": model, "input": text},
-                headers=self._headers(),
-                timeout=timeout_sec,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._post_json(f"{self._base_url}/embeddings", {"model": model, "input": text}, timeout_sec)
             arr = data.get("data") if isinstance(data, dict) else None
             if isinstance(arr, list) and arr and isinstance(arr[0], dict):
                 vec = arr[0].get("embedding")

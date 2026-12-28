@@ -556,11 +556,16 @@ def run_tool_with_retries(
     ``allowed_tools`` is a background bridge request's tool snapshot; a routine run by this call may use
     only those tools. Both, with the language and ``request_ref``, are visible to the tool for the
     duration of the call (``request_scope.current_call``)."""
+    from ..reply.cancellation import check_cancelled
+    check_cancelled()
     call = CallContext(language=language, quiet=quiet, request_ref=request_ref,
                        allowed_tools=None if allowed_tools is None else frozenset(allowed_tools))
     with tool_call(call):
-        return _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, redacted_text,
-                         max_retries, language, quiet, request_ref, silent, call)
+        result = _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, redacted_text,
+                           max_retries, language, quiet, request_ref, silent, call)
+        # Let an action finish and record its real outcome before stopping a routine or model loop.
+        check_cancelled()
+        return result
 
 
 def _record(name: str, tool_args, schema) -> None:
@@ -606,6 +611,7 @@ def _is_known_tool(raw_name: str, tool_obj, cfg) -> bool:
 def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, redacted_text, max_retries,
               language, quiet, request_ref, silent, call: CallContext) -> ToolExecutionResult:
     from dataclasses import replace
+    from ..reply.cancellation import check_cancelled, current_cancel, running_action
     from .confirmation import consume_run_grant
     # Normalize tool name to canonical camelCase
     raw_name = (tool_name or "").strip()
@@ -637,6 +643,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         language=language,
     )
 
+    check_cancelled()
     if safety_req.tier == SafetyTier.DENY:
         debug_log(f"Tool '{name}' denied by safety policy", "safety")
         _step(name, STATUS_DECLINED)
@@ -686,6 +693,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 "request_origin": request_origin(),
                 # Lets an external orchestrator find the confirmation it caused.
                 "request_ref": request_ref,
+                "cancel_event": current_cancel(),
                 # A bridge request's tool snapshot still bounds the call once it is approved.
                 "allowed_tools": call.allowed_tools,
             }
@@ -724,7 +732,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 error_message=None,
             )
 
-    with tool_call(replace(call, approval=approval)):
+    with tool_call(replace(call, approval=approval)), running_action():
         result = _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt,
                           redacted_text, max_retries, language, quiet or silent or policy is not None)
     if _is_known_tool(raw_name, tool_obj, cfg):
