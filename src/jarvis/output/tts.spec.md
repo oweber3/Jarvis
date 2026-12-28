@@ -37,9 +37,11 @@ All three engines expose `open_utterance(completion_callback=None, duration_call
 - `speak(text, ...)` takes the same callbacks, opens one utterance, appends the whole text and finishes it. Blank requests and a disabled engine stay silent and invoke no callbacks. Both entry points check the optional request Stop event under the queue lock before accepting speech.
 - `interrupt()` cancels the current and all waiting replies, including any waiting for a voice to load. Every utterance owns a cancellation signal that stays set. A later reply starts independently. `stop()` also wakes and retires the worker. If synthesis outlasts the bounded join, the engine accepts no more speech until that worker exits.
 
+`speaks_sentences` is true on every engine with `open_utterance`, so the listener can supply a local reply while the model writes it (`reply/streaming.spec.md`). `ready` tells whether the voice is loaded, so that opening an utterance does not wait for it.
+
 The first-audio callback runs once when playback starts. The duration callback reports the total length of synthesised audio once, including configured pauses and the PC lead-in, excluding time waiting for the producer or synthesiser. Completion runs once after playback ends or a non-cancellation failure closes the reply. Callbacks run outside queue and device locks. An interrupted reply cannot open the listener's follow-up window through completion.
 
-`utterance.spoken_text` records preprocessed submissions as their first samples reach an audible output. `get_last_spoken_text()` returns the text of the most recent utterance to reach an output. A new submission waiting in the synthesiser, the PC buffer or a cancelled queue contributes nothing. The unit of echo tracking is one append, including the single submission made by `speak`. There is no word alignment within a submission.
+`utterance.spoken_text` records preprocessed submissions as their first samples reach an audible output. `get_last_spoken_text()` returns the text of the most recent utterance to reach an output. A new submission waiting in the synthesiser, the PC buffer or a cancelled queue contributes nothing. The unit of echo tracking is one append, including the single submission made by `speak`. There is no word alignment within a submission. `utterance.timeline` pairs each of those submissions with the wall time its playback began, and `utterance.interrupted` tells whether the utterance was cancelled before it had played to its end.
 
 ## Engines
 

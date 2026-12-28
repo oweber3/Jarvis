@@ -503,8 +503,7 @@ def plan_query(
         )
         return []
     debug_log(
-        f"planner: {len(steps)} step(s) — "
-        + " | ".join(s[:60] for s in steps),
+        f"planner: {len(steps)} step(s)",
         "planning",
     )
     return steps
@@ -737,7 +736,7 @@ def resolve_next_tool_call(
     if fast is not None:
         debug_log(
             f"planner.resolve_next_tool_call: fast-parsed "
-            f"{fast[0]}({fast[1]!r}) without LLM",
+            f"{fast[0]} without LLM",
             "planning",
         )
         return fast
@@ -794,7 +793,7 @@ def resolve_next_tool_call(
     brace_end = trimmed.rfind("}")
     if brace_start == -1 or brace_end == -1 or brace_end <= brace_start:
         debug_log(
-            f"planner.resolve_next_tool_call: no JSON object in output: {trimmed!r}",
+            f"planner.resolve_next_tool_call: no JSON object in output ({len(trimmed)} characters)",
             "planning",
         )
         return None
@@ -803,7 +802,7 @@ def resolve_next_tool_call(
         obj = json.loads(candidate)
     except Exception as exc:
         debug_log(
-            f"planner.resolve_next_tool_call: JSON parse failed ({exc}) on {candidate!r}",
+            f"planner.resolve_next_tool_call: JSON parse failed ({type(exc).__name__})",
             "planning",
         )
         return None

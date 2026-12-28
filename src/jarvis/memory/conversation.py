@@ -758,6 +758,8 @@ class DialogueMemory:
         # Messages that stay in the hot window but are never summarised into the diary (private turns:
         # they quote an opt-in source), by timestamp, with the sources they quoted.
         self._diary_excluded: Dict[float, FrozenSet[str]] = {}
+        # The whole text of interrupted replies still held, by timestamp (``interrupt_message``).
+        self._interrupted: Dict[float, str] = {}
         # Whitespace-normalised text of messages kept out of the diary, with their sources. A restored
         # chat session arrives as plain role and content pairs, so privacy is matched on content (in
         # memory only).
@@ -840,8 +842,8 @@ class DialogueMemory:
         return now
 
     def add_message(self, role: str, content: str, *, diary: bool = True,
-                    private_sources: Iterable[str] = ()) -> None:
-        """Add a message to recent memory. Thread-safe.
+                    private_sources: Iterable[str] = ()) -> float:
+        """Add a message to recent memory and return its timestamp. Thread-safe.
 
         ``diary=False`` keeps the message in the conversation context but out of the diary: a private
         turn, which quoted ``private_sources`` (unknown when none is given).
@@ -856,6 +858,21 @@ class DialogueMemory:
                 while len(self._private_texts) > _PRIVATE_TEXTS_MAX:
                     self._private_texts.popitem(last=False)
             self._last_activity_time = timestamp
+            return timestamp
+
+    def interrupt_message(self, timestamp: float, content: str) -> None:
+        """Keep only ``content`` of a spoken reply that was cut short, so neither the next reply nor the diary
+        treats the rest as said. A mirror may already show the whole text, which ``take_back`` still matches."""
+        with self._lock:
+            for index, (ts, role, whole) in enumerate(self._messages):
+                if ts == timestamp:
+                    self._messages[index] = (ts, role, content.strip())
+                    self._interrupted[ts] = whole
+                    if ts in self._diary_excluded:
+                        self._private_texts[_private_key(content)] = self._diary_excluded[ts]
+                    break
+            for ts in self._interrupted.keys() - {message[0] for message in self._messages}:
+                del self._interrupted[ts]
 
     def keep_last_turns(self, count: int) -> None:
         """Keep the latest ``count`` turns in the reply context however old they are; 0 lets them go.
@@ -1079,8 +1096,8 @@ class DialogueMemory:
             held = self._messages
             if len(held) > len(chat_turns):
                 return None
-            for (_ts, role, content), (want_role, texts) in zip(held, chat_turns[len(chat_turns) - len(held):]):
-                if role != want_role or content not in texts:
+            for (ts, role, content), (want_role, texts) in zip(held, chat_turns[len(chat_turns) - len(held):]):
+                if role != want_role or not {content, self._interrupted.get(ts, content)} & set(texts):
                     return None
             before = TakenBack(0.0, tuple(self._messages), dict(self._diary_excluded), tuple(self._tool_turns),
                                OrderedDict(self._hot_cache), self._last_saved_timestamp, self._last_activity_time)

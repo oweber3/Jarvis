@@ -109,7 +109,7 @@ def test_without_a_listener_the_tts_engine_speaks_it(monkeypatch):
 def test_the_listener_speaks_announcements_through_its_reply_path():
     from jarvis.listening.listener import VoiceListener
     calls = []
-    fake = type("L", (), {"_is_engaged": lambda self: False, "_pending_replies": (),
+    fake = type("L", (), {"_is_engaged": lambda self: False, "_unspoken_replies": lambda self: False,
                           "_speak_reply": lambda self, text: calls.append(text)})()
     VoiceListener.speak_announcement(fake, "Your timer is done.")
     assert calls == ["Your timer is done."]

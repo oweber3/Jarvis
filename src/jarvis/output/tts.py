@@ -257,12 +257,23 @@ class Utterance:
         self._done = False
         self._cancelled = threading.Event()
         self._spoken: list[str] = []
+        self._heard_at: list[float] = []
         self._audio: Optional[_StreamedAudio] = None
 
     @property
     def spoken_text(self) -> str:
         """Preprocessed sentences whose playback has begun, also available after cancellation."""
         return " ".join(self._spoken)
+
+    @property
+    def timeline(self) -> list[tuple[float, str]]:
+        """When each sentence began to play (wall time) and its text, for locating an echo in the reply."""
+        return list(zip(self._heard_at, self._spoken))
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether the reply was cancelled before it had played to its end."""
+        return self._cancelled.is_set()
 
     def append(self, sentence: str) -> None:
         """Add one sentence without waiting for synthesis or playback."""
@@ -310,6 +321,7 @@ class Utterance:
             yield text
 
     def _heard(self, text: str) -> None:
+        self._heard_at.append(time.time())
         self._spoken.append(text)
         self._engine._last_spoken = self._spoken
 
@@ -327,6 +339,8 @@ class Utterance:
 
 class _QueuedTTS:
     """One speaking thread per engine. Queue membership and cancellation share one condition."""
+
+    speaks_sentences = True  # a reply can be supplied through ``open_utterance`` while it is still written
 
     def __init__(self, enabled: bool) -> None:
         self.enabled = enabled
@@ -451,6 +465,11 @@ class _QueuedTTS:
 
     def is_speaking(self) -> bool:
         return self._active is not None
+
+    @property
+    def ready(self) -> bool:
+        """The voice is loaded, so opening an utterance does not wait for it."""
+        return self.enabled and self._thread is not None
 
     def get_last_spoken_text(self) -> str:
         return " ".join(self._last_spoken)
