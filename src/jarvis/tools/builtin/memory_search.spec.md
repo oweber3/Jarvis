@@ -56,7 +56,8 @@ own recall path and does not offer this tool.
   have 600 ms. Use the middle passage if ranking is unavailable.
 - The caller waits at most two seconds for retrieval. Only one outstanding
   read is allowed. A timeout or busy reader returns an explicit error.
-  An absent graph leaves diary search available.
+  Stop releases the reader and propagates to the query thread, so the next
+  search can proceed. An absent graph leaves diary search available.
 
 ## Result
 

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-import time
 import threading
+import time
 from collections import Counter
 from concurrent.futures import Future
 from contextlib import closing
@@ -20,8 +20,8 @@ from ..reply.cancellation import cancel_scope, current_cancel
 from ..utils.redact import scrub_secrets
 from ..utils.vector_store import normalised
 from .db import keyword_groups
-from .vector_backfill import local_backend, request_warmup
 from .graph import GraphMemoryStore, normalise_fact
+from .vector_backfill import local_backend, request_warmup
 
 MAX_DIARY = 3
 MAX_FACTS = 2
@@ -199,7 +199,8 @@ def search(db, cfg, query: str, start: str, end: str, timeout: float) -> list[di
             # The cancellable embedding transport uses direct connections and refuses redirects.
             with cancel_scope(cancel):
                 hits = _lookup(db, cfg, query, start, end)
-        except Exception as exc:
+        except BaseException as exc:
+            # Forward Stop (RequestCancelled) to the query thread just like other failures.
             _SEARCH_SLOT.release()
             result.set_exception(exc)
         else:

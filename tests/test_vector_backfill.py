@@ -163,3 +163,38 @@ def test_cloud_listener_leaves_embedding_warmup_to_idle_worker(monkeypatch):
     for thread in listener._start_llm_warmup():
         thread.join(timeout=2)
     assert "embed" not in listener._llm_warmup_results
+
+
+def test_transport_cancellation_leaves_repair_ready_to_resume(diary, cfg, monkeypatch):
+    from jarvis.llm.errors import RequestCancelled
+    from jarvis.memory.vector_backfill import VectorBackfill
+
+    busy = threading.Event()
+    diary.upsert_conversation_summary("2026-01-01", "Mars")
+    def interrupt(text):
+        if text != "ping":
+            busy.set()
+            raise RequestCancelled()
+        return [1., 0.]
+    install(monkeypatch, interrupt)
+    repair = VectorBackfill(cfg, busy.is_set)
+    repair.run_batch()
+    assert not found(diary)
+    busy.clear()
+    install(monkeypatch, lambda text: [1., 0.])
+    repair.run_batch()
+    assert found(diary) == {"Mars"}
+
+
+def test_stop_during_query_embedding_releases_the_search_slot(diary, cfg, monkeypatch):
+    from jarvis.llm.errors import RequestCancelled
+    from jarvis.memory.search import search
+
+    diary.upsert_conversation_summary("2026-01-01", "Mars")
+    def interrupt(text):
+        raise RequestCancelled()
+    install(monkeypatch, interrupt)
+    with pytest.raises(RequestCancelled):
+        search(diary, cfg, "Mars", "2026-01-01", "2026-01-01", .5)
+    install(monkeypatch, lambda text: None)
+    assert search(diary, cfg, "Mars", "2026-01-01", "2026-01-01", 1)[0]["text"] == "Mars"

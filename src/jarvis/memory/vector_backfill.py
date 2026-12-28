@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from ..debug import debug_log
 from ..llm import get_embedding_backend
+from ..llm.errors import RequestCancelled
 from ..utils.local_guard import is_loopback_host
 from .db import pending_vectors, store_rebuilt_vector
 
@@ -75,6 +76,8 @@ class VectorBackfill:
             uri = Path(self.cfg.db_path).resolve().as_uri() + "?mode=rw"
             with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn, cancel_scope(self.pause):
                 return self._repair(conn)
+        except RequestCancelled:
+            return IDLE_SECONDS
         except Exception as exc:
             if self.pause.is_set():
                 return IDLE_SECONDS

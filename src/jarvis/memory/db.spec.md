@@ -59,7 +59,8 @@ connection's usual busy timeout applies again.
 
 After normal startup (outside the smoke test) a daemon worker checks every five
 seconds for missing or incompatible vectors. It runs in local mode or while the
-active bridge has permission to search memory. It pauses during a request. A
+active bridge has permission to search memory. A foreground request interrupts even a blocked
+embedding read. The worker resumes at the next idle pass. A
 separate SQLite connection and a stop signal keep inference out of startup and
 shutdown. Neither the daemon nor a search waits for a batch.
 
