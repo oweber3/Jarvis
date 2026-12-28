@@ -904,12 +904,15 @@ class VoiceListener(threading.Thread):
                         if (salvaged != text_lower
                                 and len(salvaged.split()) >= min_words):
                             debug_log("salvaged user speech after echo", "voice")
+                            preview = salvaged[:60] + ("..." if len(salvaged) > 60 else "")
+                            print(f'  ✂️ Stripped echo prefix, kept: "{preview}"', flush=True)
                             self._transcript_buffer.update_last_segment_text(salvaged)
                             # text_lower now carries the salvaged query — the rest
                             # of _process_transcript reads from this variable.
                             text_lower = salvaged
                         else:
                             debug_log(f"early echo rejection (score={echo_score})", "voice")
+                            self._show_echo(text_lower)
                             return
 
             if received_during_tts:
@@ -952,6 +955,7 @@ class VoiceListener(threading.Thread):
                     text_lower = salvaged
                 else:
                     debug_log("echo rejected during TTS", "echo")
+                    self._show_echo(text_lower)
                     return
 
         # Salvage user speech from merged echo+speech chunks.
@@ -1111,7 +1115,6 @@ class VoiceListener(threading.Thread):
             active_tts_overlapped=active_tts_overlapped, captured_tts_start_time=captured_tts_start_time,
             spoken=spoken, utterance_start_time=utterance_start_time,
             last_finish=same_context_finish, skip=skip_intent_judge_during_tts,
-            heard=text,
         )
         judge = self._intent_judge
         if not skip_intent_judge_during_tts and has_engagement_signal and judge is not None and judge.available:
@@ -1139,29 +1142,34 @@ class VoiceListener(threading.Thread):
                     self._prepare_reply(candidate)
             debug_log("intent judge submitted", "voice")
             return
-        decide(None, heard="")
+        decide(None, judged=False)
 
     def _apply_intent(self, intent_judgment, *, text_lower, could_be_hot_window, echo_reference,
                       engaged_here, received_during_tts, active_tts_overlapped, captured_tts_start_time,
-                      spoken, utterance_start_time, last_finish, skip, heard):
+                      spoken, utterance_start_time, last_finish, skip, judged=True):
         """Apply a verdict or the unavailable-judge fallback on the listener thread."""
         if self._early_reply is not None and (
             not intent_judgment or not intent_judgment.directed or intent_judgment.stop
             or intent_judgment.query != self._early_reply[0]
         ):
             self._cancel_early()
-        if heard:
-            self._show_heard(heard)
         if intent_judgment is None:
-            if not skip and could_be_hot_window:
-                debug_log("intent judge unavailable in the hot window", "voice")
-                if self._accept_hot_window_without_judge(text_lower, echo_reference):
+            if judged or (not skip and could_be_hot_window):
+                judge = self._intent_judge
+                reason = "not configured" if judge is None else getattr(judge, "last_failure_reason", "")
+                if not reason:
+                    reason = "no segments or unavailable" if judged else "backing off after an error"
+                print(f"  🧠 Intent judge: unavailable ({reason})", flush=True)
+                debug_log("intent judge unavailable, using fallback", "voice")
+                if could_be_hot_window and self._accept_hot_window_without_judge(text_lower, echo_reference):
                     return
         else:
             verdict = intent_judgment
             mode = "hot window" if could_be_hot_window else "wake word"
-            direction = "directed" if verdict.directed else "not directed"
-            print(f"  🧠 Intent ({mode}): {direction}", flush=True)
+            if verdict.directed:
+                print(f'  🧠 Intent ({mode}): directed → "{verdict.query or text_lower}"', flush=True)
+            else:
+                print(f"  🧠 Intent ({mode}): not directed ({verdict.reasoning})", flush=True)
             if verdict.stop and active_tts_overlapped:
                 self._stop_after_spoken_stop(captured_tts_start_time, spoken)
                 return
@@ -1188,17 +1196,22 @@ class VoiceListener(threading.Thread):
                                  and fuzz.partial_ratio(verdict.query.lower(), reference) < 70
                                  and fuzz.partial_ratio(verdict.query.lower(), text_lower) >= 70)):
                     debug_log("hot window echo confirmed", "voice")
+                    if directed:
+                        self._show_echo(text_lower)
                     self._end_own_engagement(engaged_here)
                     return
                 query = (verdict.query or "").strip() if directed else ""
                 if not directed:
-                    print("  🧠 Intent override: accepting hot window speech", flush=True)
+                    detail = " (mixed echo+speech)" if echo_claim else ""
+                    print(f"  🧠 Intent override: accepting hot window speech{detail}", flush=True)
                 self._begin_collection(query or text_lower, text_lower)
                 return
             has_wake = is_wake_word_detected(text_lower, name, aliases)
-            if directed and (self._wake_timestamp is not None or has_wake):
-                self._begin_collection(verdict.query or text_lower, text_lower)
-                return
+            if directed:
+                if self._wake_timestamp is not None or has_wake:
+                    self._begin_collection(verdict.query or text_lower, text_lower)
+                    return
+                print("  🧠 Intent override: no wake word found, ignoring", flush=True)
             # A small judge can reject speech addressed to Jarvis. A genuine
             # name still goes through the ordinary wake-word fallback below.
             if not verdict.directed and high and not echo_claim and not has_wake:
@@ -1227,6 +1240,9 @@ class VoiceListener(threading.Thread):
 
         self._end_own_engagement(engaged_here)
         debug_log("input ignored during TTS" if received_during_tts else "input ignored (no wake word)", "voice")
+        if received_during_tts:
+            preview = text_lower[:50] + ("..." if len(text_lower) > 50 else "")
+            print(f'  ⏳ Heard during TTS (waiting for hot window): "{preview}"', flush=True)
 
     def _handle_pending_confirmation(
         self, text_lower: str, utterance_start_time: float, utterance_end_time: float
@@ -1443,7 +1459,7 @@ class VoiceListener(threading.Thread):
         self._mark_turn("collection started")
         self._start_engagement()
         try:
-            print("\n✨ Working on it")
+            print(f"\n✨ Working on it: {self.state_manager.get_pending_query()}")
         except Exception:
             pass
 
@@ -1666,7 +1682,7 @@ class VoiceListener(threading.Thread):
                     low_confidence_events.append(LowConfidenceEvent(confidence, seg.text))
                 if confidence >= marginal_threshold and not private:
                     # Marginal confidence - show in log viewer (not debug)
-                    print(f"🔇 Low confidence ({confidence:.2f})", flush=True)
+                    print(f'🔇 Low confidence ({confidence:.2f}): "{seg.text.strip()[:50]}..."', flush=True)
                 else:
                     debug_log(f"segment filtered (confidence={confidence:.2f})", "voice")
                 continue
@@ -2383,7 +2399,7 @@ class VoiceListener(threading.Thread):
                 self._resolve_barge_in()
         while self._held_transcripts and self._judging is None:
             result, self._held_transcripts = self._held_transcripts[0], self._held_transcripts[1:]
-            self._handle_transcription_result(result)
+            self._handle_transcription_result(result, replay=True)
 
     def _stop_while_judging(self, result: _TranscriptionResult) -> bool:
         """Only a verified, addressed Stop or a genuine TTS interruption can overtake speech."""
@@ -2416,13 +2432,19 @@ class VoiceListener(threading.Thread):
         if not self.state_manager.is_collecting():
             self._end_engagement()
 
-    def _handle_transcription_result(self, result: _TranscriptionResult) -> None:
+    def _handle_transcription_result(self, result: _TranscriptionResult, *, replay: bool = False) -> None:
         """Process one transcript; a failure costs that utterance, never the listener loop."""
         try:
+            if not self._transcription_is_current(result.dictation_generation):
+                return
+            if not replay and result.text and result.text.strip():
+                separator = "" if self._first_utterance else f"\n{'─' * 50}"
+                self._first_utterance = False
+                print(f'{separator}\n📝 Heard: "{result.text}"', flush=True)
             if self._early_reply is not None and result.text:
                 self._cancel_early()
             if self._judging is not None:
-                if not self._transcription_is_current(result.dictation_generation) or self._stop_while_judging(result):
+                if self._stop_while_judging(result):
                     return
                 if len(self._held_transcripts) >= self._MAX_HELD_TRANSCRIPTS:
                     debug_log("intent backlog full, utterance discarded", "voice")
@@ -2576,14 +2598,11 @@ class VoiceListener(threading.Thread):
             voice_onset_time=getattr(result, "voice_onset_time", 0.0) or 0.0,
             speaker_accepted=getattr(result, "speaker_verdict", None) is Verdict.OWNER,
         )
-        if self._judging is None:
-            self._show_heard(text)
 
-    def _show_heard(self, text: str) -> None:
-        if getattr(sys.stdout, "isatty", lambda: False)():
-            separator = "" if self._first_utterance else f"\n{'─' * 50}"
-            self._first_utterance = False
-            print(f'{separator}\n📝 Heard: "{text}"', flush=True)
+    @staticmethod
+    def _show_echo(text: str) -> None:
+        preview = text[:50] + ("..." if len(text) > 50 else "")
+        print(f'  🔇 Heard (echo): "{preview}"', flush=True)
 
     def _audio_frames(self, buf):
         """Keep native-rate frame boundaries across arbitrary callback block sizes."""
@@ -3664,9 +3683,9 @@ class VoiceListener(threading.Thread):
                                 low_confidence_events.append(
                                     LowConfidenceEvent(confidence, seg.get("text", ""))
                                 )
-                            if confidence >= marginal_threshold:
-                                # Marginal confidence - show in log viewer (not debug)
-                                print(f"🔇 Low confidence ({confidence:.2f})", flush=True)
+                            if confidence >= marginal_threshold and not hints_enabled:
+                                preview = seg.get("text", "").strip()[:50]
+                                print(f'🔇 Low confidence ({confidence:.2f}): "{preview}..."', flush=True)
                             else:
                                 # Very low confidence - debug only
                                 debug_log(f"MLX segment filtered (confidence={confidence:.2f})", "voice")

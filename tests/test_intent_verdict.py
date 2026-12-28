@@ -79,7 +79,7 @@ def apply(text, hot, reference, verdict, start=20):
             verdict, text_lower=text, could_be_hot_window=hot, echo_reference=reference,
             engaged_here=False, received_during_tts=False, active_tts_overlapped=False,
             captured_tts_start_time=0, spoken=None, utterance_start_time=start,
-            last_finish=10, skip=False, heard="")
+            last_finish=10, skip=False)
         if listener.state_manager.is_collecting():
             return listener.state_manager.get_pending_query()
     finally:

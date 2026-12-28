@@ -130,7 +130,8 @@ def test_cloud_tool_waits_for_approval_and_rejection_discards_the_first_turn(voi
     time.sleep(.06)
     assert not cloud.executor.calls
     unchanged(voice)
-    assert QUERY not in output.getvalue() and ANSWER not in output.getvalue()
+    assert output.getvalue().count(f'📝 Heard: "Jarvis, {QUERY}"') == 1
+    assert "Working on it" not in output.getvalue() and ANSWER not in output.getvalue()
     voice.release.set()
     if approve:
         until(voice, lambda: voice.tts.speak.called)

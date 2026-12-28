@@ -211,7 +211,7 @@ Wake word detection operates on the rolling transcript buffer. When Whisper prod
 
 One worker runs one cancellable judgement at a time. The listener keeps processing audio and holds up to eight later transcripts in speech order. It warns and drops excess transcripts. Only the listener applies verdicts and resumes collection, including speech heard during judgement. A spoken Stop during playback or an addressed Stop bypasses this queue. Stop, the manual toggle, dictation and shutdown cancel pending judgement and discard queued speech and late verdicts.
 
-Only an interactive terminal shows the `Heard:` transcript. Redirected output and listening diagnostics omit speech, extracted queries and judge reasoning.
+The console and desktop log window show one `📝 Heard:` line per non-empty current transcript, before judgement, including speech held in the queue. It marks the start of a voice turn for issue-report filtering. Console feedback includes echo and marginal-confidence previews, the intent decision or unavailability reason, and the collected query. Private hints suppress marginal-confidence previews. Debug logs omit transcripts, queries and judge reasoning.
 
 A new PC voice request beginning with a literal wake word or alias may start one reply while the judge decides. It needs request text, no playback, collection, further speech or busy reply, and either disabled speaker verification or an accepted owner. Bare wakes, Stop phrases, fast commands, shared speakers and unaddressed follow-ups never start one. A negative judgement cancels preparation. The ordinary wake-word fallback still accepts a request addressed to Jarvis, including when judgement fails or times out.
 

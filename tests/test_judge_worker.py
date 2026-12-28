@@ -147,7 +147,7 @@ def test_configured_aliases_do_not_turn_ordinary_words_into_a_wake():
 
 
 @pytest.mark.parametrize("terminal", [False, True])
-def test_only_interactive_heard_line_can_include_transcript(monkeypatch, terminal):
+def test_console_shows_the_turn_but_debug_and_issue_reports_omit_its_content(monkeypatch, terminal):
     import sys
     from types import SimpleNamespace
 
@@ -169,8 +169,13 @@ def test_only_interactive_heard_line_can_include_transcript(monkeypatch, termina
         until(listener, listener.state_manager.is_collecting)
         listener.state_manager.clear_collection()
         assert secret not in saved.getvalue()
-        assert [line for line in output.getvalue().splitlines() if secret in line] == (
-            [f'📝 Heard: "jarvis {secret}"'] if terminal else [])
+        from desktop_app.report_filter import report_safe_log
+        console = output.getvalue()
+        assert console.count("📝 Heard:") == 1
+        assert f'📝 Heard: "jarvis {secret}"' in console
+        assert f'Intent (wake word): directed → "{secret}"' in console
+        assert f"Working on it: {secret}" in console
+        assert secret not in report_safe_log(console)
     finally:
         listener.stop()
 
@@ -206,5 +211,30 @@ def test_stop_closes_a_stalled_judge_connection(model, monkeypatch):
         hear(listener, "jarvis stop")
         assert model.disconnected.wait(.3)
         assert listener._intent_judge.available
+    finally:
+        listener.stop()
+
+
+def test_console_shows_each_transcript_once_before_judgement_including_stop(blocked, capsys):
+    voice, started, *_ = blocked
+    hear(voice, "jarvis explain the seasons")
+    assert started.wait(1)
+    hear(voice, "jarvis stop")
+    assert [line for line in capsys.readouterr().out.splitlines() if "Heard:" in line] == [
+        '📝 Heard: "jarvis explain the seasons"', '📝 Heard: "jarvis stop"']
+
+
+def test_console_shows_unavailable_reason_and_detected_echo(capsys):
+    listener, tts = _create_listener()
+    judge = _install_intent_judge(listener, None)
+    judge.last_failure_reason = "no response from backend"
+    try:
+        hear(listener, "jarvis explain seasons")
+        until(listener, listener.state_manager.is_collecting)
+        assert "Intent judge: unavailable (no response from backend)" in capsys.readouterr().out
+        listener.track_tts_start("this text is a spoken answer")
+        tts.is_speaking.return_value = True
+        hear(listener, "this text is a spoken answer", during=True)
+        assert 'Heard (echo): "this text is a spoken answer"' in capsys.readouterr().out
     finally:
         listener.stop()
