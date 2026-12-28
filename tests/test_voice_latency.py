@@ -79,7 +79,7 @@ def fake_audio(monkeypatch):
 
 
 def make_tts(voice):
-    tts = PiperTTS(enabled=True)
+    tts = PiperTTS(enabled=True, sentence_silence=0)
     tts._voice = voice
     tts._sample_rate = voice.config.sample_rate
     tts._initialized = True
