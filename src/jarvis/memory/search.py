@@ -9,14 +9,12 @@ from concurrent.futures import Future
 from contextlib import closing
 from datetime import datetime
 from heapq import nlargest
-from urllib.parse import urlsplit
 
 from ..debug import debug_log
-from ..llm import get_embedding_backend
 from ..reply.cancellation import cancel_scope, current_cancel
-from ..utils.local_guard import is_loopback_host
 from ..utils.redact import redact
 from .db import keyword_groups
+from .vector_backfill import local_backend, request_warmup
 from .graph import GraphMemoryStore, normalise_fact
 
 MAX_DIARY = 3
@@ -31,10 +29,12 @@ def _embedding(cfg, query: str):
     if not getattr(cfg, "embedding_model", ""):
         return None
     try:
-        backend = get_embedding_backend(cfg)
-        address = urlsplit(backend.base_url)
-        if address.scheme in ("http", "https") and is_loopback_host(address.hostname):
-            return backend.embed(query, cfg.embedding_model, timeout_sec=0.75)
+        backend = local_backend(cfg)
+        if backend is not None:
+            vector = backend.embed(query, cfg.embedding_model, timeout_sec=0.75)
+            if not vector:
+                request_warmup()
+            return vector
     except Exception as exc:
         debug_log(f"Local memory embedding unavailable ({type(exc).__name__})", "memory")
     return None

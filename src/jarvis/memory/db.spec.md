@@ -55,6 +55,27 @@ logged, the database opens as it is, and the repair runs at the next open. The
 repair waits at most 250 ms for another connection's lock, then the
 connection's usual busy timeout applies again.
 
+## Idle vector repair
+
+After normal startup (outside the smoke test) a daemon worker checks every five
+seconds for missing or incompatible vectors. It runs in local mode or while the
+active bridge has permission to search memory. It pauses during a request. A
+separate SQLite connection and a stop signal keep inference out of startup and
+shutdown. Neither the daemon nor a search waits for a batch.
+
+- Only the configured embedding backend on loopback is eligible. The direct
+  transport refuses redirects. One synthetic `ping` measures the dimension for
+  a non-empty diary. A cold search miss requests another probe when idle.
+  Low-power mode skips speculative probes when there are no missing, stale
+  version or wrong-model rows.
+- Each batch reads up to four summaries whose model, dimension or version is
+  wrong or whose vector is absent. Embed the summary and topics with a 15 s
+  limit per call, without holding a database lock. A conditional write checks
+  both fields again and commits just that row. An edit or deletion wins.
+- The labelled rows are the checkpoints. Interruptions require no cursor file.
+  Provider failures delay the next attempt by 60 seconds, silently. Text search
+  stays available throughout. No periodic requests keep a warm model resident.
+
 ## Activity sessions
 
 The opt-in activity log keeps its `activity_sessions` table in the same SQLite

@@ -253,6 +253,8 @@ The tray shows which mode is active, and the orb and chat window show a small ba
 
 **Diary, Remembered Facts and Meal Log** is off by default for each mode. In **Settings → Cloud Modes** choose Codex (OpenAI) or Claude (Anthropic), or open **Settings → API Replies** for your chosen API provider. Turning the switch on lets that recipient search diary summaries and remembered facts and use the meal log. Jarvis sends redacted matches and meal tool results on request. It never uploads the database or search vectors. Saving a change takes effect from the next request, including from web chat and a paired phone. Shared speakers cannot search your memory.
 
+Jarvis can search by words while it rebuilds missing diary embeddings on this PC. It does this in small batches while idle, in local mode or when the active provider has memory permission.
+
 ### API mode (optional)
 
 **API mode sends requests to your chosen provider. The provider bills you separately from a ChatGPT or Claude plan.** By default it receives accepted requests, permitted context, attachments and the results of tools it calls. Speech recognition stays on your PC. Fast commands still run locally.

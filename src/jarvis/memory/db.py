@@ -103,6 +103,29 @@ def delete_summary_rows(conn: sqlite3.Connection, summary_id: int) -> bool:
     return cur.rowcount > 0
 
 
+def pending_vectors(conn, model: str, dimension: int | None, limit: int):
+    """Rows still missing a compatible embedding, with no cursor held during inference."""
+    from ..utils.vector_store import VECTOR_VERSION
+    return conn.execute("""
+        SELECT s.id, s.summary, s.topics FROM conversation_summaries s
+        LEFT JOIN diary_vectors v ON v.summary_id = s.id
+        WHERE v.summary_id IS NULL OR v.model != ? OR v.version != ? OR v.dimension != ?
+        ORDER BY s.id LIMIT ?
+    """, (model, VECTOR_VERSION, dimension, limit)).fetchall()
+
+
+def store_rebuilt_vector(conn, row, model: str, values: Sequence[float]) -> bool:
+    """The text check and write are one statement, including against edits from other connections."""
+    from ..utils.vector_store import VECTOR_VERSION, normalised
+    vector = normalised(values)
+    with conn:
+        return bool(conn.execute("""
+            INSERT OR REPLACE INTO diary_vectors(summary_id, model, dimension, version, vector)
+            SELECT id, ?, ?, ?, ? FROM conversation_summaries
+            WHERE id = ? AND summary = ? AND topics IS ?
+        """, (model, vector.size, VECTOR_VERSION, vector.tobytes(), *row)).rowcount)
+
+
 def keyword_groups(raw: str) -> list[list[str]]:
     """Quote every Unicode token. Only an interior FTS OR separates alternatives."""
     tokens = re.findall(r"[^\W_]+", raw)[:64]
