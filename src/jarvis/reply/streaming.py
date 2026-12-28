@@ -123,11 +123,6 @@ def without_reasoning_block(text: str) -> str:
     return text
 
 
-def contains_protocol(text: str) -> bool:
-    """Tool, reasoning or model control text is never a spoken answer."""
-    return bool(_PROTOCOL.search(text))
-
-
 class Speech(Protocol):
     """The voice of one reply, opened by its first sentence. Supplied by the listener."""
 
@@ -155,6 +150,7 @@ class VoiceReply:
         self._taken = 0  # characters of the response handed to speech or passed over
         self._held = True  # nothing more is spoken until the response is complete
         self._names: tuple = ()
+        self._structured = False
         self._rest: Optional[str] = None  # what is left to say of an answer already begun
         self._list_number = 0
         self._closed = False
@@ -167,10 +163,11 @@ class VoiceReply:
 
     # -- while the model writes -------------------------------------------------
 
-    def stream(self, tool_names: Collection[str]) -> Callable[[str], None]:
+    def stream(self, tool_names: Collection[str], *, structured: bool = False) -> Callable[[str], None]:
         """Start listening to a response that is the answer once it begins with prose."""
         self._raw, self._taken, self._held = "", 0, False
         self._names = tuple(tool_names)
+        self._structured = structured
         return self._add
 
     def _add(self, text: str) -> None:
@@ -187,7 +184,7 @@ class VoiceReply:
             if end is None:
                 return
             unit = self._raw[self._taken:end]
-            if contains_protocol(unit):
+            if _PROTOCOL.search(unit):
                 self._held = True
                 debug_log("streamed reply: tool or control text withheld", "voice")
                 return
@@ -196,7 +193,7 @@ class VoiceReply:
 
     def _starts_as_prose(self) -> bool:
         """Hold a response that opens like data, a tool call or reasoning until it is complete."""
-        if self._taken == 0 and _may_start_reasoning(self._raw):
+        if not self._structured and self._taken == 0 and _may_start_reasoning(self._raw):
             found = _REASONING.match(self._raw)
             if found is None:
                 return False
@@ -223,9 +220,13 @@ class VoiceReply:
     def settle(self, content: str, lookup_dropped: bool = False) -> str:
         """The delivered text of an answer that has begun. Raises when the response turned out malformed."""
         self._raw = content
+        if self._structured:
+            # Literal control tags can be the topic of a validated reply. They only delay early speech.
+            self._rest = scrub_secrets(content[self._taken:])
+            return scrub_secrets(content).strip()
         end = self._taken
         for unit in split_units(content[self._taken:]):
-            if contains_protocol(unit):
+            if _PROTOCOL.search(unit):
                 debug_log("streamed reply: tool or control text dropped", "voice")
                 break
             end += len(unit)

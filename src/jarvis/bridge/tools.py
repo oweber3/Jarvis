@@ -164,10 +164,12 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
     return snapshot
 
 
-def unique_fields(pairs: list) -> dict:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate JSON key")
+def _answer_fields(pairs: list) -> Optional[dict]:
+    fields = {}
+    for key, value in pairs:
+        if key in ("status", "reply") and key in fields:
+            return None
+        fields[key] = value
     return fields
 
 
@@ -179,12 +181,10 @@ def parse_answer(text: Any, log_tag: str = "bridge") -> Optional[Tuple[Any, Any]
         if not text:
             return None
         try:
-            data = json.loads(text, object_pairs_hook=unique_fields)
+            data = json.loads(text, object_pairs_hook=_answer_fields)
         except (TypeError, ValueError, RecursionError):
             debug_log("final message is not the answer object", log_tag)
             return None
-    if not isinstance(data, dict) or data.keys() != ANSWER_SCHEMA["properties"].keys():
-        return None
-    if not isinstance(data["reply"], str) or any(0xD800 <= ord(c) <= 0xDFFF for c in data["reply"]):
+    if not isinstance(data, dict):
         return None
     return data.get("status"), data.get("reply")

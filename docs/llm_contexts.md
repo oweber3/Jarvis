@@ -22,7 +22,7 @@ By default #2 finishes before the listener starts the reply engine or acquires t
 
 ### PC speech from #0b, #0c and #1
 
-`speak_replies_early` (default on) allows the query thread to pass sentences to `VoiceReply` after dispatch. The local gate is described in #1. For #0b and #0c, [the bridge reader](../src/jarvis/bridge/bridge.spec.md#delivery) accepts only a status-first completed reply from an identified answer, up to the 2000-character reply limit. It uses the same sentence boundaries, secret scrubbing, one utterance and interrupted history as #1. A conflicting final answer, another message or a later tool ends speech with a failure notice. No further action runs. Off waits for the whole answer. #0d always waits for the final tool and key checks. No prompt or extra call is involved.
+`speak_replies_early` (default on) allows the query thread to pass sentences to `VoiceReply` after dispatch. The local gate is described in #1. For #0b and #0c, [the bridge reader](../src/jarvis/bridge/bridge.spec.md#delivery) accepts only a status-first completed reply from an identified answer, up to the 2000-character reply limit. It uses the same sentence boundaries, secret scrubbing, one utterance and interrupted history as #1. After speech begins, a gap, later message, repeated draft or suspected control text leaves the rest to the validated answer. Extra fields are ignored and literal tags in the final reply are preserved. An invalid or conflicting final answer, provider failure, timeout or a later `jarvis_execute` call ends speech with a failure notice. No further action runs. Off waits for the whole answer. #0d always waits for the final tool and key checks. No prompt or extra call is involved.
 
 ### Long-term memory for #0b, #0c and #0d
 

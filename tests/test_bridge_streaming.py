@@ -52,6 +52,23 @@ def test_duplicate_keys_are_not_a_valid_final_answer():
     assert parse_answer('{"status":"completed","reply":"One.","repl\\u0079":"Two."}') is None
 
 
+@pytest.mark.parametrize("mode", ["api", "codex", "claude"])
+def test_only_answer_fields_matter_to_delivery(mode):
+    answer = {"status": "completed", "reply": ANSWER, "confidence": 1, "extra": {"reply": "ignore"}}
+    for value in (answer, json.dumps(answer)):
+        assert parse_answer(value, mode) == ("completed", ANSWER)
+
+
+def test_unrelated_duplicate_field_does_not_close_a_claude_session():
+    from jarvis.claude_bridge.cli import ClaudeSession
+
+    session = ClaudeSession("fake", [], session_id="session")
+    session._dispatch(b'{"type":"system","extra":1,"extra":2}')
+    session._dispatch(b'{"type":"result","structured_output":{"status":"completed","reply":"Done."}}')
+    assert session.poll_event(0)["type"] == "system"
+    assert session.poll_event(0)["type"] == "result"
+
+
 def test_setting_defaults_on_and_can_be_disabled():
     from desktop_app.settings_window import FIELD_METADATA
 
@@ -137,15 +154,15 @@ def test_first_sentence_precedes_completion_and_final_tail_wins(turn, cloud):
     assert not turn.model.calls
 
 
-@pytest.mark.parametrize("change", ["failure", "different", "tool", "another", "question"])
+@pytest.mark.parametrize("change", ["failure", "different", "tool", "question", "timeout"])
 def test_after_speech_a_failed_or_replaced_answer_breaks_off_once(turn, cloud, change):
     def after(model):
         if change == "failure":
             (model.server if hasattr(model, "server") else model.session).die()
         elif change == "tool":
             model.execute("one", {}, timeout=1)
-        elif change == "another":
-            start(model)
+        elif change == "timeout":
+            cloud.now += 100
             finish(model)
         elif change == "question":
             finish(model, status="needs_user_input")
@@ -160,6 +177,57 @@ def test_after_speech_a_failed_or_replaced_answer_breaks_off_once(turn, cloud, c
     assert turn.tts.text == expected
     assert turn.history == [("user", QUERY), ("assistant", expected)]
     assert not cloud.executor.calls and len(cloud.models) == 1 and not turn.model.calls
+
+
+@pytest.mark.parametrize("event", ["message", "prose", "repeat", "gap", "extras", "conflict"])
+def test_later_output_waits_for_the_validated_final_answer(turn, cloud, event):
+    draft = json.dumps({"status": "completed", "reply": ANSWER})
+    final = {"status": "completed", "reply": ANSWER if event != "conflict" else "Changed."}
+    if event == "extras":
+        final["confidence"] = 1
+
+    def script(model):
+        start(model)
+        delta(model, draft[:-2])
+        if event == "extras":
+            delta(model, '","confidence":1}')
+        elif event == "gap":
+            if hasattr(model, "server"):
+                model.server.events.put({"generation": model.server.generation, "kind": "stream_gap"})
+            else:
+                model.session.events.put({"kind": "stream_gap"})
+        elif hasattr(model, "server"):
+            codex(model, "item/completed", item={"type": "agentMessage", "id": "out", "text": draft})
+            phase = "commentary" if event == "prose" else "final_answer"
+            codex(model, "item/started", item={"type": "agentMessage", "phase": phase, "id": "next"})
+            codex(model, "item/agentMessage/delta", itemId="next",
+                  delta=draft if event == "repeat" else "Checking the result. More text.")
+        elif event == "prose":
+            claude(model, "content_block_start", index=2, content_block={"type": "text"})
+            claude(model, "content_block_delta", index=2, delta={"type": "text_delta", "text": "Checking."})
+        elif event == "repeat":
+            start(model)
+            delta(model, draft)
+        else:
+            claude(model, "message_start", message={"id": "other"})
+            model.session.message({"type": "assistant", "message": {"content": [{"type": "text", "text": "Echo."}]}})
+        delta(model, " Do not speak this. More")
+        cloud.gate.pause("writing")
+        if hasattr(model, "server"):
+            model.say(json.dumps(final))
+        else:
+            model.result(structured=final)
+
+    cloud.script = script
+    turn.ask(wait=False)
+    assert cloud.gate.entered.wait(3)
+    assert _wait_until(lambda: turn.tts.heard)
+    assert not _wait_until(lambda: turn.tts.text != FIRST, .08)
+    cloud.gate.release.set()
+    turn.settle()
+    expected = ANSWER if event != "conflict" else f"{FIRST} {BROKE_OFF}"
+    assert turn.tts.text == expected and turn.tts.replies == 1
+    assert turn.history == [("user", QUERY), ("assistant", expected)]
 
 
 @pytest.mark.parametrize("stop", ["stop", "barge", "shutdown"])
@@ -356,11 +424,26 @@ def test_shutdown_after_storage_cuts_off_queued_speech(turn, cloud):
     assert turn.history[-1] == ("assistant", f"{FIRST} {INTERRUPTED}")
 
 
-def test_control_text_in_a_held_answer_never_reaches_the_voice(turn, cloud):
-    cloud.script = lambda model: finish(model, "<think>Do not read this.</think> " + ANSWER)
+@pytest.mark.parametrize("early", [False, True])
+def test_held_answer_can_discuss_control_tags(turn, cloud, early):
+    turn.listener.cfg.speak_replies_early = early
+    answer = "Use the <think> tag in the prompt."
+    cloud.script = lambda model: finish(model, answer)
     turn.ask()
-    assert "Do not read this" not in turn.tts.text
-    assert "Do not read this" not in str(turn.history)
+    assert "tag in the prompt" in turn.tts.text
+    assert turn.history[-1] == ("assistant", answer)
+
+
+@pytest.mark.parametrize("tail", ["Use the <think> tag in the prompt.", "The field is tool_calls: a list."])
+def test_suspicious_unit_waits_for_validation_then_completes_normally(turn, cloud, tail):
+    reply = FIRST + " " + tail + " More details."
+    begin(turn, cloud, text=reply, after=lambda model: finish(model, reply))
+    assert _wait_until(lambda: turn.tts.heard)
+    assert turn.tts.text == FIRST
+    cloud.gate.release.set()
+    turn.settle()
+    assert turn.tts.text.startswith(FIRST) and turn.tts.text.endswith("More details.")
+    assert turn.history[-1] == ("assistant", reply)
 
 
 def test_nonempty_start_cannot_turn_embedded_json_into_speech(turn, cloud):
@@ -394,6 +477,27 @@ def test_codex_commentary_remains_commentary_if_completion_omits_phase(turn, mon
     try:
         turn.ask()
         assert turn.tts.text == ANSWER
+    finally:
+        bridge.service.close()
+
+
+def test_unmarked_codex_prose_after_a_completed_answer_does_not_replace_speech(turn, monkeypatch):
+    bridge = Bridge("codex")
+    monkeypatch.setattr(modes, "active_mode", lambda: "codex")
+    monkeypatch.setattr(runtime, "get_service", lambda: bridge.service)
+
+    def script(model):
+        wire = json.dumps({"status": "completed", "reply": ANSWER})
+        start(model)
+        delta(model, wire)
+        codex(model, "item/completed", item={"id": "out", "type": "agentMessage", "text": wire})
+        model.say("Additional prose.", phase=None)
+
+    bridge.script = script
+    try:
+        turn.ask()
+        assert turn.tts.text == ANSWER
+        assert turn.history == [("user", QUERY), ("assistant", ANSWER)]
     finally:
         bridge.service.close()
 

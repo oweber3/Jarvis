@@ -10,11 +10,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Generic, Mapping, TypeVar
 
 from ..debug import debug_log
-from ..llm.backend import StreamError
 from ..llm.errors import RequestCancelled
 from ..reply.attachments import request_images, request_note
 from ..reply.cancellation import EarlyReply, check_cancelled, current_cancel, wait_for_approval
-from ..reply.streaming import VoiceReply, contains_protocol
+from ..reply.streaming import VoiceReply
 from ..tools.schema_validation import validate_arguments
 from ..tools.types import ToolImage
 from ..utils.redact import redact
@@ -134,8 +133,11 @@ class BridgeServiceBase(ABC, Generic[S, K]):
     @staticmethod
     def _stream_gap(session: S) -> None:
         if session.stream:
-            session.stream.replace()  # fail if speech has begun, otherwise wait for the whole answer
-            session.stream = None
+            debug_log("lost partial events, waiting for the final answer", "bridge")
+            if session.stream.voice.begun:
+                session.stream.replace()
+            else:
+                session.stream = None
 
     @abstractmethod
     def _dispose(self, session: S) -> None: ...
@@ -336,9 +338,6 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             check_cancelled()
             try:
                 result = self._poll(session, execute)
-            except StreamError:
-                self.broker.fail(req.id, "turn_failed")
-                break
             except SessionFailure as exc:
                 self.broker.fail(req.id, str(exc))
                 break
@@ -349,15 +348,12 @@ class BridgeServiceBase(ABC, Generic[S, K]):
                 break
             debug_log(f"request {req.id[:8]} turn {result.status}", self.mode)
             answer = parse_answer(result.answer, self.mode)
-            if answer and req.origin == "voice" and self.mode in ("codex", "claude"):
+            if answer and session.stream and session.stream.voice.begun:
                 status, text = answer
-                text = text.strip()[:BrokerLimits.max_reply_chars]
-                if contains_protocol(text):
+                if (status != "completed" or not isinstance(text, str)
+                        or not session.stream.voice.accepts_final(text.strip()[:BrokerLimits.max_reply_chars])):
+                    debug_log("final answer disagrees with speech", self.mode)
                     answer = None
-                elif session.stream and session.stream.voice.begun:
-                    if status != "completed" or not session.stream.voice.accepts_final(text):
-                        debug_log("final answer disagrees with speech", self.mode)
-                        answer = None
             done = self.broker.finish_turn(req.id, session.turn_id, result.status, result.failure, answer)
             if done.deliver:
                 if session.stream and session.stream.voice.begun:

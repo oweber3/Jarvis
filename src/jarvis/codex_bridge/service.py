@@ -368,7 +368,7 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
                 eligible = (final and isinstance(key, str) and key and key not in session.interim
                             and not item.get("text"))
                 stream.replace(key if eligible else None)
-                if final:
+                if final and not stream.voice.begun:
                     session.answer_text = None
         elif method == "item/agentMessage/delta" and stream:
             stream.feed(params.get("itemId"), params.get("delta"))
@@ -380,7 +380,11 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
                     stream.replace()
                 stream.key = None
             if final:
-                session.answer_text = str(item.get("text") or "")
+                text = str(item.get("text") or "")
+                # Unmarked trailing prose can be commentary. A later answer object still wins.
+                if not (stream and stream.voice.begun and session.answer_text
+                        and phase is None and not text.lstrip().startswith("{")):
+                    session.answer_text = text
         return None
 
     def _collect_usage(self, session: _Session) -> None:

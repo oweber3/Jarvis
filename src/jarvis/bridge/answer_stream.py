@@ -5,7 +5,6 @@ import json
 import re
 from typing import Callable
 
-from ..llm.backend import StreamError
 from ..reply.cancellation import wait_for_approval
 from ..reply.streaming import VoiceReply
 from .broker import BrokerLimits
@@ -51,7 +50,7 @@ class AnswerReader:
 
 
 class AnswerStream:
-    """One candidate at a time. Replacing it is safe only before speech starts."""
+    """After speech begins, only the original block can contribute more early text."""
 
     def __init__(self, voice: VoiceReply, active: Callable[[], bool]) -> None:
         self.voice = voice
@@ -60,11 +59,12 @@ class AnswerStream:
 
     def replace(self, key: str | int | None = None) -> None:
         if self.voice.begun:
-            raise StreamError("answer replaced")
+            self.key = None  # keep the spoken prefix intact until the validated final answer
+            return
         self.key = key
         self._started = False
         self._reader = AnswerReader()
-        self._write = self.voice.stream(("jarvis_execute", "StructuredOutput"))
+        self._write = self.voice.stream(("jarvis_execute", "StructuredOutput"), structured=True)
 
     def feed(self, key: str | int, delta: str) -> None:
         if self.key is None or key != self.key or not isinstance(delta, str):

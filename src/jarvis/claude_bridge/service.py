@@ -98,7 +98,6 @@ class _SessionKey:
 class _Live(Session):
     session: Any
     tools: Tools
-    output_id: str | None = None
 
 
 class ClaudeBridgeService(BridgeServiceBase[_Live, _SessionKey]):
@@ -271,12 +270,8 @@ class ClaudeBridgeService(BridgeServiceBase[_Live, _SessionKey]):
     def _partial(session: _Live, frame: dict) -> None:
         """Only the CLI's StructuredOutput input carries an answer. Ordinary text can be progress."""
         stream = session.stream
-        if frame.get("type") == "assistant" and stream.voice.begun:
-            # The CLI echoes the completed block before sending the validated result.
-            blocks = (frame.get("message") or {}).get("content") or []
-            if not any(b.get("type") == "tool_use" and b.get("name") == "StructuredOutput"
-                       and b.get("id") == session.output_id for b in blocks):
-                stream.replace()
+        if frame.get("type") == "assistant":
+            stream.replace()
         if frame.get("type") != "stream_event" or frame.get("session_id") != session.thread_id:
             return
         event = frame.get("event") or {}
@@ -288,7 +283,6 @@ class ClaudeBridgeService(BridgeServiceBase[_Live, _SessionKey]):
             if (block.get("type") == "tool_use" and block.get("name") == "StructuredOutput"
                     and isinstance(block.get("id"), str) and block["id"] and not block.get("input")
                     and type(index) is int and index >= 0):
-                session.output_id = block["id"]
                 stream.replace(index)
             else:
                 stream.replace()

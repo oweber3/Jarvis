@@ -13,7 +13,7 @@ How a voice reply written by the local model, Codex or Claude is spoken sentence
 
 ### Codex and Claude
 
-After dispatch only, the bridge can offer the `reply` string of an identified final answer with `status` already set to `completed` ([bridge delivery](../bridge/bridge.spec.md#delivery)). Only complete, redaction-safe pieces can precede validation. The completed turn decides what remains to say. If it contradicts speech, a later message or tool replaces the answer, or the provider fails, the reply ends with `BROKE_OFF`. A later tool is refused. A cancellation follows Interruption below instead.
+After dispatch only, the bridge can offer the `reply` string of an identified final answer with `status` already set to `completed` ([bridge delivery](../bridge/bridge.spec.md#delivery)). Only complete, redaction-safe pieces can precede validation. The completed turn decides what remains to say. A later draft, block, echo or gap stops early speech until the final answer. Suspicious units also wait. Literal control tags in the validated reply are retained. Only a conflicting or invalid final answer, a later `jarvis_execute` call (refused), timeout or provider failure ends the reply with `BROKE_OFF`. A cancellation follows Interruption below instead.
 
 ### Local model
 

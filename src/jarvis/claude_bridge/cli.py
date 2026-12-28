@@ -18,7 +18,6 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
-from ..bridge.tools import unique_fields
 from ..debug import debug_log
 
 MAX_MESSAGE_BYTES = 1024 * 1024
@@ -317,7 +316,7 @@ class ClaudeSession:
 
     def _dispatch(self, line: bytes) -> None:
         try:
-            message = json.loads(line, object_pairs_hook=unique_fields)
+            message = json.loads(line)
         except ValueError:
             raise _ProtocolError("malformed") from None
         if not isinstance(message, dict):
