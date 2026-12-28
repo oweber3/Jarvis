@@ -27,6 +27,7 @@ Plugins = PyQt6/Qt6/plugins
 # Note: Let PyInstaller's built-in hooks handle sounddevice, ctranslate2, and Qt WebEngine
 # Manual collection can conflict with hooks and cause crashes
 datas = [
+    (str(project_root / 'THIRD_PARTY_NOTICES.md'), '.'),
     (str(src_path / 'desktop_app' / 'desktop_assets' / '*.png'), 'desktop_app/desktop_assets'),
     (str(src_path / 'jarvis' / 'fastpath' / 'phrases' / '*.json'), 'jarvis/fastpath/phrases'),
     (str(src_path / 'jarvis' / 'scheduler' / 'phrases' / '*.json'), 'jarvis/scheduler/phrases'),

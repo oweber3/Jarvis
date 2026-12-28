@@ -938,6 +938,15 @@ def _config_path() -> Path:
     return Path(cfg_path_env).expanduser() if cfg_path_env else default_config_path()
 
 
+ORB_COLOURS = ("blue", "grey", "violet", "emerald")
+
+
+def configured_orb_colour() -> str:
+    """Only a known colour name can reach the phone, even with hand-edited settings."""
+    value = read_config_file().get("orb_colour")
+    return value if value in ORB_COLOURS else ORB_COLOURS[0]
+
+
 def read_config_file() -> Dict[str, Any]:
     """The values written in the config file itself, without defaults or migrations ({} when absent)."""
     return _load_json(_config_path())
@@ -1367,6 +1376,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Desktop app: light the screen edges while Jarvis is awake (read by desktop_app.wake_overlay)
         "wake_overlay_enabled": True,
+        "orb_colour": ORB_COLOURS[0],
         # Desktop app: ask GitHub for a newer release at start-up (read by desktop_app.updater). Off: offline first.
         "update_check_on_startup": False,
 

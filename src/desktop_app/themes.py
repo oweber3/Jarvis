@@ -1,9 +1,8 @@
 """
 🎨 Jarvis UI Theme
 
-The one look every Jarvis window wears: the cinematic cyan/blue HUD of the live
-orb. The orb's own colours (``ORB_PALETTE``) are the single source;
-``HUD_COLORS`` derives the UI palette from them, ``HUD_THEME_STYLESHEET``
+The voice orb colours (``ORB_VARIANTS``) are independent of window appearance.
+``HUD_COLORS`` derives the UI palette from the fixed emblem colours, ``HUD_THEME_STYLESHEET``
 renders the shared Qt stylesheet from that palette, and ``LINE_ICONS`` are
 the line icons drawn in it. Window modules name roles (object names and a few
 dynamic properties) and never carry colours or stylesheets of their own.
@@ -19,9 +18,16 @@ import tempfile
 from string import Template
 from typing import Optional
 
-# Colours of the live orb (``orb_widget``). The orb paints its states from
-# these, and the HUD palette below is derived from them, so every window and
-# the orb stay one look. Green, amber and red are the status hues.
+# assistant-ui voice orb variants, independent of window appearance.
+ORB_VARIANTS = {
+    "blue": ((0.2, 0.5, 1.0), (0.4, 0.7, 1.0), (0.1, 0.3, 0.8)),
+    "grey": ((0.55, 0.55, 0.6), (0.7, 0.7, 0.75), (0.4, 0.4, 0.45)),
+    "violet": ((0.6, 0.3, 1.0), (0.8, 0.5, 1.0), (0.4, 0.15, 0.8)),
+    "emerald": ((0.15, 0.75, 0.55), (0.3, 0.9, 0.7), (0.1, 0.55, 0.4)),
+    "error": ((0.9, 0.2, 0.2), (1.0, 0.45, 0.4), (0.7, 0.1, 0.15)),
+}
+
+# Fixed emblem and HUD colours.
 ORB_PALETTE = {
     "backdrop": "#05070c",
     "cyan": "#22d3ee",

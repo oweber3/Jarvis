@@ -67,6 +67,7 @@ export type Library = { projects: Project[]; chats: Chat[]; active_chat_id: stri
 export type Confirmation = { id: string; tool: string; action: string; target: string; consequence: string; expires_in: number }
 export type VoiceAudio = { status: "pending" | "ready" | "none"; url?: string }
 export type PhoneSnapshot = {
+  orb_colour?: string
   confirmation: Confirmation | null
   pc?: { cpu: number; ram: number } | null
   quick_actions: string[]
