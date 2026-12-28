@@ -231,6 +231,10 @@ def _build_field_metadata() -> List[FieldMeta]:
       "general", "choice",
       choices=[("local", "Local (offline, default)"), ("codex", "ChatGPT through Codex (cloud)"),
                ("claude", "Claude through Claude Code (cloud)"), ("api", "API (chosen provider)")])
+    f("speak_replies_early", "Speak Replies Early",
+      "Start speaking sentences while the local model, Codex or Claude writes the answer. "
+      "Turn off to wait for the complete reply. This does not send requests any earlier.",
+      "general", "bool")
     f("early_cloud_requests", "Send Voice Requests Early",
       "Let Codex, Claude or your API provider start answering while Jarvis checks a wake-word request. "
       "If you say Stop, keep talking or Jarvis revises the wording, the provider may already have received "

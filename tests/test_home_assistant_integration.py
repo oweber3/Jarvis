@@ -21,6 +21,9 @@ from jarvis.voice_link.backend import REPLY_TIMEOUT_SEC, BUSY_WAIT_SEC, LinkErro
 from jarvis.voice_link.server import LinkSettings, VoiceLinkServer
 from jarvis.voice_link.store import link_store
 
+if sys.version_info < (3, 12):
+    pytest.skip("The integration runs inside Home Assistant, which needs a newer Python", allow_module_level=True)
+
 COMPONENTS = Path(__file__).resolve().parents[1] / "integrations" / "home_assistant" / "custom_components"
 SECOND = b"\x10\x00" * 16000
 

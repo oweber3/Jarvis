@@ -833,6 +833,8 @@ Jarvis answers with the local model unless you allow a cloud mode. `codex_enable
 }
 ```
 
+**Settings → General → Speak Replies Early** (`speak_replies_early`, default `true`) lets Jarvis speak sentences at the PC while the local model, Codex or Claude writes. If the provider changes what you already heard or fails to finish, Jarvis says it lost the rest. Turn this off to wait for the complete answer. API mode always waits. This setting never sends a request earlier or enables a cloud mode.
+
 **Settings → General → Send Voice Requests Early** (`early_cloud_requests`, default `false`) allows Codex, Claude or your chosen API to start answering a request beginning with the wake word while Jarvis checks it. If you say Stop, keep talking or Jarvis revises the wording, the first version may already have reached the provider and used your allowance or cost money. A revised request may be billed again. Tools, confirmations and replies wait for the final request.
 
 With this setting off, in local mode or when the API uses the same host and port as the intent judge, voice judgement leaves chat and phone requests free to run. An early cloud request can keep them busy until it finishes or is cancelled.

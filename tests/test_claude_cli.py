@@ -84,6 +84,7 @@ class TestChildEnvironment:
         assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
         assert env["DISABLE_TELEMETRY"] == "1"
         assert env["DISABLE_ERROR_REPORTING"] == "1" and env["DISABLE_AUTOUPDATER"] == "1"
+        assert env["CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING"] == "1"  # the answer arrives as it is written
         assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1" and env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
         assert env["ANTHROPIC_API_KEY"] is None and env["ANTHROPIC_BASE_URL"] is None
         assert env["CLAUDECODE"] is None and env["CLAUDE_CODE_ENTRYPOINT"] is None
@@ -104,6 +105,7 @@ class TestSessionArguments:
         args = args_for()
         joined = " ".join(args)
         assert args[:6] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        assert "--include-partial-messages" in args
         assert args[args.index("--tools") + 1] == ""
         assert args[args.index("--setting-sources") + 1] == ""
         assert "--strict-mcp-config" in args and "--no-session-persistence" in args

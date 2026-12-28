@@ -129,6 +129,8 @@ Tests run on a worker thread through `jarvis.smarthome.setup`. A pasted token or
 
 ### Windows Control
 
+General includes **Speak Replies Early** (`speak_replies_early`, on by default). This boolean controls when PC speech starts for local, Codex and Claude answers, independently of when the request is sent.
+
 General includes **Send Voice Requests Early** (`early_cloud_requests`, off by default). Its description warns that Codex, Claude or the API provider may already have received the first version when the user stops, continues or Jarvis revises the request, and that it can use allowance or cost money.
 
 The General page's Windows control section holds `fast_commands_enabled` ("Quick Commands", default on), `windows_tools_enabled` and `windows_fancyzones_enabled` ("Use FancyZones Layouts", default on; lets window placement use PowerToys FancyZones zones). The page has a read-only footer built by `_build_windows_footer`:
