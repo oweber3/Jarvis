@@ -13,9 +13,11 @@ from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..reply.attachments import request_images, request_note
 from ..reply.cancellation import EarlyReply, check_cancelled, current_cancel, wait_for_approval
+from ..reply.streaming import VoiceReply
 from ..tools.schema_validation import validate_arguments
 from ..tools.types import ToolImage
 from ..utils.redact import redact
+from .answer_stream import AnswerStream
 from .broker import Broker, BrokerLimits, BusyError, PayloadTooLargeError, Request, State, TERMINAL
 from .execution import ToolCallRunner
 from .model_catalog import CloudModel
@@ -43,6 +45,7 @@ class Session:
     thread_id: str
     turn_id: str = ""
     turn_done: bool = False
+    stream: AnswerStream | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,15 @@ class BridgeServiceBase(ABC, Generic[S, K]):
     @abstractmethod
     def _interrupt(self, session: S) -> None: ...
 
+    @staticmethod
+    def _stream_gap(session: S) -> None:
+        if session.stream:
+            debug_log("lost partial events, waiting for the final answer", "bridge")
+            if session.stream.voice.begun:
+                session.stream.replace()
+            else:
+                session.stream = None
+
     @abstractmethod
     def _dispose(self, session: S) -> None: ...
 
@@ -190,7 +202,8 @@ class BridgeServiceBase(ABC, Generic[S, K]):
 
     def run_request(self, utterance: str, context: list[dict[str, Any]], origin: str,
                     language: str | None, db: Any, quiet: bool,
-                    desktop: Mapping[str, Any] | None = None, attachments: tuple = ()) -> BridgeOutcome:
+                    desktop: Mapping[str, Any] | None = None, attachments: tuple = (),
+                    voice: VoiceReply | None = None) -> BridgeOutcome:
         if self._closed:
             return BridgeOutcome("cancelled", "Cancelled.", "cancelled")
         redacted = redact(utterance)
@@ -233,8 +246,11 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             if session is None:
                 return self._outcome(req)
             try:
+                if voice is not None and origin == "voice" and not quiet:
+                    session.stream = AnswerStream(voice, lambda: self.broker.state_of(req.id) == State.ACTIVE)
                 return self._wait(req, session, db, quiet)
             finally:
+                session.stream = None
                 if not isinstance(signal, EarlyReply) or signal.approved.is_set():
                     self._collect_usage(session)
         except RequestCancelled:
@@ -306,8 +322,16 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             nonlocal question
             if not wait_for_approval(lambda: self.broker.state_of(req.id) == State.ACTIVE):
                 return {"status": "refused", "reason": "request_finished"}, ()
+            if (session.stream and thread_id == session.thread_id and turn_id == session.turn_id
+                    and isinstance(envelope, dict) and envelope.get("request_id") == req.id):
+                if session.stream.voice.begun:
+                    self.broker.fail(req.id, "turn_failed")
+                    return {"status": "refused", "reason": "request_finished"}, ()
+                session.stream.replace()
             data, question, images = self._runner.execute(req.id, call_id, envelope, thread_id, turn_id,
                                                            db, req.language, quiet, req.utterance)
+            if req.unknown_reply:
+                session.stream = None  # the broker's report takes precedence over model prose
             return data, images
 
         while self.broker.state_of(req.id) == State.ACTIVE:
@@ -323,9 +347,17 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             if not wait_for_approval(lambda: self.broker.state_of(req.id) == State.ACTIVE):
                 break
             debug_log(f"request {req.id[:8]} turn {result.status}", self.mode)
-            done = self.broker.finish_turn(req.id, session.turn_id, result.status, result.failure,
-                                           parse_answer(result.answer, self.mode))
+            answer = parse_answer(result.answer, self.mode)
+            if answer and session.stream and session.stream.voice.begun:
+                status, text = answer
+                if (status != "completed" or not isinstance(text, str)
+                        or not session.stream.voice.accepts_final(text.strip()[:BrokerLimits.max_reply_chars])):
+                    debug_log("final answer disagrees with speech", self.mode)
+                    answer = None
+            done = self.broker.finish_turn(req.id, session.turn_id, result.status, result.failure, answer)
             if done.deliver:
+                if session.stream and session.stream.voice.begun:
+                    return BridgeOutcome("reply", session.stream.voice.settle(done.reply))
                 return BridgeOutcome("question" if done.is_question else "reply", redact(done.reply or ""), done.reason)
         return self._outcome(req, question)
 

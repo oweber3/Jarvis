@@ -1084,8 +1084,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             (``reply.attachments.RequestAttachment``). The model reads the file text, as fenced data, and
             sees the images beside the request; none of it is recorded in the dialogue memory. A request
             that carries attachments is never taken by a deterministic fast command.
-        voice: Speaks a reply written by the local model, starting before the model has finished when
-            nothing can replace the text (``streaming.spec.md``). A reply it has not ``opened`` by then is
+        voice: Speaks an eligible reply, starting before the model has finished
+            (``streaming.spec.md``). A reply it has not ``opened`` by then is
             only returned, for the caller to speak.
 
     Returns:
@@ -1104,7 +1104,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 except Exception as exc:
                     if voice is None or not voice.begun:
                         raise
-                    debug_log(f"local reply failed ({type(exc).__name__}) after speech began", "planning")
+                    debug_log(f"reply failed ({type(exc).__name__}) after speech began", "planning")
                     return voice.broke_off()
         except RequestCancelled:
             if voice is not None:
@@ -1189,10 +1189,16 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         debug_log(f'BRIDGE_ROUTE mode={reply_mode}', 'routing')
         check_cancelled()  # Stop pressed before the hand-off: nothing is sent
 
+        if (voice is not None and origin == "voice" and not quiet and reply_mode in ("codex", "claude")
+                and getattr(cfg, "speak_replies_early", True) is True):
+            voice.record = partial(_record_turn, redacted=redacted, dialogue_memory=dialogue_memory,
+                                   quiet=quiet, voice=voice)
+        else:
+            voice = None
         return run_bridge_reply(reply_mode, db, cfg, tts, redacted, dialogue_memory, language, quiet,
-                                deliver=_deliver_reply, origin=origin,
+                                deliver=partial(_deliver_reply, voice=voice), origin=origin,
                                 read_foreground=lambda: _foreground_window(cfg, origin),
-                                attachments=attachments)
+                                attachments=attachments, voice=voice)
     # Redaction and deterministic routing can overlap the judge. Even the
     # first local model call must wait, since the server may serialise it.
     wait_for_approval()
@@ -2445,8 +2451,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             not _tool_phase or len(_tool_phase_calls) >= TOOL_PHASE_MAX_CALLS if _tool_mode
             else set(allowed_tools) <= {"stop", "toolSearchTool"} and not _plan_under_specified)
         _on_text = None
-        if _answers and not (cfg.llm_provider == "openai_compatible"
-                             and getattr(cfg, "llm_thinking_enabled", False)):
+        if (_answers and getattr(cfg, "speak_replies_early", True) is True
+                and not (cfg.llm_provider == "openai_compatible" and getattr(cfg, "llm_thinking_enabled", False))):
             _on_text = voice.stream(known_tool_names)
 
         # Send messages to the configured chat backend — try native tool calling

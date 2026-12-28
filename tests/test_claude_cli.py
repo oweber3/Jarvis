@@ -104,6 +104,7 @@ class TestSessionArguments:
         args = args_for()
         joined = " ".join(args)
         assert args[:6] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        assert "--include-partial-messages" in args
         assert args[args.index("--tools") + 1] == ""
         assert args[args.index("--setting-sources") + 1] == ""
         assert "--strict-mcp-config" in args and "--no-session-persistence" in args

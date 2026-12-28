@@ -1,4 +1,4 @@
-"""Speak a local reply sentence by sentence while the model is still writing it.
+"""Speak a reply sentence by sentence while the model is still writing it.
 
 ``next_unit`` cuts the text into pieces worth saying on their own, and ``VoiceReply`` hands them to
 speech, holds back what must not be heard and keeps one record of the turn. See ``streaming.spec.md``.
@@ -136,7 +136,7 @@ class Speech(Protocol):
 
 
 class VoiceReply:
-    """One voice request's local reply on its way to speech and into the conversation.
+    """One voice request's reply on its way to speech and into the conversation.
 
     The engine opens a response with ``stream`` only when nothing the model writes can be replaced
     (``streaming.spec.md``, Which responses are spoken early). The first sentence handed over makes the
@@ -150,6 +150,7 @@ class VoiceReply:
         self._taken = 0  # characters of the response handed to speech or passed over
         self._held = True  # nothing more is spoken until the response is complete
         self._names: tuple = ()
+        self._structured = False
         self._rest: Optional[str] = None  # what is left to say of an answer already begun
         self._list_number = 0
         self._closed = False
@@ -162,10 +163,11 @@ class VoiceReply:
 
     # -- while the model writes -------------------------------------------------
 
-    def stream(self, tool_names: Collection[str]) -> Callable[[str], None]:
+    def stream(self, tool_names: Collection[str], *, structured: bool = False) -> Callable[[str], None]:
         """Start listening to a response that is the answer once it begins with prose."""
         self._raw, self._taken, self._held = "", 0, False
         self._names = tuple(tool_names)
+        self._structured = structured
         return self._add
 
     def _add(self, text: str) -> None:
@@ -191,7 +193,7 @@ class VoiceReply:
 
     def _starts_as_prose(self) -> bool:
         """Hold a response that opens like data, a tool call or reasoning until it is complete."""
-        if self._taken == 0 and _may_start_reasoning(self._raw):
+        if not self._structured and self._taken == 0 and _may_start_reasoning(self._raw):
             found = _REASONING.match(self._raw)
             if found is None:
                 return False
@@ -206,9 +208,22 @@ class VoiceReply:
 
     # -- when the response is complete ------------------------------------------
 
+    def accepts_final(self, content: str) -> bool:
+        """A validated final answer may revise only the part still waiting to be spoken."""
+        prefix = self._raw[:self._taken]
+        rest = content[self._taken:]
+        if rest and self._raw[self._taken:self._taken + 1].isspace() and not rest[0].isspace():
+            return False
+        return (content.startswith(prefix)
+                and scrub_secrets(content) == scrub_secrets(prefix) + scrub_secrets(rest))
+
     def settle(self, content: str, lookup_dropped: bool = False) -> str:
         """The delivered text of an answer that has begun. Raises when the response turned out malformed."""
         self._raw = content
+        if self._structured:
+            # Literal control tags can be the topic of a validated reply. They only delay early speech.
+            self._rest = scrub_secrets(content[self._taken:])
+            return scrub_secrets(content).strip()
         end = self._taken
         for unit in split_units(content[self._taken:]):
             if _PROTOCOL.search(unit):
@@ -224,10 +239,11 @@ class VoiceReply:
             reply = f"{reply} {NOT_LOOKED_UP}"
         return reply
 
-    def speak(self, reply: str) -> None:
+    def speak(self, reply: str, *, whole: bool = False) -> None:
         """Hand over the whole reply, or what is left of one already begun, and end it."""
         try:
-            for unit in split_units(reply if self._rest is None else self._rest):
+            remaining = reply if self._rest is None else self._rest
+            for unit in (remaining,) if whole else split_units(remaining):
                 self._say(unit)
             if not self.opened and reply.strip():
                 wait_for_approval()
@@ -306,8 +322,8 @@ class VoiceReply:
         debug_log("interrupted reply: the conversation keeps only what was said", "voice")
 
     @property
-    def local(self) -> bool:
-        """The local model wrote the reply, so this object speaks it and nobody else does."""
+    def owns_reply(self) -> bool:
+        """This object speaks the reply and nobody else does."""
         return self.record is not None
 
     @staticmethod
