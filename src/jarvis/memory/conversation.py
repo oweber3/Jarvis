@@ -301,7 +301,7 @@ def rewrite_all_diary_summaries(
                     text_for_embedding, cfg, timeout_sec=embed_timeout_sec,
                 )
                 if vec is not None:
-                    db.upsert_summary_embedding(summary_id, vec)
+                    db.upsert_summary_embedding(summary_id, vec, model=cfg.embedding_model)
                     embedding_refreshed = True
             except Exception as e:
                 # Best-effort. Cleaned summary is already persisted;
@@ -562,7 +562,7 @@ def optimise_diary_topics(
                         text_for_embedding, cfg, timeout_sec=embed_timeout_sec,
                     )
                     if vec is not None:
-                        db.upsert_summary_embedding(summary_id, vec)
+                        db.upsert_summary_embedding(summary_id, vec, model=cfg.embedding_model)
                         embedding_refreshed = True
                 except Exception as e:
                     debug_log(
@@ -650,55 +650,6 @@ def is_tool_message(msg: dict) -> bool:
     if role == "user" and msg.get("tool_name"):
         return True
     return False
-
-
-def _filter_contexts_by_time(
-    contexts: List[str],
-    from_time: Optional[str],
-    to_time: Optional[str],
-    voice_debug: bool = False
-) -> List[str]:
-    """Helper to filter context strings by time range."""
-    if not from_time and not to_time:
-        return contexts
-
-    filtered = []
-    from_dt = None
-    to_dt = None
-
-    try:
-        if from_time:
-            from_dt = datetime.fromisoformat(from_time.replace('Z', '+00:00'))
-        if to_time:
-            to_dt = datetime.fromisoformat(to_time.replace('Z', '+00:00'))
-    except Exception as e:
-        if voice_debug:
-            debug_log(f"      📋 Error parsing time: {e}", "memory")
-        return contexts
-
-    import re
-    for ctx in contexts:
-        # Extract date from formatted text like "[2025-08-27] ..."
-        date_match = re.match(r'\[(\d{4}-\d{2}-\d{2})\]', ctx)
-        if date_match:
-            date_str = date_match.group(1)
-            try:
-                ctx_date = datetime.fromisoformat(date_str + 'T00:00:00+00:00')
-
-                in_range = True
-                if from_dt and ctx_date.date() < from_dt.date():
-                    in_range = False
-                if to_dt and ctx_date.date() > to_dt.date():
-                    in_range = False
-
-                if in_range:
-                    filtered.append(ctx)
-            except Exception:
-                filtered.append(ctx)  # Keep if can't parse date
-        else:
-            filtered.append(ctx)  # Keep non-dated entries
-
-    return filtered
 
 
 class StoredTurn(NamedTuple):
@@ -1712,7 +1663,7 @@ def update_daily_conversation_summary(
                 source_app=source_app,
             )
             if vec is not None:
-                db.upsert_summary_embedding(summary_id, vec)
+                db.upsert_summary_embedding(summary_id, vec, model=cfg.embedding_model)
             elif embed:
                 db.delete_summary_embedding(summary_id)  # an embedding of older text would mislead
             summary, topics = new_summary, new_topics
@@ -1749,6 +1700,27 @@ def _embed_summary(cfg, summary: str, topics: str, left: Optional[float]) -> Opt
     return vec
 
 
+def _diary_matches(db: Database, cfg, query: str, embed_query: str, from_time: Optional[str],
+                   to_time: Optional[str], timeout_sec: float, max_results: int) -> list[dict]:
+    """Use calendar dates as written, including for timestamps carrying an offset."""
+    if not query and not (from_time or to_time):
+        return []
+    try:
+        bounds = {}
+        for key, value in (("start", from_time), ("end", to_time)):
+            if value:
+                bounds[key] = datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+        model = cfg.embedding_model
+        vector = _embed_text(embed_query, cfg, timeout_sec=timeout_sec) if model and embed_query else None
+        rows = db.search_hybrid(query, json.dumps(vector) if vector is not None else None,
+                                top_k=max_results, model=model, **bounds)
+        debug_log(f"Diary search returned {len(rows)} matches", "memory")
+        return rows
+    except Exception as exc:
+        debug_log(f"Diary search unavailable ({type(exc).__name__})", "memory")
+        return []
+
+
 def search_conversation_memory_by_keywords(
     db: Database,
     keywords: List[str],
@@ -1760,99 +1732,13 @@ def search_conversation_memory_by_keywords(
     voice_debug: bool = False,
     max_results: int = 10,
 ) -> List[str]:
-    """
-    Search conversation memory using multiple keywords with OR logic.
-    This is optimised for memory enrichment where we have extracted topic keywords.
-
-    Args:
-        db: Database instance
-        keywords: List of keywords to search for (will be OR'd together)
-        cfg: Settings — used for embedding backend dispatch
-        from_time: Start timestamp (ISO format)
-        to_time: End timestamp (ISO format)
-        timeout_sec: Timeout for embedding generation
-        voice_debug: Enable debug output
-        max_results: Maximum number of results to return (default: 10)
-
-    Returns:
-        List of formatted context strings (limited to max_results)
-    """
-    contexts = []
-
-    if not keywords:
-        return contexts
-
-    # Clean keywords
-    clean_keywords = [k.strip() for k in keywords if k and k.strip()]
-    if not clean_keywords:
-        return contexts
-
-    try:
-        debug_log(f"      🔍 Keyword-based search for: {clean_keywords}", "memory")
-
-        # Build FTS OR query for better recall
-        fts_query = " OR ".join(clean_keywords[:5])  # Limit to 5 keywords
-
-        # For embedding, combine keywords to get semantic meaning of the topic cluster
-        embed_query = " ".join(clean_keywords)
-
-        debug_log(f"      📝 FTS query: '{fts_query}'", "memory")
-        debug_log(f"      📝 Embed query: '{embed_query}'", "memory")
-
-        if cfg.embedding_model:
-            try:
-                vec = _embed_text(embed_query, cfg, timeout_sec=timeout_sec)
-                vec_json = json.dumps(vec) if vec is not None else None
-
-                if vec_json:
-                    # Hybrid search with OR query for FTS and combined embedding
-                    search_results = db.search_hybrid(fts_query, vec_json, top_k=max_results)
-                else:
-                    # Fallback: FTS-only with OR query
-                    search_results = db.search_hybrid(fts_query, None, top_k=max_results)
-            except Exception as e:
-                debug_log(f"      ❌ Embedding failed, using FTS only: {e}", "memory")
-                # Fallback to FTS-only
-                search_results = db.search_hybrid(fts_query, None, top_k=max_results)
-        else:
-            # No embedding service available, use FTS-only
-            search_results = db.search_hybrid(fts_query, None, top_k=max_results)
-
-        # Collect results with scores and dates for recency-aware ordering
-        scored_results: list[tuple[float, str, str]] = []  # (score, date, text)
-        for result in search_results:
-            if isinstance(result, dict):
-                result_text = result.get('text', '')
-                score = result.get('score', 0.0)
-            else:
-                result_text = result[2] if len(result) > 2 else ''
-                score = result[1] if len(result) > 1 else 0.0
-            if isinstance(result_text, str) and result_text:
-                # Extract date from "[YYYY-MM-DD] ..." prefix for recency tiebreaking
-                date_str = result_text[1:11] if result_text.startswith('[') and len(result_text) > 11 else ''
-                scored_results.append((float(score) if score else 0.0, date_str, result_text))
-
-        # Sort newest-first so recency-superseding works at the injection site:
-        # when two entries disagree, the model sees the newer one first and the
-        # preamble in the reply engine tells it to treat the newer entry as the
-        # user's current understanding. Fall back to relevance score as tiebreak.
-        scored_results.sort(key=lambda x: (x[1], x[0]), reverse=True)
-        contexts = [text for _, _, text in scored_results]
-
-        debug_log(f"      ✅ found {len(contexts)} keyword search results", "memory")
-        if contexts:
-            # Show preview of first result
-            preview = contexts[0][:150] + "..." if len(contexts[0]) > 150 else contexts[0]
-            debug_log(f"      📋 First result: {preview}", "memory")
-
-    except Exception as e:
-        debug_log(f"keyword search failed: {e}", "memory")
-
-    # Apply time filtering if needed
-    if from_time or to_time:
-        contexts = _filter_contexts_by_time(contexts, from_time, to_time, voice_debug)
-
-    return contexts[:max_results]
+    """Choose relevant diary entries, then present newer information first."""
+    terms = [k.strip() for k in keywords if k and k.strip()]
+    if not terms:
+        return []
+    rows = _diary_matches(db, cfg, " OR ".join(terms[:5]), " ".join(terms),
+                          from_time, to_time, timeout_sec, max_results)
+    return [row["text"] for row in sorted(rows, key=lambda row: row["date"], reverse=True)]
 
 
 def search_conversation_memory(
@@ -1866,132 +1752,10 @@ def search_conversation_memory(
     voice_debug: bool = False,
     max_results: int = 15,
 ) -> List[str]:
-    """
-    Search conversation memory with a natural language query or phrase.
-    This is optimised for direct user queries and tool usage.
-
-    Args:
-        db: Database instance
-        cfg: Settings — used for embedding backend dispatch
-        search_query: Natural language query or phrase to search for
-        from_time: Start timestamp (ISO format)
-        to_time: End timestamp (ISO format)
-        timeout_sec: Timeout for embedding generation
-        voice_debug: Enable debug output
-        max_results: Maximum number of results to return (default: 15)
-
-    Returns:
-        List of formatted context strings (limited to max_results)
-    """
-    contexts = []
-
-    try:
-        if search_query and search_query.strip() and cfg.embedding_model:
-            # Primary: Use vector search for semantic similarity
-            try:
-                vec = _embed_text(search_query, cfg, timeout_sec=timeout_sec)
-                vec_json = json.dumps(vec) if vec is not None else None
-
-                if vec_json:
-                    # Use database hybrid search (combines vector similarity with FTS)
-                    search_results = db.search_hybrid(search_query, vec_json, top_k=max_results)
-                else:
-                    # Fallback: Pure FTS if embedding fails
-                    search_results = db.search_hybrid(search_query, None, top_k=max_results)
-
-                # Add search results to context
-                for result in search_results:
-                    # Handle both tuple (sqlite-vss) and dict (python vector store) results
-                    if isinstance(result, dict):
-                        result_text = result.get('text', '')
-                    else:
-                        result_text = result[2] if len(result) > 2 else ''
-                    if isinstance(result_text, str) and result_text:
-                        contexts.append(result_text)
-
-            except Exception as e:
-                if voice_debug:
-                    debug_log(f"memory search failed: {e}", "memory")
-
-        # Apply time filtering if provided
-        debug_log(f"      📋 Checking time filtering: from_time={from_time}, to_time={to_time}", "memory")
-
-        if from_time or to_time:
-            filtered_contexts = []
-            from_dt = None
-            to_dt = None
-
-            try:
-                if from_time:
-                    from_dt = datetime.fromisoformat(from_time.replace('Z', '+00:00'))
-                if to_time:
-                    to_dt = datetime.fromisoformat(to_time.replace('Z', '+00:00'))
-            except Exception as e:
-                debug_log(f"      📋 Error parsing time: {e}", "memory")
-
-            debug_log(f"      📋 Time filtering: search_query='{search_query}', from_dt={from_dt}, to_dt={to_dt}", "memory")
-
-            # If we have time constraints but no search query, get all summaries in range
-            if (not search_query or not search_query.strip()) and (from_dt or to_dt):
-                recent_summaries = db.get_recent_conversation_summaries(days=30)
-                debug_log(f"      📋 Time filter: from={from_dt.date() if from_dt else None} to={to_dt.date() if to_dt else None}", "memory")
-                debug_log(f"      📋 Found {len(recent_summaries)} summaries to check", "memory")
-
-                for summary_row in recent_summaries:
-                    date_str = summary_row['date_utc']
-                    summary_date = datetime.fromisoformat(date_str + 'T00:00:00+00:00')
-
-                    in_range = True
-                    if from_dt and summary_date.date() < from_dt.date():
-                        in_range = False
-                        debug_log(f"      📋 Skipping {date_str}: before from_dt", "memory")
-                    if to_dt and summary_date.date() > to_dt.date():
-                        in_range = False
-                        debug_log(f"      📋 Skipping {date_str}: after to_dt", "memory")
-
-                    if in_range:
-                        summary_text = summary_row['summary']
-                        topics = summary_row['topics'] or ""
-                        context_str = f"[{date_str}] {summary_text}"
-                        if topics:
-                            context_str += f" (Topics: {topics})"
-                        contexts.append(context_str)
-                        debug_log(f"      📋 Including summary from {date_str} (length: {len(summary_text)})", "memory")
-
-            else:
-                # Filter existing search results by time
-                import re
-                for ctx in contexts:
-                    if ctx.startswith("---"):  # Skip headers
-                        filtered_contexts.append(ctx)
-                        continue
-
-                    # Extract date from formatted text
-                    date_match = re.match(r'\[(\d{4}-\d{2}-\d{2})\]', ctx)
-                    if date_match:
-                        date_str = date_match.group(1)
-                        try:
-                            summary_date = datetime.fromisoformat(date_str + 'T00:00:00+00:00')
-
-                            in_range = True
-                            if from_dt and summary_date < from_dt:
-                                in_range = False
-                            if to_dt and summary_date > to_dt:
-                                in_range = False
-
-                            if in_range:
-                                filtered_contexts.append(ctx)
-                        except Exception:
-                            filtered_contexts.append(ctx)  # Keep if can't parse date
-                    else:
-                        filtered_contexts.append(ctx)  # Keep non-dated entries
-
-                contexts = filtered_contexts
-
-        return contexts[:max_results]  # Limit results
-
-    except Exception:
-        return contexts[:max_results] if contexts else []
+    """Search by text, by date or both, with optional semantic ranking."""
+    query = (search_query or "").strip()
+    rows = _diary_matches(db, cfg, query, query, from_time, to_time, timeout_sec, max_results)
+    return [row["text"] for row in rows]
 
 
 def get_relevant_conversation_context(

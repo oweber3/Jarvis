@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import sqlite3
 import re
 from typing import Sequence, Optional
@@ -59,30 +60,28 @@ CREATE TRIGGER IF NOT EXISTS summaries_au AFTER UPDATE ON conversation_summaries
   INSERT INTO summaries_fts(summaries_fts, rowid, summary, topics) VALUES('delete', old.id, old.summary, old.topics);
   INSERT INTO summaries_fts(rowid, summary, topics) VALUES (new.id, new.summary, new.topics);
 END;
-"""
 
-_VSS_SCHEMA_SQL = """
-CREATE VIRTUAL TABLE IF NOT EXISTS embeddings USING vss0(
-  vec(768) factory="Flat,IDMap2"
-);
-
-CREATE TABLE IF NOT EXISTS summary_vec (
+CREATE TABLE IF NOT EXISTS diary_vectors (
   summary_id INTEGER PRIMARY KEY REFERENCES conversation_summaries(id) ON DELETE CASCADE,
-  emb_id     INTEGER NOT NULL
+  model TEXT NOT NULL CHECK(length(model) > 0),
+  dimension INTEGER NOT NULL CHECK(dimension > 0),
+  version INTEGER NOT NULL,
+  vector BLOB NOT NULL CHECK(length(vector) = dimension * 4)
 );
+
+CREATE TRIGGER IF NOT EXISTS invalidate_diary_vector AFTER UPDATE OF summary, topics ON conversation_summaries
+WHEN new.summary IS NOT old.summary OR new.topics IS NOT old.topics BEGIN
+  DELETE FROM diary_vectors WHERE summary_id = old.id;
+END;
 """
 
-
-# ``PRAGMA user_version`` of the Jarvis database, owned by ``Database``. Version 1 means the
-# summaries FTS index matches its rows and no embedding is stored for an ID no summary has.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # How long the one-off repair waits for another connection's write lock before postponing.
 _REPAIR_BUSY_TIMEOUT_MS = 250
 
-# Plain tables that map a summary ID to its embedding: written by the vector stores
-# (``utils/vector_store.py``, ``utils/fast_vector_store.py``) and by the sqlite-vss path.
-_VECTOR_TABLES = ("faiss_vector_store", "python_vector_store", "summary_vec")
+# Include unlabelled on-disk stores for repair and deletion only.
+_VECTOR_TABLES = ("diary_vectors", "faiss_vector_store", "python_vector_store", "summary_vec")
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -104,19 +103,16 @@ def delete_summary_rows(conn: sqlite3.Connection, summary_id: int) -> bool:
     return cur.rowcount > 0
 
 
-def _normalize_fts_query(raw: str) -> str:
-    # Use improved fuzzy search query generation
-    try:
-        from .fuzzy_search import generate_flexible_fts_query
-        flexible_query = generate_flexible_fts_query(raw)
-        if flexible_query:
-            return flexible_query
-    except ImportError:
-        pass
-    
-    # Fallback: Extract alphanumeric tokens and join them with spaces (logical AND)
-    tokens = re.findall(r"[A-Za-z0-9_]+", raw)
-    return " ".join(tokens)
+def _keyword_groups(raw: str) -> list[list[str]]:
+    """Quote every Unicode token. Only an interior FTS OR separates alternatives."""
+    tokens = re.findall(r"[^\W_]+", raw)[:64]
+    groups = [[]]
+    for index, token in enumerate(tokens):
+        if token == "OR" and groups[-1] and index + 1 < len(tokens):
+            groups.append([])
+        else:
+            groups[-1].append(token)
+    return groups if tokens else []
 
 
 def _reciprocal_rank_fusion(vector_rows, fts_rows):
@@ -141,7 +137,6 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self.is_vss_enabled = False
-        self._python_vector_store = None
         
         if sqlite_vss_path:
             try:
@@ -151,33 +146,16 @@ class Database:
             except Exception:
                 self.is_vss_enabled = False
 
-        # Schema and repairs first, so a vector store loads only embeddings of live summaries.
         self._init_schema()
-
-        # If sqlite-vss is not available, use best available vector store (FAISS or Python fallback)
-        if not self.is_vss_enabled:
-            from ..utils.vector_store import get_best_vector_store
-            self._python_vector_store = get_best_vector_store(db_path, dimension=768)
-            
-            # Log which vector store implementation is being used
-            import sys
-            store_type = type(self._python_vector_store).__name__
-            if store_type == "FAISSVectorStore":
-                debug_log("Using FAISS vector store for fast search", "jarvis")
-            else:
-                debug_log("Using Python fallback vector store", "jarvis")
 
     @property
     def can_store_embeddings(self) -> bool:
-        """Whether diary summaries can be embedded for vector search (sqlite-vss, FAISS or Python store)."""
-        return self.is_vss_enabled or self._python_vector_store is not None
+        return True  # The SQLite vector table is part of the diary schema.
 
     def _init_schema(self) -> None:
         with self._lock:
             cur = self.conn.cursor()
             cur.executescript(_SCHEMA_SQL)
-            if self.is_vss_enabled:
-                cur.executescript(_VSS_SCHEMA_SQL)
             self.conn.commit()
             self._migrate()
 
@@ -221,81 +199,75 @@ class Database:
         debug_log(f"diary index rebuilt, {removed} orphaned embeddings removed", "memory")
 
 
-    def search_hybrid(self, fts_query: str, query_vec_json: Optional[str], top_k: int = 8) -> list[sqlite3.Row]:
+    def _keyword_hits(self, groups: list[list[str]], start: str, end: str, limit: int):
+        query = " OR ".join(" ".join(f'"{token}"' for token in group) for group in groups)
+        hits = self.conn.execute("""
+            SELECT s.id, bm25(summaries_fts) AS score
+            FROM summaries_fts JOIN conversation_summaries s ON s.id = summaries_fts.rowid
+            WHERE summaries_fts MATCH ? AND s.date_utc BETWEEN ? AND ?
+            ORDER BY score, s.id LIMIT ?
+        """, (query, start, end, limit)).fetchall()
+        # Unicode61 treats whole runs without spaces as one token. Supplement BM25
+        # with literal substring matches for scripts where word boundaries are absent.
+        if len(hits) < limit and any(not token.isascii() for group in groups for token in group):
+            seen = {row[0] for row in hits}
+            folded = [[token.casefold() for token in group] for group in groups]
+            for sid, summary, topics in self.conn.execute("""
+                SELECT id, summary, topics FROM conversation_summaries
+                WHERE date_utc BETWEEN ? AND ? ORDER BY id
+            """, (start, end)):
+                if sid in seen:
+                    continue
+                text = f"{summary} {topics or ''}".casefold()
+                if any(all(word in text for word in group) for group in folded):
+                    hits.append((sid, 0.0))
+                    if len(hits) == limit:
+                        break
+        return hits
+
+    def search_hybrid(self, fts_query: str, query_vec_json: Optional[str], top_k: int = 8, *,
+                      model: str = "", start: str = "0001-01-01", end: str = "9999-12-31") -> list[dict]:
+        """Rank live summaries inside the inclusive calendar range."""
+        groups = _keyword_groups(fts_query)
+        if top_k <= 0:
+            return []
         with self._lock:
-            cur = self.conn.cursor()
-            safe_q = _normalize_fts_query(fts_query)
-
-            # Fuse ranked candidates rather than mixing BM25 and distance scales.
-            if query_vec_json is not None and safe_q and (self.is_vss_enabled or self._python_vector_store):
-                import json as _json
-
-                search_limit = max(top_k * 3, 50)
-                fts_rows = cur.execute("""
-                    SELECT s.id, bm25(summaries_fts) AS bm
-                    FROM summaries_fts
-                    JOIN conversation_summaries s ON s.id = summaries_fts.rowid
-                    WHERE summaries_fts MATCH ?
-                    ORDER BY bm, s.id LIMIT ?
-                """, (safe_q, search_limit)).fetchall()
-                if self.is_vss_enabled:
-                    vector_rows = cur.execute("""
-                        SELECT sv.summary_id, candidates.distance
-                        FROM (
-                            SELECT rowid, distance FROM embeddings
-                            WHERE vss_search(vec, vss_search_params(?, ?))
-                        ) AS candidates
-                        JOIN summary_vec sv ON sv.emb_id = candidates.rowid
-                        ORDER BY candidates.distance, sv.summary_id
-                    """, (query_vec_json, search_limit)).fetchall()
-                else:
-                    vector_rows = self._python_vector_store.search(
-                        _json.loads(query_vec_json), top_k=search_limit,
-                    )
-
-                scores = _reciprocal_rank_fusion(vector_rows, [(r['id'], r['bm']) for r in fts_rows])
-                # Fetch before limiting so stale embedding IDs cannot crowd out live memories.
-                if not scores:
-                    return []
-                placeholders = ','.join('?' for _ in scores)
-                rows = cur.execute(f"""
-                    SELECT s.id,
-                           '[' || s.date_utc || '] ' || s.summary || ' (Topics: ' || COALESCE(s.topics, '') || ')' AS text,
-                           'summary' AS result_type
-                    FROM conversation_summaries s WHERE s.id IN ({placeholders})
-                """, list(scores)).fetchall()
-                results = [dict(row, score=scores[row['id']]) for row in rows]
-                results.sort(key=lambda row: (-row['score'], row['id']))
-                debug_log(f"Hybrid memory search: {len(vector_rows)} vector, {len(fts_rows)} keyword candidates", "jarvis")
-                return results[:top_k]
-
-            elif safe_q:
-                # FTS-only search over conversation summaries
-                summary_sql = f"""
-                SELECT s.id, bm25(summaries_fts) AS score,
-                       '[' || s.date_utc || '] ' || s.summary || ' (Topics: ' || COALESCE(s.topics, '') || ')' AS text,
-                       'summary' AS result_type
-                FROM summaries_fts
-                JOIN conversation_summaries s ON s.id = summaries_fts.rowid
-                WHERE summaries_fts MATCH ?
-                ORDER BY score
-                LIMIT {int(top_k)};
-                """
-                rows = cur.execute(summary_sql, (safe_q,)).fetchall()
-
+            limit = max(top_k * 3, 50)
+            keywords = self._keyword_hits(groups, start, end, limit) if groups else []
+            vectors = []
+            if model and query_vec_json is not None and groups:
+                from ..utils.vector_store import nearest
+                try:
+                    vectors = nearest(self.conn, model, json.loads(query_vec_json), start, end,
+                                      limit, vss=self.is_vss_enabled)
+                except (ValueError, TypeError, RuntimeError, sqlite3.Error) as exc:
+                    debug_log(f"Diary vector search unavailable ({type(exc).__name__})", "memory")
+            if vectors:
+                scores = _reciprocal_rank_fusion(vectors, keywords)
+                ids = sorted(scores, key=lambda sid: (-scores[sid], sid))[:top_k]
+            elif groups:
+                scores = dict(keywords[:top_k])
+                ids = list(scores)
             else:
-                # Fallback: latest conversation summaries
-                summary_sql = f"""
-                SELECT id, 0.0 AS score,
-                       '[' || date_utc || '] ' || summary || ' (Topics: ' || COALESCE(topics, '') || ')' AS text,
-                       'summary' AS result_type
-                FROM conversation_summaries
-                ORDER BY date_utc DESC
-                LIMIT {int(top_k)};
-                """
-                rows = cur.execute(summary_sql).fetchall()
-
-            return rows
+                ids = [row[0] for row in self.conn.execute("""
+                    SELECT id FROM conversation_summaries WHERE date_utc BETWEEN ? AND ?
+                    ORDER BY date_utc DESC, id LIMIT ?
+                """, (start, end, top_k))]
+                scores = dict.fromkeys(ids, 0.0)
+            debug_log(f"Diary candidates: {len(vectors)} vector, {len(keywords)} keyword", "memory")
+            if not ids:
+                return []
+            placeholders = ",".join("?" for _ in ids)
+            rows = self.conn.execute(f"""
+                SELECT id, date_utc, summary, topics FROM conversation_summaries
+                WHERE id IN ({placeholders}) AND date_utc BETWEEN ? AND ?
+            """, (*ids, start, end))
+            results = {}
+            for sid, day, summary, topics in rows:
+                text = f"[{day}] {summary}" + (f" (Topics: {topics})" if topics else "")
+                results[sid] = dict(id=sid, score=scores[sid], text=text, result_type="summary",
+                                    date=day, summary=summary)
+            return [results[sid] for sid in ids if sid in results]
 
     # --- Meals API ---
     def insert_meal(
@@ -372,7 +344,7 @@ class Database:
         """Insert or update a conversation summary for a given date. Returns the row's ID.
 
         An existing row for the date and source keeps its ID, so its FTS entry (through the
-        update trigger) and its embedding stay attached to it.
+        update trigger) stays attached to it. Changed text invalidates the embedding.
 
         ``ts_utc`` defaults to "now". Maintenance ops that rewrite an
         existing row's content without changing what it represents (e.g.
@@ -400,29 +372,18 @@ class Database:
             return int(row["id"])
 
     def delete_summary_embedding(self, summary_id: int) -> None:
-        """Remove a summary's embedding, for when its text changed and no new embedding is available."""
-        with self._lock:
-            if self.is_vss_enabled:
-                self.conn.execute(
-                    "DELETE FROM embeddings WHERE rowid IN (SELECT emb_id FROM summary_vec WHERE summary_id = ?)",
-                    (summary_id,))
-                self.conn.execute("DELETE FROM summary_vec WHERE summary_id = ?", (summary_id,))
-                self.conn.commit()
-        if self._python_vector_store is not None:
-            self._python_vector_store.delete_vector(summary_id)
+        """Drop an embedding when its source text is no longer current."""
+        with self._lock, self.conn:
+            self.conn.execute("DELETE FROM diary_vectors WHERE summary_id = ?", (summary_id,))
 
     def delete_conversation_summary(self, summary_id: int) -> bool:
         """Delete a diary summary together with its FTS entry and its embedding."""
-        with self._lock:
-            if self.is_vss_enabled:
+        with self._lock, self.conn:
+            if self.is_vss_enabled and _table_exists(self.conn, "summary_vec"):
                 self.conn.execute(
                     "DELETE FROM embeddings WHERE rowid IN (SELECT emb_id FROM summary_vec WHERE summary_id = ?)",
                     (summary_id,))
-            deleted = delete_summary_rows(self.conn, summary_id)
-            self.conn.commit()
-        if self._python_vector_store is not None:
-            self._python_vector_store.delete_vector(summary_id)
-        return deleted
+            return delete_summary_rows(self.conn, summary_id)
 
     def get_conversation_summary(self, date_utc: str, source_app: str = "jarvis") -> Optional[sqlite3.Row]:
         """Get conversation summary for a specific date."""
@@ -470,30 +431,11 @@ class Database:
             ).fetchall()
             return rows
 
-    def upsert_summary_embedding(self, summary_id: int, vec: Sequence[float]) -> Optional[int]:
-        """Store or replace the embedding of a conversation summary (one embedding per summary)."""
-        if self.is_vss_enabled:
-            # Use sqlite-vss
-            import json
-            with self._lock:
-                cur = self.conn.cursor()
-                cur.execute(
-                    "DELETE FROM embeddings WHERE rowid IN (SELECT emb_id FROM summary_vec WHERE summary_id = ?)",
-                    (summary_id,))
-                emb_id = cur.execute("SELECT COALESCE(MAX(rowid), 0) + 1 FROM embeddings").fetchone()[0]
-                cur.execute("INSERT INTO embeddings(rowid, vec) VALUES (?, ?)", (emb_id, json.dumps([float(x) for x in vec])))
-                cur.execute(
-                    "INSERT OR REPLACE INTO summary_vec(summary_id, emb_id) VALUES (?, ?)",
-                    (summary_id, emb_id),
-                )
-                self.conn.commit()
-                return int(emb_id)
-        elif self._python_vector_store:
-            # Use Python vector store
-            self._python_vector_store.add_vector(summary_id, list(vec))
-            return summary_id  # Return summary_id as a placeholder for emb_id
-        else:
-            return None
+    def upsert_summary_embedding(self, summary_id: int, vec: Sequence[float], *, model: str) -> None:
+        """Store one embedding tagged with the model which produced it."""
+        from ..utils.vector_store import store_vector
+        with self._lock, self.conn:
+            store_vector(self.conn, summary_id, model, vec)
 
     def close(self) -> None:
         try:

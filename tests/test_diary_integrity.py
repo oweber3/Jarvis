@@ -30,15 +30,7 @@ def _cfg(embedding_model: str = ""):
 
 
 @pytest.fixture
-def fresh_vector_store(monkeypatch):
-    """The vector stores are process-wide singletons bound to the first path; start clean."""
-    from jarvis.utils import fast_vector_store, vector_store
-    monkeypatch.setattr(fast_vector_store, "_faiss_vector_store", None)
-    monkeypatch.setattr(vector_store, "_python_vector_store", None)
-
-
-@pytest.fixture
-def db_path(tmp_path, fresh_vector_store):
+def db_path(tmp_path):
     return str(tmp_path / "jarvis.db")
 
 
@@ -150,7 +142,7 @@ class TestSemanticRecall:
             _cfg(embedding_model="nomic-embed-text"))
 
         # Same meaning (same vector), no shared keyword.
-        assert [r["id"] for r in diary_db.search_hybrid("astronomy", json.dumps(VECTOR))] == [summary_id]
+        assert [r["id"] for r in diary_db.search_hybrid("astronomy", json.dumps(VECTOR), model="nomic-embed-text")] == [summary_id]
 
     def test_no_embedding_model_means_no_embedding_call(self, diary_db, monkeypatch):
         monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: "SUMMARY: Notes.\nTOPICS: a, b, c")
@@ -179,18 +171,18 @@ class TestSummaryRowsStayConsistent:
     def test_a_summary_has_one_embedding_however_often_it_is_updated(self, diary_db):
         for text in ("kayaking", "chess", "groceries"):
             sid = diary_db.upsert_conversation_summary("2026-10-12", f"The user mentioned {text}", text)
-            diary_db.upsert_summary_embedding(sid, VECTOR)
+            diary_db.upsert_summary_embedding(sid, VECTOR, model="m")
 
-        hits = diary_db._python_vector_store.search(VECTOR, top_k=10)
-        assert [summary_id for summary_id, _distance in hits] == [sid]
+        hits = diary_db.search_hybrid("unrelated", json.dumps(VECTOR), model="m")
+        assert [hit["id"] for hit in hits] == [sid]
 
     def test_deleting_a_summary_removes_its_embedding(self, diary_db, db_path):
         sid = diary_db.upsert_conversation_summary("2026-10-12", "The user asked about quasars", "space")
-        diary_db.upsert_summary_embedding(sid, VECTOR)
+        diary_db.upsert_summary_embedding(sid, VECTOR, model="m")
 
         assert diary_db.delete_conversation_summary(sid)
-        assert diary_db._python_vector_store.search(VECTOR, top_k=10) == []
-        assert diary_db.conn.execute("SELECT COUNT(*) FROM faiss_vector_store").fetchone()[0] == 0
+        assert diary_db.search_hybrid("unrelated", json.dumps(VECTOR), model="m") == []
+        assert diary_db.conn.execute("SELECT COUNT(*) FROM diary_vectors").fetchone()[0] == 0
 
 
 class TestExistingDatabaseRepair:
@@ -229,7 +221,7 @@ class TestExistingDatabaseRepair:
             for table in ("python_vector_store", "faiss_vector_store"):
                 ids = [r[0] for r in db.conn.execute(f"SELECT summary_id FROM {table}")]
                 assert ids == [live], table
-            assert [sid for sid, _ in db._python_vector_store.search(VECTOR, top_k=10)] == [live]
+            assert db.search_hybrid("unrelated", json.dumps(VECTOR), model="m") == []
             assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         finally:
             db.close()
@@ -354,13 +346,13 @@ class TestShutdownBudget:
         monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: "SUMMARY: The user likes kayaking.\nTOPICS: a, b, c")
         monkeypatch.setattr(conv, "_embed_text", lambda *a, **k: VECTOR)
         sid = conv.update_daily_conversation_summary(diary_db, ["User: kayaking"], _cfg(embedding_model="m"))
-        assert [i for i, _ in diary_db._python_vector_store.search(VECTOR, top_k=5)] == [sid]
+        assert [row["id"] for row in diary_db.search_hybrid("unrelated", json.dumps(VECTOR), model="m")] == [sid]
 
         monkeypatch.setattr(conv, "_direct_llm", lambda *a, **k: "SUMMARY: The user likes chess.\nTOPICS: a, b, c")
         monkeypatch.setattr(conv, "_embed_text", lambda *a, **k: None)  # embedding service down
         conv.update_daily_conversation_summary(diary_db, ["User: chess"], _cfg(embedding_model="m"))
 
-        assert diary_db._python_vector_store.search(VECTOR, top_k=5) == []
+        assert diary_db.search_hybrid("unrelated", json.dumps(VECTOR), model="m") == []
 
     def test_streamed_batches_are_separated(self, db, monkeypatch):
         streamed: list[str] = []
@@ -391,7 +383,7 @@ def test_memory_viewer_delete_removes_the_embedding(db_path, monkeypatch):
 
     db = Database(db_path)
     sid = db.upsert_conversation_summary("2026-10-12", "The user asked about quasars", "space")
-    db.upsert_summary_embedding(sid, VECTOR)
+    db.upsert_summary_embedding(sid, VECTOR, model="m")
     db.close()
     monkeypatch.setattr(memory_viewer, "_get_db_path", lambda: db_path)
     monkeypatch.setattr(memory_viewer, "_db_conn", None)
@@ -400,7 +392,7 @@ def test_memory_viewer_delete_removes_the_embedding(db_path, monkeypatch):
 
     assert response.status_code == 200
     conn = memory_viewer.get_db()
-    for table in ("faiss_vector_store", "conversation_summaries"):
+    for table in ("diary_vectors", "conversation_summaries"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     assert _fts_is_consistent(conn)
     conn.close()

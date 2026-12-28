@@ -188,7 +188,6 @@ hiddenimports = [
     # Utils modules
     'jarvis.utils',
     'jarvis.utils.fast_vector_store',
-    'jarvis.utils.fuzzy_search',
     'jarvis.utils.location',
     'jarvis.utils.redact',
     'jarvis.utils.vector_store',

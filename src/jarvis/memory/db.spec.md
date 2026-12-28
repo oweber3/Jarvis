@@ -1,7 +1,13 @@
 # Diary retrieval
 
 `Database.search_hybrid` searches conversation summaries with FTS5 and optional
-vector candidates. Both Python/FAISS and sqlite-vss use the same fusion routine.
+vector candidates. Python, FAISS and sqlite-vss use the same fusion routine.
+Unicode words are quoted for FTS5, with an interior `OR` separating alternatives.
+Literal substring matches supplement FTS for non-ASCII words inside unsegmented
+text. Search logs contain counts and error types only.
+Inclusive start and end days restrict both sources before ranking and limiting.
+An ISO timestamp contributes its written calendar date, regardless of offset.
+Date-only lookup covers the whole diary.
 
 - Candidate pools contain up to `max(top_k * 3, 50)` hits per source.
 - Lower vector distance and more negative FTS5 BM25 rank first in their own lists.
@@ -21,10 +27,12 @@ controlled corpus. It exercises ranking, not a particular embedding model.
 - `upsert_conversation_summary` updates the row for a `(date_utc, source_app)` in
   place (`ON CONFLICT DO UPDATE`), so the row keeps its ID and the FTS update
   trigger keeps `summaries_fts` in step with it.
-- `can_store_embeddings` is true when sqlite-vss is loaded or a FAISS or Python
-  vector store is in use; every diary write path embeds when it is true and an
-  embedding model is configured. A summary has at most one embedding:
-  `upsert_summary_embedding` replaces the previous one for that ID.
+- Every diary write path can store embeddings when a model is configured.
+  `diary_vectors` holds one normalised float32 vector per live summary, with its
+  model identifier, actual dimension and encoding version. An update to the text
+  or topics invalidates the vector. Only matching sets enter a search. No index
+  or connection is shared between databases. Missing or incompatible vectors
+  leave keyword search available.
 - `delete_conversation_summary` (and `delete_summary_rows` for a plain
   connection such as the memory viewer's) removes the row, its FTS entry
   (delete trigger) and its stored embedding.
@@ -38,8 +46,11 @@ a lower version is brought up once:
   embeddings stored for IDs no summary has (left behind by rows that were
   replaced rather than updated).
 
-The repair runs before the vector store loads, so only live embeddings are
-loaded. A repair that fails (the file is busy, for example) is rolled back and
+- Version 2 uses the labelled vector table created with the schema. Unlabelled
+  vectors stay outside retrieval. Summaries retain their IDs, text and dates
+  and are searchable immediately, including while new embeddings are unavailable.
+
+A repair that fails (the file is busy, for example) is rolled back and
 logged, the database opens as it is, and the repair runs at the next open. The
 repair waits at most 250 ms for another connection's lock, then the
 connection's usual busy timeout applies again.
