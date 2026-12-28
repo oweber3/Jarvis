@@ -314,7 +314,13 @@ class TestChatThroughTheSharedHub:
         _, found, _ = client.request("GET", "/api/search?q=milk")
         assert len(found["results"]) == 1
         assert client.request("GET", "/api/models")[0] == 200
-        assert client.request("GET", "/api/suggestions")[0] == 200
+        _, suggestions, _ = client.request("GET", "/api/suggestions")
+        assert suggestions["cards"]
+
+    def test_phone_cannot_change_desktop_voice_preference(self, server, store):
+        client = paired_client(server, store)
+        _, created, _ = client.request("POST", "/api/chats", {})
+        assert client.request("PATCH", f"/api/chats/{created['chat']['id']}", {"voice_joins": False})[0] == 404
 
     @pytest.mark.parametrize("method,path,body", [
         ("POST", "/api/clear", {"confirm": True}), ("POST", "/api/attachments/screenshot", {}),

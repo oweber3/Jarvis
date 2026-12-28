@@ -1,6 +1,6 @@
 # Phone Access Specification
 
-Jarvis can be reached from the user's phone through a web app served by the daemon on the PC. The phone shows the same chat as the web chat (`webchat/webchat.spec.md`: thread, tool steps, projects, model picker, start screen), a full-screen voice mode with the desktop's particle-sphere orb (`src/desktop_app/orb_widget.spec.md`), pending desktop confirmations and quick actions, and the user can talk to Jarvis from the phone and hear the reply on the phone in Jarvis's own voice. Nothing is hosted elsewhere: the phone talks straight to the PC over the home network or a private VPN the owner chooses (for example Tailscale, Headscale or WireGuard). How the phone reaches the PC is the owner's choice and outside Jarvis.
+Jarvis can be reached from the user's phone through a web app served by the daemon on the PC. The phone shows the same chat as the web chat (`webchat/webchat.spec.md`: thread, tool steps, projects, model and effort menus), a full-screen voice mode with the desktop's particle-sphere orb (`src/desktop_app/orb_widget.spec.md`), pending desktop confirmations and quick actions, and the user can talk to Jarvis from the phone and hear the reply on the phone in Jarvis's own voice. Nothing is hosted elsewhere: the phone talks straight to the PC over the home network or a private VPN the owner chooses (for example Tailscale, Headscale or WireGuard). How the phone reaches the PC is the owner's choice and outside Jarvis.
 
 ## Principles
 
@@ -129,7 +129,7 @@ Static files need no token; they hold no data: `/` and `/index.html`, `/assets/<
 | `POST /api/unpair` | token | | Revokes the calling device |
 | `POST /api/voice` | token | raw audio (`application/octet-stream`) | A spoken request (**Voice**) |
 | `GET /api/audio/<token>` | device token and audio token | | One reply's audio, once (**Voice**) |
-| The chat routes | token | | `GET /api/state`, `/api/models`, `/api/suggestions`, `/api/library`, `/api/search`, `POST /api/projects`, `PATCH`/`DELETE /api/projects/<id>`, `POST /api/chats`, `GET`/`PATCH`/`DELETE /api/chats/<id>`, `POST /api/chats/<id>/open`, `POST /api/chats/<id>/rewind` (with `"speak"` as for `POST /api/chat`), `POST /api/attachments`, `DELETE /api/attachments/<id>`, `GET /api/attachments/support`, `POST /api/model`: exactly as in `webchat/webchat.spec.md` (HTTP API), served by the same `ChatApi` |
+| The chat routes | token | | `GET /api/state`, `/api/models`, `/api/suggestions`, `/api/library`, `/api/search`, `POST /api/projects`, `PATCH`/`DELETE /api/projects/<id>`, `POST /api/chats`, `GET`/`PATCH`/`DELETE /api/chats/<id>`, `POST /api/chats/<id>/open`, `POST /api/chats/<id>/rewind` (with `"speak"` as for `POST /api/chat`), `POST /api/attachments`, `DELETE /api/attachments/<id>`, `GET /api/attachments/support`, `POST /api/model`: served by the same `ChatApi` (see `webchat/webchat.spec.md`, HTTP API). Suggestions are phone only. The phone cannot patch `voice_joins` (404) |
 
 Not served to a phone, answered `404`: `POST /api/clear` (deleting everything is a desktop action), `POST /api/attachments/screenshot` (the screen of the PC is not for a phone to ask for), `GET /api/identity` and the `/api/mic/*` routes (the PC's microphone; a phone records with its own).
 
@@ -199,11 +199,11 @@ These are requirements, not defaults:
 
 ## Transcript
 
-The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, the desktop chat, the web chat and the phone all land in one chat with one history. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
+The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, the desktop chat, the web chat and the phone share one conversation. The desktop can opt out of saving desktop voice exchanges per chat. Phone speech always joins the open chat. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
 
 ## The phone app
 
-The phone app is the web chat's React app built in its `phone` mode (`webchat-ui/`, `npm run build:phone`), so the phone and the desktop share one set of components: thread, tool steps, Edit and Ask again, long chats a page at a time, projects sidebar (in a drawer), model picker, start screen, timestamps, search, attachments and light and dark. Its colours are the HUD palettes generated from `desktop_app/themes.py`; the orb's colours are generated from `ORB_PALETTE` (`webchat-ui/src/generated/orbPalette.ts`), and a test fails when the committed file is stale.
+The phone app is the web chat's React app built in its `phone` mode (`webchat-ui/`, `npm run build:phone`), so the phone and the desktop share one set of components: thread, tool steps, Edit and Ask again, long chats a page at a time, projects sidebar (in a drawer), model and effort menus, timestamps, search, attachments and light and dark. The phone keeps its own greeting, suggestion cards, mark and reply mode switch. Its colours are the HUD palettes generated from `desktop_app/themes.py`; the orb's colours are generated from `ORB_PALETTE` (`webchat-ui/src/generated/orbPalette.ts`), and a test fails when the committed file is stale.
 
 The phone mode lays the page out as a phone chat app, chat first. What it changes:
 

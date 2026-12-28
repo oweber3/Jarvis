@@ -1,5 +1,4 @@
-// Dark is the Jarvis look; light is the same palette's light variant. Both come from the desktop theme
-// (generated/theme.css). The choice is remembered in the browser's storage when it allows.
+// Each app remembers its own appearance on its own origin.
 
 export type Theme = "dark" | "light"
 export type ThemeStorage = Pick<Storage, "getItem" | "setItem">

@@ -278,6 +278,8 @@ The desktop has one appearance, stored in `appearance`: Dark (default), Light or
 
 The memory viewer page (Flask HTML) generates its CSS variables from `PALETTES` and its icons as one hidden SVG sprite from `LINE_ICONS` (`<use href="#i-name">`, stroked in `currentColor`), draws its graph canvas from those variables, and uses system font stacks only. It makes no external request: no web fonts, scripts or stylesheets are fetched.
 
+The phone palettes stay independent of the desktop and use the orb hues. The chat waiting page uses the selected desktop appearance.
+
 ## Update System
 
 The desktop app includes an auto-update mechanism:

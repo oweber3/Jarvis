@@ -54,6 +54,16 @@ describe("stopping and busy", () => {
     expect(screen.getAllByText("a slow question")).toHaveLength(1)
   })
 
+  it("identifies a failed request separately from an intentional stop", async () => {
+    const fake = new FakeJarvis()
+    fake.next = "fail"
+    mount(fake)
+    await screen.findByText("Answer 0")
+    await send("please try")
+    const status = await screen.findByRole("status", { name: "Reply failed" })
+    expect(status.textContent).toContain("Jarvis couldn't answer that.")
+  })
+
   it("a message Jarvis was too busy to take goes back into the message box", async () => {
     const fake = new FakeJarvis({ chats: [{ id: "c1", title: "Chat", messages: 2 }] })
     mount(fake)

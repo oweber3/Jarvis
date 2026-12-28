@@ -1,21 +1,19 @@
 import { useAui, useAuiState } from "@assistant-ui/react"
-import { KeyboardIcon, MicIcon, PanelLeftIcon, XIcon } from "lucide-react"
+import { PanelLeftIcon, XIcon } from "lucide-react"
 import { useEffect, useState, type FC } from "react"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { COMPOSER_KEYS, fieldOf, resolveShortcut, SHORTCUTS } from "@/shortcuts"
+import { ChatSettings, ShortcutsDialog } from "@/components/ChatSettings"
+import { fieldOf, resolveShortcut } from "@/shortcuts"
 import { presence } from "@/presence"
 import { useNarrow } from "@/layout"
 import { MicButton } from "@/components/MicButton"
 import { ModelPicker } from "@/components/ModelPicker"
 import { ProjectsSidebar } from "@/components/ProjectsSidebar"
 import { Thread } from "@/components/thread.aui"
-import { StartScreen } from "@/components/StartScreen"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { chatTitle } from "@/conversion"
 import { chatValue, currentValue, describeValue } from "@/models"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { ReplyAnnouncer } from "@/components/ReplyAnnouncer"
-import { ThemeSwitch } from "@/components/ThemeSwitch"
 import { JarvisProvider, useJarvis } from "@/useJarvis"
 
 export const App: FC = () => (
@@ -142,21 +140,21 @@ const Shell: FC = () => {
       )}
       <aside
         aria-label="Chats"
-        className={`border-border bg-card w-72 max-w-[85vw] shrink-0 border-e max-md:fixed max-md:inset-y-0 max-md:start-0 max-md:z-40 max-md:shadow-2xl md:bg-card/50 ${sidebarOpen ? "" : "hidden"}`}
+        className={`bg-(--sidebar) w-64 max-w-[85vw] shrink-0 max-md:fixed max-md:inset-y-0 max-md:start-0 max-md:z-40 max-md:shadow-xl ${sidebarOpen ? "" : "hidden"}`}
       >
-        <ProjectsSidebar />
+        <ProjectsSidebar footer={<ChatSettings />} />
       </aside>
       <main className="flex min-w-0 flex-1 flex-col">
-        <Header onToggleSidebar={() => setSidebarOpen((open) => !open)} onShowShortcuts={() => setHelpOpen(true)} />
+        <Header onToggleSidebar={() => setSidebarOpen((open) => !open)} />
         <StatusBanner reachable={reachable} ready={ready} />
         <ModelReminder />
         <div className="min-h-0 flex-1">
-          <Thread components={{ ComposerLeading: ModelPicker, Welcome: StartScreen, ComposerTrailing: MicButton }} />
+          <Thread components={{ ComposerLeading: ModelPicker, ComposerTrailing: MicButton }} />
         </div>
       </main>
       <ShortcutsDialog open={helpOpen} onOpenChange={setHelpOpen} />
       {toast && (
-        <div role="alert" className="bg-popover text-popover-foreground border-border animate-in fade-in slide-in-from-bottom-2 absolute bottom-28 left-1/2 z-40 flex max-w-md -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-2.5 text-sm shadow-(--shadow-raised)">
+        <div role="alert" className="bg-popover text-popover-foreground border-border animate-in fade-in slide-in-from-top-2 absolute top-14 left-1/2 z-40 flex w-max max-w-[min(28rem,90vw)] -translate-x-1/2 items-center gap-3 rounded-xl border px-4 py-2.5 text-sm shadow-(--shadow-raised)">
           <span>{toast}</span>
           <button type="button" aria-label="Dismiss" onClick={actions.dismissToast} className="text-muted-foreground hover:text-foreground">
             <XIcon className="size-4" />
@@ -167,10 +165,10 @@ const Shell: FC = () => {
   )
 }
 
-const Header: FC<{ onToggleSidebar: () => void; onShowShortcuts: () => void }> = ({ onToggleSidebar, onShowShortcuts }) => {
+const Header: FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
   const { chat } = useJarvis()
   return (
-    <header className="border-border bg-background/80 supports-[backdrop-filter]:bg-background/60 flex h-14 shrink-0 items-center gap-2 border-b px-3 backdrop-blur-md">
+    <header className="flex h-14 shrink-0 items-center gap-2 px-3">
       <button
         type="button"
         onClick={onToggleSidebar}
@@ -180,28 +178,8 @@ const Header: FC<{ onToggleSidebar: () => void; onShowShortcuts: () => void }> =
       >
         <PanelLeftIcon className="size-4" />
       </button>
-      <div className="flex min-w-0 items-center gap-2.5">
-        <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-tight">{chat ? chatTitle(chat) : "Jarvis"}</h1>
-        <Presence />
-      </div>
-      <span className="flex-1" />
-      <span
-        className="text-muted-foreground sm:border-border flex shrink-0 items-center gap-1.5 rounded-full text-xs sm:border sm:px-2.5 sm:py-1"
-        title="What you say to Jarvis by voice is added to this chat"
-      >
-        <MicIcon className="text-primary size-3.5" aria-hidden />
-        <span className="max-sm:sr-only">Voice joins this chat</span>
-      </span>
-      <button
-        type="button"
-        onClick={onShowShortcuts}
-        aria-label="Keyboard shortcuts"
-        title="Keyboard shortcuts (?)"
-        className="text-muted-foreground hover:bg-muted hover:text-foreground flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors"
-      >
-        <KeyboardIcon className="size-4" />
-      </button>
-      <ThemeSwitch />
+      <h1 className="text-muted-foreground min-w-0 flex-1 truncate text-sm font-medium">{chat ? chatTitle(chat) : "Jarvis"}</h1>
+      <Presence />
     </header>
   )
 }
@@ -223,39 +201,13 @@ const Presence: FC = () => {
       role="status"
       data-slot="presence"
       data-tone={now.tone}
-      className="text-muted-foreground bg-muted/50 flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs"
+      className="text-muted-foreground me-2 flex shrink-0 items-center gap-2 text-sm"
     >
       <span aria-hidden className={`size-1.5 rounded-full ${PRESENCE_DOT[now.tone]}`} />
-      <span className="max-sm:sr-only">{now.label}</span>
+      <span className={now.tone === "online" ? "sr-only" : undefined}>{now.label}</span>
     </span>
   )
 }
-
-// What the keyboard can do. Opened with the header button or "?".
-const ShortcutsDialog: FC<{ open: boolean; onOpenChange: (open: boolean) => void }> = ({ open, onOpenChange }) => (
-  <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="sm:max-w-sm">
-      <DialogHeader>
-        <DialogTitle>Keyboard shortcuts</DialogTitle>
-        <DialogDescription>On a Mac, use Cmd in place of Ctrl.</DialogDescription>
-      </DialogHeader>
-      <ul className="flex flex-col gap-2 text-sm">
-        {[...SHORTCUTS, ...COMPOSER_KEYS].map((shortcut) => (
-          <li key={shortcut.label} className="flex items-center justify-between gap-4">
-            <span>{shortcut.label}</span>
-            <span className="flex shrink-0 gap-1">
-              {shortcut.keys.map((name) => (
-                <kbd key={name} className="bg-muted text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-xs">
-                  {name}
-                </kbd>
-              ))}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </DialogContent>
-  </Dialog>
-)
 
 const StatusBanner: FC<{ reachable: boolean; ready: boolean }> = ({ reachable, ready }) => {
   const { actions } = useJarvis()

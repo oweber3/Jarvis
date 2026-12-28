@@ -71,7 +71,87 @@ def _palette(light: bool) -> dict[str, str]:
 
 PALETTES = {"dark": _palette(False), "light": _palette(True)}
 HUD_COLORS = PALETTES["dark"].copy()
-HUD_COLORS_LIGHT = PALETTES["light"]
+
+# Phone colours are independent of desktop appearance.
+PHONE_COLOURS = {
+    "bg_primary": ORB_PALETTE["backdrop"],
+    "bg_secondary": "#0b1220",
+    "bg_tertiary": "#111c30",
+    "bg_card": "#0d1626",
+    "bg_hover": "#16233b",
+    "panel_top": "#0f1b2e",
+
+    "accent_primary": ORB_PALETTE["cyan"],
+    "accent_secondary": ORB_PALETTE["cyan_light"],
+    "accent_deep": ORB_PALETTE["blue"],
+    "accent_indigo": ORB_PALETTE["indigo"],
+    "accent_glow": "rgba(34, 211, 238, 0.15)",
+    "indigo_glow": "rgba(129, 140, 248, 0.12)",
+    "accent_muted": ORB_PALETTE["slate_dark"],
+
+    "text_primary": "#e2e8f0",
+    "text_secondary": "#cbd5e1",
+    "text_muted": ORB_PALETTE["slate_light"],
+
+    "border": "#1e293b",
+    "border_strong": ORB_PALETTE["slate"],
+    "border_glow": "rgba(34, 211, 238, 0.3)",
+    "hairline": "rgba(34, 211, 238, 0.16)",
+
+    "success": ORB_PALETTE["green"],
+    "success_light": ORB_PALETTE["green_light"],
+    "success_deep": "#16a34a",
+    "success_glow": "rgba(34, 197, 94, 0.12)",
+    "success_border": "rgba(34, 197, 94, 0.3)",
+    "warning": ORB_PALETTE["amber"],
+    "warning_light": ORB_PALETTE["amber_light"],
+    "warning_glow": "rgba(245, 158, 11, 0.12)",
+    "warning_border": "rgba(245, 158, 11, 0.3)",
+    "error": ORB_PALETTE["red"],
+    "error_light": ORB_PALETTE["red_light"],
+    "error_glow": "rgba(239, 68, 68, 0.15)",
+    "error_border": "rgba(239, 68, 68, 0.35)",
+}
+
+PHONE_COLOURS_LIGHT = {
+    "bg_primary": "#f4f7fb",
+    "bg_secondary": "#ffffff",
+    "bg_tertiary": "#e6edf6",
+    "bg_card": "#ffffff",
+    "bg_hover": "#dbe6f3",
+    "panel_top": "#ffffff",
+
+    "accent_primary": "#0b6a84",
+    "accent_secondary": "#0b6f8a",
+    "accent_deep": "#1d4ed8",
+    "accent_indigo": "#4f46e5",
+    "accent_glow": "rgba(14, 116, 144, 0.12)",
+    "indigo_glow": "rgba(79, 70, 229, 0.08)",
+    "accent_muted": "#cbd5e1",
+
+    "text_primary": "#0f172a",
+    "text_secondary": "#334155",
+    "text_muted": "#475569",
+
+    "border": "#cbd5e1",
+    "border_strong": "#94a3b8",
+    "border_glow": "rgba(14, 116, 144, 0.35)",
+    "hairline": "rgba(14, 116, 144, 0.22)",
+
+    "success": "#15803d",
+    "success_light": "#16a34a",
+    "success_deep": "#166534",
+    "success_glow": "rgba(21, 128, 61, 0.10)",
+    "success_border": "rgba(21, 128, 61, 0.3)",
+    "warning": "#b45309",
+    "warning_light": "#d97706",
+    "warning_glow": "rgba(180, 83, 9, 0.10)",
+    "warning_border": "rgba(180, 83, 9, 0.3)",
+    "error": "#b91c1c",
+    "error_light": "#dc2626",
+    "error_glow": "rgba(185, 28, 28, 0.10)",
+    "error_border": "rgba(185, 28, 28, 0.35)",
+}
 _appearance = "dark"
 _resolved = "dark"
 

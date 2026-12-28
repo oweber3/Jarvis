@@ -39,7 +39,7 @@ export const PhoneSettings: FC = () => {
         <div className="flex flex-col gap-5 pb-2 text-sm">
           <Section title="Who answers">
             <div className="flex flex-wrap items-center gap-2">
-              <ModelPicker />
+              <ModelPicker phone />
             </div>
           </Section>
           <Section title="Appearance">

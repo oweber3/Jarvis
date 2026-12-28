@@ -1,4 +1,4 @@
-"""The start screen's suggestion cards. See ``webchat.spec.md``, Start screen.
+"""The phone start screen's suggestion cards. See ``webchat.spec.md``, Start screen.
 
 Cards are built from names only: the owner's routines and workspaces first, then a few generic
 examples. The wording of an owner card comes from the fast path's locale file (``suggestions`` block of

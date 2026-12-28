@@ -1,8 +1,8 @@
-"""The web chat page's palettes, generated from the desktop HUD theme.
+"""The phone app's palettes, generated from the phone theme.
 
 ``python -m desktop_app.web_chat_theme`` rewrites ``webchat-ui/src/generated/theme.css``. The page's
-styles map assistant-ui's colour tokens onto these ``--hud-*`` variables, so the chat and the Qt windows
-share one source of colour (``themes.py``): the dark palette is ``:root`` and the light one is
+styles map assistant-ui's colour tokens onto these ``--hud-*`` variables, so the phone palettes
+have one source of colour (``themes.py``): the dark palette is ``:root`` and the light one is
 ``:root[data-theme="light"]``. See ``jarvis/webchat/webchat.spec.md``.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Dict
 
-from desktop_app.themes import FONT_MONO, FONT_UI, HUD_COLORS, HUD_COLORS_LIGHT, ORB_PALETTE
+from desktop_app.themes import FONT_MONO, FONT_UI, PHONE_COLOURS, PHONE_COLOURS_LIGHT, ORB_PALETTE
 
 GENERATED = Path(__file__).resolve().parents[2] / "webchat-ui" / "src" / "generated" / "theme.css"
 GENERATED_ORB = GENERATED.with_name("orbPalette.ts")
@@ -33,8 +33,8 @@ def _block(selector: str, palette: Dict[str, str], ink: str, fonts: bool) -> lis
 def theme_css() -> str:
     """``:root`` custom properties for the dark palette and the fonts, then the light palette's overrides."""
     lines = ["/* Generated from desktop_app/themes.py by `python -m desktop_app.web_chat_theme`. Do not edit. */"]
-    lines += _block(":root", HUD_COLORS, INK_ON_ACCENT["dark"], fonts=True)
-    lines += _block(':root[data-theme="light"]', HUD_COLORS_LIGHT, INK_ON_ACCENT["light"], fonts=False)
+    lines += _block(":root", PHONE_COLOURS, INK_ON_ACCENT["dark"], fonts=True)
+    lines += _block(':root[data-theme="light"]', PHONE_COLOURS_LIGHT, INK_ON_ACCENT["light"], fonts=False)
     return "\n".join(lines) + "\n"
 
 

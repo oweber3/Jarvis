@@ -13,6 +13,7 @@ const chat = (id: string, day: number, extra: Partial<Chat> = {}): Chat => ({
   last_mode: "",
   last_model: "",
   pinned: false,
+  voice_joins: true,
   ...extra,
 })
 

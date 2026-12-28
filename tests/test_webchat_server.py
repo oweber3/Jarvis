@@ -439,30 +439,34 @@ class TestPolling:
         assert call(parts, "GET", "/api/poll?rev=abc&after=xyz")[0] == 200
 
 
-class TestSuggestionsEndpoint:
-    def test_returns_cards_built_from_the_backend_sources(self, parts):
-        parts.backend.suggestion_data = {"routines": ["morning"], "workspaces": ["study"], "workspaces_available": True}
-        status, data, response = call(parts, "GET", "/api/suggestions")
-        assert status == 200 and response.getheader("Cache-Control") == "no-store"
-        assert [c["kind"] for c in data["cards"]][:2] == ["routine", "workspace"]
-        assert data["cards"][0]["action"] == "send" and "morning" in data["cards"][0]["text"]
+class TestChatPreferences:
+    def test_suggestions_are_only_served_to_the_phone(self, parts):
+        assert call(parts, "GET", "/api/suggestions")[0] == 404
 
-    def test_nothing_configured_still_offers_examples(self, parts):
-        status, data, _ = call(parts, "GET", "/api/suggestions")
-        assert status == 200 and data["cards"] and {c["kind"] for c in data["cards"]} == {"example"}
+    def test_voice_preference_belongs_to_one_chat_and_only_affects_new_desktop_speech(self, parts):
+        hub = parts.hub
+        chat = hub.new_chat().chat
+        path = f"/api/chats/{chat.id}"
+        parts.backend.speak("before", "saved")
+        assert call(parts, "PATCH", path, {"voice_joins": False})[0] == 200
+        parts.backend.speak("desktop", "spoken")
+        hub.sync()
+        hub.submit("typed")
+        hub.submit("phone", origin="phone", source="voice")
+        page = call(parts, "GET", path)[1]
+        assert page["chat"]["voice_joins"] is False
+        assert [m["text"] for m in page["messages"]] == ["before", "saved", "typed", "Done.", "phone", "Done."]
+        assert hub.new_chat().chat.voice_joins
+        hub.open_chat(chat.id)
+        assert not hub.snapshot(0)["chat"]["voice_joins"]
+        assert call(parts, "PATCH", path, {"voice_joins": True})[0] == 200
+        parts.backend.speak("after", "saved again")
+        hub.sync()
+        assert call(parts, "GET", path)[1]["messages"][-1]["text"] == "saved again"
 
-    def test_a_foreign_host_is_refused(self, parts):
-        status, _, _ = call(parts, "GET", "/api/suggestions", headers={"Host": "evil.example"})
-        assert status == 403
-
-    def test_only_get_is_allowed(self, parts):
-        status, _, _ = call(parts, "POST", "/api/suggestions", body={})
-        assert status == 404
-
-    def test_a_failing_backend_gives_examples_not_an_error(self, parts):
-        parts.backend.suggestion_data = RuntimeError("boom")
-        status, data, _ = call(parts, "GET", "/api/suggestions")
-        assert status == 200 and {c["kind"] for c in data["cards"]} == {"example"}
+    def test_voice_setting_requires_a_boolean(self, parts):
+        chat = parts.hub.new_chat().chat
+        assert call(parts, "PATCH", f"/api/chats/{chat.id}", {"voice_joins": "no"})[0] == 400
 
 
 class TestPinAndSearch:

@@ -2,11 +2,12 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { App } from "./App"
 import "./index.css"
-import { applyTheme, readStoredTheme } from "./theme"
+import "./web.css"
+import { initialiseWebTheme } from "./webTheme"
 import { prepareFormats } from "./time"
 
 // Before the first paint, so the page never flashes the other theme.
-applyTheme(readStoredTheme())
+initialiseWebTheme()
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

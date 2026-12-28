@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS chats (
   updated_at REAL NOT NULL,
   last_mode  TEXT NOT NULL DEFAULT '',
   last_model TEXT NOT NULL DEFAULT '',
-  pinned     INTEGER NOT NULL DEFAULT 0
+  pinned     INTEGER NOT NULL DEFAULT 0,
+  voice_joins INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project_id);
 CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at);
@@ -91,6 +92,7 @@ class Chat:
     last_mode: str
     last_model: str
     pinned: bool = False
+    voice_joins: bool = True
 
 
 @dataclass(frozen=True)
@@ -203,6 +205,9 @@ class ChatStore:
         if "pinned" not in chat_columns:
             self.conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             debug_log("web chat database gained the pinned column", "webchat")
+        if "voice_joins" not in chat_columns:
+            self.conn.execute("ALTER TABLE chats ADD COLUMN voice_joins INTEGER NOT NULL DEFAULT 1")
+            debug_log("web chat database gained the voice preference", "webchat")
         message_columns = {row[1] for row in self.conn.execute("PRAGMA table_info(chat_messages)")}
         if "steps" not in message_columns:
             self.conn.execute("ALTER TABLE chat_messages ADD COLUMN steps TEXT NOT NULL DEFAULT ''")
@@ -276,11 +281,11 @@ class ChatStore:
         debug_log("web chat created", "webchat")
         return chat
 
-    _CHAT_COLUMNS = "id, project_id, title, created_at, updated_at, last_mode, last_model, pinned"
+    _CHAT_COLUMNS = "id, project_id, title, created_at, updated_at, last_mode, last_model, pinned, voice_joins"
 
     @staticmethod
     def _chat(row) -> Chat:
-        return Chat(*row[:7], bool(row[7]))
+        return Chat(*row[:7], bool(row[7]), bool(row[8]))
 
     def get_chat(self, chat_id: str) -> Optional[Chat]:
         with self._lock:
@@ -315,6 +320,13 @@ class ChatStore:
             cur = self.conn.execute("UPDATE chats SET project_id = ? WHERE id = ?", (project_id, chat_id))
             self.conn.commit()
             return cur.rowcount > 0
+
+    def set_voice_joins(self, chat_id: str, enabled: bool) -> None:
+        """Whether new desktop voice exchanges are saved in this chat."""
+        with self._lock:
+            self.conn.execute("UPDATE chats SET voice_joins = ? WHERE id = ?", (enabled, chat_id))
+            self.conn.commit()
+        debug_log("web chat voice preference saved", "webchat")
 
     def set_pinned(self, chat_id: str, pinned: bool) -> bool:
         """Pin or unpin a chat. Does not count as activity, so the chat keeps its place in time."""
