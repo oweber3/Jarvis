@@ -53,7 +53,7 @@ class SwitchResult:
 
 
 _lock = threading.RLock()
-_switch_lock = threading.Lock()
+_switch_lock = threading.RLock()
 _cfg: Any = None
 _active = LOCAL
 _service: Any = None
@@ -110,6 +110,31 @@ def update_cfg(cfg: Any) -> None:
     with _lock:
         if _cfg is not None:
             _cfg = cfg
+
+
+def refresh_settings(read, keys) -> None:
+    """Read after any voice or tray switch and apply it without persisting a second time."""
+    with _switch_lock:
+        cfg = read()
+        if cfg is None:
+            return
+        current = active_mode()
+        wanted = cfg.reply_mode if "reply_mode" in keys else current
+        if wanted not in enabled_modes(cfg):
+            wanted = LOCAL
+        if wanted != current:
+            switch(wanted, persist=False)
+            return
+        if wanted != LOCAL and any(k.startswith(wanted + "_") and not k.endswith("_enabled") for k in keys):
+            service = runtime.get_service()
+            if service is not None and service.reconfigure(cfg):
+                recheck_active()
+            else:
+                # A running turn or spare prevents reconfiguration. Reopen only that provider.
+                switch(LOCAL, persist=False)
+                switch(wanted, persist=False)
+                return
+    _notify()
 
 
 def add_listener(callback: Callable[[str, List[str]], None]) -> None:

@@ -178,3 +178,30 @@ def test_notice_tracks_restart_only_edits_and_disappears_on_revert(window):
         assert win.notice.isHidden()
     finally:
         win.close()
+
+
+def test_an_unavailable_saved_mode_does_not_activate_on_allow(window):
+    config.update_config_values({"reply_mode": "codex", "codex_enabled": False})
+    other = sw.SettingsWindow()
+    try:
+        who = other._widgets["reply_mode"]
+        who.setCurrentIndex(who.findData("codex"))
+        other._widgets["codex_enabled"].click()
+        assert config.read_config_file().get("reply_mode", "local") == "local"
+        assert other.use_provider.isEnabled()
+    finally:
+        other.close()
+
+
+def test_subprocess_reload_contains_no_values(qapp):
+    from desktop_app.app import JarvisSystemTray
+    from types import SimpleNamespace
+    import io
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray.is_listening = True
+    tray.is_bundled = False
+    tray.daemon_process = SimpleNamespace(stdin=io.StringIO())
+    tray._apply_settings_now({"personality_custom_text": "Secret", "api_base_url": "https://private.invalid"})
+    line = tray.daemon_process.stdin.getvalue()
+    assert "Secret" not in line and "private.invalid" not in line
+    assert json.loads(line.split(":", 1)[1]) == {"reload": ["api_base_url", "personality_custom_text"]}

@@ -348,7 +348,8 @@ def test_prepared_reply_waits_for_dispatch(turn, cloud, approve):
 
 
 def test_interrupted_reply_inherits_shared_private_sources(turn, cloud, capsys):
-    turn.listener.cfg.email_enabled = turn.listener.cfg.email_share_with_cloud = True
+    turn.listener.cfg.email_enabled = True
+    setattr(turn.listener.cfg, f"{modes.active_mode()}_share_email", True)
     turn.memory.add_message("user", "Earlier question", diary=False, private_sources={"email"})
     begin(turn, cloud)
     assert _wait_until(lambda: turn.tts.heard)

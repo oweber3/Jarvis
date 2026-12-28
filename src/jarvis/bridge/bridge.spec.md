@@ -188,3 +188,7 @@ Behaviours that automated tests assert with fake children, a loopback HTTP serve
 - Preflight failures are explicit and start no turn; deadline and cancellation stop the turn.
 - Text is silent, voice speaks the accepted answer once, both share dialogue; memory disclosure defaults off; logs exclude content and secrets.
 - Shared private turns (`tests/test_private_turn_sources.py`): a turn from a source turned on and shared is shared; one whose source was later turned off, or whose sharing is off, is not; a turn with several sources needs all of them; an unshared source does not hold back another source's turns; unknown-source turns, including legacy web chat rows, are never shared; turns that are not private are unaffected; a cloud reply built on a shared private turn is private with that turn's sources.
+
+## Live desktop edits
+
+Settings sends changed key names after the edit commits. The daemon accepts only recognised live keys. It reloads the saved values under the mode switch lock to avoid replaying an earlier selection. Allowing a provider makes it available without entering it. Use activates an allowed provider. Revoking the active mode selects Local. The active service refreshes changed model and effort settings, restarting just that service if it cannot reconfigure. The mode listener updates the tray after permission changes too. A model belonging to a pending server change waits for the restart.

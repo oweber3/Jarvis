@@ -18,11 +18,11 @@ from desktop_app.themes import set_menu_icon
 from jarvis.debug import debug_log
 
 _DELETE_QUESTION = ("Delete all recorded activity history?\n\nThis removes every recorded application and "
-                    "window title from this PC. It cannot be undone.")
+                    "window title from this computer. It cannot be undone.")
 
 
 def request_line(action: str) -> str:
-    """The stdin line asking a subprocess daemon to ``pause``, ``resume``, ``delete`` or ``stop_sharing``."""
+    """Request a daemon operation over stdin."""
     from jarvis.daemon import ACTIVITY_IPC_PREFIX
     return ACTIVITY_IPC_PREFIX + json.dumps({"action": action})
 
@@ -42,23 +42,19 @@ def confirm_delete(parent: QWidget) -> bool:
 
 
 def send_request(app, action: str) -> None:
-    """Apply ``pause``, ``resume``, ``delete`` or ``stop_sharing`` through whichever daemon the app has, or
-    directly. With no daemon, ``stop_sharing`` has nothing to do: the saved setting is read at start."""
+    """Send a daemon request or update local storage while stopped."""
     debug_log(f"desktop requested activity log {action}", "desktop")
     try:
         if getattr(app, "is_listening", False) and getattr(app, "is_bundled", False):
             from jarvis import daemon
             call = {"pause": lambda: daemon.set_activity_paused(True),
                     "resume": lambda: daemon.set_activity_paused(False),
-                    "delete": daemon.delete_activity_history,
-                    "stop_sharing": daemon.stop_activity_cloud_sharing}[action]
+                    "delete": daemon.delete_activity_history}[action]
             # Deleting touches the database; keep it off the GUI thread.
             threading.Thread(target=call, daemon=True, name="tray-activity").start()
         elif getattr(app, "is_listening", False) and getattr(app, "daemon_process", None) is not None:
             app.daemon_process.stdin.write(request_line(action) + "\n")
             app.daemon_process.stdin.flush()
-        elif action == "stop_sharing":
-            return
         elif action == "delete":
             from jarvis.memory import activity_runtime
             activity_runtime.delete_history()

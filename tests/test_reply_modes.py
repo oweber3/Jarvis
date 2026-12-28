@@ -190,3 +190,31 @@ class TestStop:
         modes.stop()
         modes.stop()
         assert factories.built[0].closed == 1 and runtime.get_service() is None
+
+
+def test_settings_reload_applies_only_saved_live_values_and_does_not_write_them_back(monkeypatch):
+    from jarvis import daemon, personality
+    from jarvis.config import update_config_values, load_settings, read_config_file
+    monkeypatch.setattr(modes, "_release_local_models_soon", lambda *args: None)
+    original = load_settings()
+    monkeypatch.setattr(daemon, "_global_cfg", original)
+    monkeypatch.setattr(daemon, "_global_voice_listener", SimpleNamespace(cfg=original))
+    factories = Factories()
+    writes = []
+    start(original, factories, writes)
+    try:
+        assert update_config_values({"claude_enabled": True, "personality": "plain",
+                                     "low_power_mode": not original.low_power_mode})
+        daemon.apply_saved_settings(["claude_enabled", "personality", "low_power_mode"])
+        assert modes.state() == {"mode": "local", "enabled": ["local", "claude"]}
+        assert personality.current(daemon.get_settings())[0] == "plain"
+        assert daemon.get_settings().low_power_mode == original.low_power_mode
+        assert update_config_values({"reply_mode": "claude"})
+        daemon.apply_saved_settings(["reply_mode"])
+        assert modes.active_mode() == "claude"
+        assert update_config_values({"claude_enabled": False, "reply_mode": "local"})
+        daemon.apply_saved_settings(["claude_enabled", "reply_mode"])
+        assert modes.state() == {"mode": "local", "enabled": ["local"]}
+        assert not writes and read_config_file().get("low_power_mode") != original.low_power_mode
+    finally:
+        personality.reset()

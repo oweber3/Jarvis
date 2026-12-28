@@ -133,6 +133,17 @@ def _default_db_path() -> str:
     return str(base / "jarvis.db")
 
 
+# The daemon adopts these without rebuilding the listener or changing model servers.
+# The IPC carries only names. The daemon loads and validates the values itself.
+LIVE_ASSISTANT_KEYS = frozenset({
+    "reply_mode", "personality", "personality_custom_text", "speak_replies_early",
+    "early_cloud_requests", "ollama_chat_model", "llm_chat_model",
+    "codex_enabled", "codex_model", "codex_reasoning_effort", "codex_service_tier",
+    "claude_enabled", "claude_model", "claude_effort",
+    "api_enabled", "api_base_url", "api_display_name", "api_model", "api_reasoning_effort",
+})
+
+
 @dataclass(frozen=True)
 class Settings:
     # Database & Storage

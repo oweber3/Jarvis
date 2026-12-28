@@ -12,12 +12,12 @@ from PyQt6.QtWidgets import QMessageBox, QWidget
 from jarvis.debug import debug_log
 
 _DELETE_QUESTION = ("Delete the document search index?\n\nThis removes every stored passage of your documents "
-                    "from Jarvis's database on this PC. Your documents themselves are not touched. It cannot be "
+                    "from Jarvis's database on this computer. Your documents themselves are not touched. It cannot be "
                     "undone; with document search on, the index is built again at the next check.")
 
 
 def request_line(action: str) -> str:
-    """The stdin line asking a subprocess daemon to ``rebuild``, ``delete`` or ``stop_sharing``."""
+    """Request a daemon operation over stdin."""
     from jarvis.daemon import DOCUMENTS_IPC_PREFIX
     return DOCUMENTS_IPC_PREFIX + json.dumps({"action": action})
 
@@ -37,16 +37,13 @@ def confirm_change(parent: QWidget, action: str) -> bool:
 
 
 def send_request(app, action: str) -> None:
-    """Apply ``rebuild``, ``delete`` or ``stop_sharing`` through whichever daemon the app has, or directly.
-    With no daemon, rebuild and delete both delete the index (it is built again at the next start) and
-    ``stop_sharing`` has nothing to do."""
+    """Send a daemon request or update local storage while stopped."""
     debug_log(f"desktop requested document index {action}", "desktop")
     try:
         if getattr(app, "is_listening", False) and getattr(app, "is_bundled", False):
             from jarvis import daemon
             call = {"rebuild": daemon.rebuild_document_index,
-                    "delete": daemon.delete_document_index,
-                    "stop_sharing": daemon.stop_document_cloud_sharing}[action]
+                    "delete": daemon.delete_document_index}[action]
             # Deleting touches the database; keep it off the GUI thread.
             threading.Thread(target=call, daemon=True, name="tray-documents").start()
         elif getattr(app, "is_listening", False) and getattr(app, "daemon_process", None) is not None:

@@ -27,8 +27,8 @@ from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 
 from jarvis import credentials
 from jarvis.config import (
-    get_default_config,
-    default_config_path, _load_json, read_migrated_config, update_config_values,
+    LIVE_ASSISTANT_KEYS, get_default_config,
+    _config_path as default_config_path, _load_json, read_migrated_config, update_config_values,
     API_REASONING_EFFORTS, SUPPORTED_CHAT_MODELS, TOOL_USE_CHAT_MODELS,
 )
 from jarvis.debug import debug_log
@@ -1228,8 +1228,8 @@ def _summary(fm):
 
 def needs_restart(key):
     """The daemon holds startup settings except for the desktop and live controls."""
-    if key in {"open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
-               "gesture_snap_pointer_ring", "activity_log_paused", "reply_mode"}:
+    if key in LIVE_ASSISTANT_KEYS or key in {"open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
+               "gesture_snap_pointer_ring", "activity_log_paused", "api_key"}:
         return False
     if key.partition("_")[0] in PROVIDERS and ("_share_" in key or key.endswith("_recent_dialogue_messages")):
         return False
@@ -1262,8 +1262,10 @@ class SettingsWindow(QDialog):
         extension_fields, extension_pages, extension_defaults = _extension_settings({**self._defaults, **saved})
         self._defaults = {**extension_defaults, **self._defaults}
         self._merged = {**self._defaults, **saved}
-        self._startup = dict(self._merged)
-        self._restart_keys = set()
+        self._startup, self._restart_keys = getattr(daemon_owner, "_settings_baseline", None) or (
+            dict(self._merged), set())
+        if running and daemon_owner is not None:
+            daemon_owner._settings_baseline = self._startup, self._restart_keys
         self._fields = fields_for_platform(_reported_model_choices(FIELD_METADATA, self._config_path.parent),
                                            sys.platform) + extension_fields
         self._categories = CATEGORIES + extension_pages
@@ -1700,7 +1702,8 @@ class SettingsWindow(QDialog):
             if ok:
                 refresh()
                 self._error(fm.key, "")
-                self._restart_keys.add(fm.key)
+                if needs_restart(fm.key):
+                    self._restart_keys.add(fm.key)
                 self._refresh_visibility()
             else:
                 self._error(fm.key, "Could not update the credential store. Check that it is unlocked.")
@@ -2131,7 +2134,8 @@ class SettingsWindow(QDialog):
                 self._restore(key, self._merged[key])
                 return
         changes = {key: value}
-        if key == f"{self._merged['reply_mode']}_enabled" and not value:
+        if key == f"{self._merged['reply_mode']}_enabled":
+            # A saved but disallowed selection is effectively local. Allow alone must leave it local.
             changes["reply_mode"] = "local"
         self._commit(changes, key)
 

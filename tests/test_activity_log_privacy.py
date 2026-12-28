@@ -227,12 +227,10 @@ class TestCloudFollowUps:
     @pytest.fixture
     def cloud(self, mock_config, monkeypatch):
         from jarvis.bridge import modes
-        from jarvis.memory import activity_runtime
         from jarvis.tools.confirmation import get_confirmation_store
 
         get_confirmation_store().clear_pending()
         modes.reset()
-        monkeypatch.setattr(activity_runtime, "_sharing_stopped", False)
         mock_config.reply_mode = "claude"
         mock_config.claude_enabled = True
         mock_config.claude_share_recent_dialogue = True

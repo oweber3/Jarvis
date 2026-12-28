@@ -2527,52 +2527,48 @@ class JarvisSystemTray:
             self.start_daemon()
 
     def show_settings(self) -> None:
-        """Show the settings window."""
+        """Keep live edits and restart decisions in the Settings window."""
         from desktop_app.settings_window import SettingsWindow
-        from PyQt6.QtWidgets import QMessageBox
 
-        dialog = SettingsWindow(daemon_owner=self)
-        result = dialog.exec()
+        dialog = SettingsWindow(daemon_owner=self, running=self.is_listening)
+        dialog.setting_changed.connect(self._apply_settings_now)
 
-        if result == QDialog.DialogCode.Accepted and self.is_listening:
-            self._apply_settings_now(dialog.changed_values)
-
-        # The wake screen effect and the pointer ring live in the desktop app, so their switches apply
-        # without a restart.
-        overlay = getattr(self, "wake_overlay", None)
-        if result == QDialog.DialogCode.Accepted and overlay is not None:
-            from desktop_app.wake_overlay import configured_enabled
-            overlay.set_enabled(configured_enabled())
-        ring = getattr(self, "pointer_ring", None)
-        if result == QDialog.DialogCode.Accepted and ring is not None:
-            from desktop_app import pointer_ring
-            ring.set_enabled(pointer_ring.configured_enabled())
-
-        # If settings were saved (or an account was added or removed, which is written at once even when the
-        # window is cancelled) and the daemon is running, offer to restart
-        accounts_changed = getattr(dialog, "accounts_changed", False) is True
-        if (result == QDialog.DialogCode.Accepted or accounts_changed) and self.is_listening:
-            reply = QMessageBox.question(
-                None, "Restart Jarvis?",
-                "Settings saved. Restart Jarvis now to apply changes?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if reply == QMessageBox.StandardButton.Yes:
+        def restart():
+            dialog.accept()
+            if self.is_listening:
                 self.stop_daemon()
                 self.start_daemon()
 
+        dialog.restart_requested.connect(restart)
+        dialog.exec()
+
     def _apply_settings_now(self, changed: dict) -> None:
-        """Privacy switches take effect without a restart: pausing or resuming the activity log, and
-        switching the activity log's or document search's cloud sharing off. Switching sharing on waits for
-        the restart."""
-        from desktop_app import activity_menu, documents_menu
+        """Send only key names. No credentials or uncommitted values travel over IPC."""
+        from jarvis.config import LIVE_ASSISTANT_KEYS
+        if "wake_overlay_enabled" in changed and getattr(self, "wake_overlay", None) is not None:
+            self.wake_overlay.set_enabled(changed["wake_overlay_enabled"])
+        if "gesture_snap_pointer_ring" in changed and getattr(self, "pointer_ring", None) is not None:
+            self.pointer_ring.set_enabled(changed["gesture_snap_pointer_ring"])
+        if not self.is_listening:
+            return
         if "activity_log_paused" in changed:
+            from desktop_app import activity_menu
             activity_menu.send_request(self, "pause" if changed["activity_log_paused"] else "resume")
-        if changed.get("activity_log_share_with_cloud") is False:
-            activity_menu.send_request(self, "stop_sharing")
-        if changed.get("document_search_share_with_cloud") is False:
-            documents_menu.send_request(self, "stop_sharing")
+        keys = sorted(LIVE_ASSISTANT_KEYS.intersection(changed))
+        if not keys:
+            return
+        from jarvis import daemon
+        try:
+            if self.is_bundled:
+                threading.Thread(target=daemon.apply_saved_settings, args=(keys,), daemon=True,
+                                 name="settings-reload").start()
+            elif self.daemon_process is not None:
+                import json
+                line = daemon.REPLY_MODE_IPC_PREFIX + json.dumps({"reload": keys})
+                self.daemon_process.stdin.write(line + "\n")
+                self.daemon_process.stdin.flush()
+        except (OSError, ValueError, AttributeError) as exc:
+            debug_log(f"settings reload failed: {type(exc).__name__}", "desktop")
 
     def collect_runtime_status(self) -> RuntimeStatusSnapshot:
         """Collect current runtime state for the tray diagnostics dialog."""
@@ -3006,6 +3002,7 @@ class JarvisSystemTray:
         """Start the Jarvis daemon."""
         self._daemon_stop_expected = False
         self._notifications.reset_downloads()
+        self._settings_baseline = None
         self._refresh_web_chat_setting()
         self._set_chat_daemon_status("starting")
         try:

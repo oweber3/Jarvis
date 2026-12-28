@@ -134,77 +134,29 @@ class TestSettingsRows:
         fm = self.field("activity_log_enabled")
         text = fm.description.lower()
         assert fm.field_type == "bool"
-        for word in ("application", "window title", "off", "this pc"):
+        for word in ("application", "window title", "off", "this computer"):
             assert word in text, word
 
     def test_cloud_sharing_is_a_separate_off_by_default_switch(self):
-        fm = self.field("activity_log_share_with_cloud")
-        assert fm.field_type == "bool"
-        text = fm.description.lower()
-        assert "codex" in text and "claude" in text and "off" in text
+        from desktop_app.settings_window import PROVIDERS
+        from jarvis.config import get_default_config
+        for mode, name in PROVIDERS.items():
+            fm = self.field(f"{mode}_share_activity_log")
+            assert fm.field_type == "bool" and name in fm.description
+            assert get_default_config()[fm.key] is False
 
     @pytest.mark.parametrize("key", ["activity_log_excluded_processes", "activity_log_private_title_markers"])
     def test_exclusion_lists_are_editable(self, key):
         assert self.field(key).field_type == "list"
 
 
-class TestSettingsApplyAtOnce:
-    """Pausing the log or switching cloud sharing off in Settings applies without a restart."""
-
-    def test_save_reports_the_fields_the_user_changed(self, qapp, tmp_path, monkeypatch):
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps({"_config_version": 6, "activity_log_enabled": True,
-                                    "activity_log_share_with_cloud": True}))
-        monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: path)
-        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
-        monkeypatch.setattr("desktop_app.settings_window.QMessageBox.information", lambda *a, **k: None)
-        from desktop_app.settings_window import SettingsWindow
-        win = SettingsWindow()
-        try:
-            win._widgets["activity_log_paused"].setChecked(True)
-            win._widgets["activity_log_share_with_cloud"].setChecked(False)
-            win._on_save()
-            assert win.changed_values == {"activity_log_paused": True, "activity_log_share_with_cloud": False}
-        finally:
-            win.close()
-
-    def run_settings(self, qapp, monkeypatch, changed, *, restart=False):
-        import desktop_app.activity_menu as activity_menu
-        import desktop_app.settings_window as settings_window
-        from PyQt6.QtWidgets import QDialog, QMessageBox
-        from desktop_app.app import JarvisSystemTray
-
-        class FakeWindow:
-            def __init__(self, *, daemon_owner):
-                pass
-
-            changed_values = changed
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-        sent, restarts = [], []
-        monkeypatch.setattr(settings_window, "SettingsWindow", FakeWindow)
-        monkeypatch.setattr(activity_menu, "send_request", lambda app, action: sent.append(action))
-        answer = QMessageBox.StandardButton.Yes if restart else QMessageBox.StandardButton.No
-        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answer)
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray.is_listening = True
-        tray.stop_daemon = lambda: restarts.append("stop")
-        tray.start_daemon = lambda: restarts.append("start")
-        tray.show_settings()
-        return sent, restarts
-
-    def test_pause_and_stop_sharing_reach_the_daemon_when_the_restart_is_declined(self, qapp, monkeypatch):
-        sent, restarts = self.run_settings(qapp, monkeypatch, {"activity_log_paused": True,
-                                                               "activity_log_share_with_cloud": False})
-        assert sent == ["pause", "stop_sharing"] and restarts == []
-
-    def test_resume_applies_and_switching_sharing_on_waits_for_the_restart(self, qapp, monkeypatch):
-        sent, _ = self.run_settings(qapp, monkeypatch, {"activity_log_paused": False,
-                                                        "activity_log_share_with_cloud": True})
-        assert sent == ["resume"]
-
-    def test_unrelated_changes_send_nothing(self, qapp, monkeypatch):
-        sent, _ = self.run_settings(qapp, monkeypatch, {"tts_rate": 200})
-        assert sent == []
+@pytest.mark.parametrize("paused,action", [(True, "pause"), (False, "resume")])
+def test_pause_changes_reach_the_runtime_without_restarting(qapp, monkeypatch, paused, action):
+    from desktop_app.app import JarvisSystemTray
+    from desktop_app import activity_menu
+    sent = []
+    monkeypatch.setattr(activity_menu, "send_request", lambda app, action: sent.append(action))
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray.is_listening = True
+    tray._apply_settings_now({"activity_log_paused": paused, "api_share_activity_log": False})
+    assert sent == [action]

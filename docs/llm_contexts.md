@@ -420,3 +420,7 @@ When you add or change a context, update `_CALLER_TO_CONTEXT` so it shows up in 
 ## Keep this doc in sync
 
 This graph is the reference for LLM-latency optimisation. Treat it as authoritative: whenever code changes affect an LLM call — a new context, a removed one, a changed model/timeout/cap/gating/prompt source, or a new data-flow edge — update this file in the same PR. If the update would be more than a one-line tweak, reflect it in the relevant `*.spec.md` too.
+
+### Live desktop choices
+
+Settings can update the active model and provider, effort, personality, early request and early speech choices for subsequent requests. The daemon reads validated saved values, shares the replacement settings with the listener and mode registry, and reconfigures the active provider. Changing a model server requires restarting. Permission changes are independent of selecting an answering provider.

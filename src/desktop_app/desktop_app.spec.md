@@ -276,6 +276,10 @@ In subprocess mode, the daemon runs as a separate process. IPC is achieved via s
 - When the daemon starts, stops, or a subprocess exits unexpectedly, the tray updates any open ChatWindow lifecycle banner and clears or refreshes its subprocess stdin submit function so the window never writes to a dead pipe.
 - Same UI experience as bundled mode
 
+## Live settings
+
+The desktop applies appearance, the wake effect and the gesture pointer ring immediately. Activity pause uses the activity request route. Sharing is checked at the point of use. Startup logs and startup update checks apply at the next launch without requesting a restart. For changes in `LIVE_ASSISTANT_KEYS` the bundled daemon receives a worker callback and a subprocess receives a `__REPLY_MODE__` reload containing key names only. Both read the current validated settings without writing values back. The voice listener, daemon and reply mode service share the updated selection. The restart notice tracks other settings against the saved values when the running daemon's Settings window first opened, including across reopening the window.
+
 ## Theme System
 
 The desktop has one appearance, stored in `appearance`: Dark (default), Light or Match system. An unknown system preference uses dark. The desktop loads the saved choice before the splash screen, watches the file and its directory for atomic replacements, and listens for system colour changes. Open windows repaint in place, including the coloured text in Logs, the splash, wizard, prompts and the memory viewer's graph. The memory page embeds both palettes, reads only this preference through its guarded local endpoint while visible, and also accepts updates from the embedded view.

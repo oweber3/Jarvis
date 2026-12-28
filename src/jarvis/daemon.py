@@ -129,8 +129,7 @@ ACTIVITY_IPC_PREFIX = "__ACTIVITY__:"
 WEB_CHAT_EVENT_PREFIX = "__WEB_CHAT__:"
 # Daemon -> desktop app: the assistant state after each change, e.g. ``__ASSISTANT_STATE__:listening``.
 ASSISTANT_STATE_IPC_PREFIX = "__ASSISTANT_STATE__:"
-# Document search (subprocess mode): the tray asks to rebuild or delete the index, and Settings to stop
-# cloud sharing, with ``{"action": "rebuild" | "delete" | "stop_sharing"}``.
+# Settings requests document index rebuilding or deletion.
 DOCUMENTS_IPC_PREFIX = "__DOCUMENTS__:"
 
 # The running voice listener, so a wake request can reach it.
@@ -1293,6 +1292,47 @@ def set_reply_mode(mode: str):
     return modes.switch(mode)
 
 
+def apply_saved_settings(keys) -> None:
+    """Adopt the latest live settings in either daemon, without writing stale values back."""
+    from .config import LIVE_ASSISTANT_KEYS, load_settings
+    from .bridge import modes
+    from . import personality
+
+    changed = frozenset(keys) & LIVE_ASSISTANT_KEYS
+    if not changed:
+        return
+
+    def read():
+        cfg = _global_cfg
+        if cfg is None:
+            return None
+        saved = load_settings()
+        updates = {key: getattr(saved, key) for key in changed}
+        if changed.intersection(("ollama_chat_model", "llm_chat_model")):
+            # Never use a new server's model on a server awaiting restart.
+            if cfg.llm_provider != saved.llm_provider:
+                updates.pop("ollama_chat_model", None)
+                updates.pop("llm_chat_model", None)
+            elif cfg.llm_provider == "ollama":
+                updates.update(ollama_chat_model=saved.ollama_chat_model, llm_chat_model=saved.llm_chat_model)
+        if "reply_mode" in changed:
+            for mode in modes.CLOUD_MODES:
+                updates[mode + "_enabled"] = getattr(saved, mode + "_enabled")
+        updated = dataclasses.replace(cfg, **updates)
+        _adopt_settings(updated)
+        if changed.intersection(("personality", "personality_custom_text")):
+            personality.start(updated)
+        if cfg.llm_provider == "ollama" and cfg.llm_chat_model != updated.llm_chat_model:
+            from .llm import get_llm_backend
+            threading.Thread(target=_swap_resident_models,
+                             args=(get_llm_backend(cfg), cfg, updated, cfg.llm_chat_model),
+                             daemon=True, name="local-model-swap").start()
+        return updated
+
+    debug_log(f"applying {len(changed)} live settings", "desktop")
+    modes.refresh_settings(read, changed)
+
+
 def handle_reply_mode_stdin_line(line: str) -> bool:
     """Parse a stdin line as a reply-mode switch request (subprocess mode).
 
@@ -1303,6 +1343,10 @@ def handle_reply_mode_stdin_line(line: str) -> bool:
     import json
     try:
         payload = json.loads(line[len(REPLY_MODE_IPC_PREFIX):])
+        if isinstance(payload, dict) and isinstance(payload.get("reload"), list):
+            keys = [name for name in payload["reload"] if isinstance(name, str)]
+            threading.Thread(target=apply_saved_settings, args=(keys,), daemon=True, name="settings-reload").start()
+            return True
         mode = payload.get("mode") if isinstance(payload, dict) else None
     except ValueError:
         mode = None
@@ -1318,12 +1362,6 @@ def set_activity_paused(paused: bool) -> bool:
     """Pause or resume the opt-in activity log (tray, bundled mode) and remember the choice."""
     from .memory import activity_runtime
     return activity_runtime.set_paused(paused)
-
-
-def stop_activity_cloud_sharing() -> None:
-    """Withhold the activity log from Codex and Claude now (Settings switched sharing off)."""
-    from .memory import activity_runtime
-    activity_runtime.stop_cloud_sharing()
 
 
 def delete_activity_history() -> int:
@@ -1344,12 +1382,6 @@ def delete_document_index() -> int:
     return documents_runtime.delete_index()
 
 
-def stop_document_cloud_sharing() -> None:
-    """Withhold document search from Codex and Claude now (Settings switched sharing off)."""
-    from .documents import runtime as documents_runtime
-    documents_runtime.stop_cloud_sharing()
-
-
 def handle_documents_stdin_line(line: str) -> bool:
     """Parse a stdin line as a document search request (subprocess mode).
 
@@ -1363,8 +1395,7 @@ def handle_documents_stdin_line(line: str) -> bool:
         action = payload.get("action") if isinstance(payload, dict) else None
     except ValueError:
         action = None
-    handlers = {"rebuild": rebuild_document_index, "delete": delete_document_index,
-                "stop_sharing": stop_document_cloud_sharing}
+    handlers = {"rebuild": rebuild_document_index, "delete": delete_document_index}
     if action not in handlers:
         debug_log("malformed document search request ignored", "jarvis")
         return True
@@ -1387,7 +1418,7 @@ def handle_activity_stdin_line(line: str) -> bool:
     except ValueError:
         action = None
     handlers = {"pause": lambda: set_activity_paused(True), "resume": lambda: set_activity_paused(False),
-                "delete": delete_activity_history, "stop_sharing": stop_activity_cloud_sharing}
+                "delete": delete_activity_history}
     if action not in handlers:
         debug_log("malformed activity request ignored", "jarvis")
         return True

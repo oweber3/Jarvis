@@ -26,10 +26,10 @@ class TestRequests:
         written = []
         stdin = SimpleNamespace(write=written.append, flush=lambda: None)
         app = self.app(is_listening=True, daemon_process=SimpleNamespace(stdin=stdin))
-        for action in ("rebuild", "delete", "stop_sharing"):
+        for action in ("rebuild", "delete"):
             send_request(app, action)
         assert written == [DOCUMENTS_IPC_PREFIX + json.dumps({"action": a}) + "\n"
-                           for a in ("rebuild", "delete", "stop_sharing")]
+                           for a in ("rebuild", "delete")]
 
     def test_daemon_handles_lines_off_the_reader_and_ignores_malformed_ones(self, monkeypatch):
         from jarvis import daemon
@@ -69,19 +69,7 @@ class TestSettingsRows:
 
     def test_cloud_sharing_row_names_the_providers(self):
         from desktop_app.settings_window import FIELD_METADATA
-        fm = next(f for f in FIELD_METADATA if f.key == "document_search_share_with_cloud")
-        text = fm.description.lower()
-        assert fm.field_type == "bool" and "codex" in text and "claude" in text and "off" in text
-
-
-class TestTrayWiring:
-    def test_switching_sharing_off_in_settings_stops_it_at_once(self, monkeypatch):
-        import desktop_app.documents_menu as documents_menu
-        from desktop_app.app import JarvisSystemTray
-        import desktop_app.activity_menu as activity_menu
-        sent = []
-        monkeypatch.setattr(documents_menu, "send_request", lambda app, action: sent.append(action))
-        monkeypatch.setattr(activity_menu, "send_request", lambda app, action: None)
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray._apply_settings_now({"document_search_share_with_cloud": False})
-        assert sent == ["stop_sharing"]
+        from desktop_app.settings_window import PROVIDERS
+        for mode, name in PROVIDERS.items():
+            fm = next(f for f in FIELD_METADATA if f.key == f"{mode}_share_document_search")
+            assert fm.field_type == "bool" and name in fm.description and fm.category == "privacy"

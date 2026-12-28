@@ -224,30 +224,23 @@ def test_the_window_lists_the_page_and_follows_an_added_calendar(qapp, tmp_path,
         win.close()
 
 
-def test_closing_settings_after_adding_an_account_offers_a_restart_even_when_cancelled(qapp, monkeypatch):
-    import desktop_app.settings_window as settings_window
-    from PyQt6.QtWidgets import QDialog, QMessageBox
+def test_restart_button_restarts_once_and_closing_does_not_prompt(qapp, monkeypatch):
+    from desktop_app import settings_window
     from desktop_app.app import JarvisSystemTray
+    restarts = []
+    def edit(window):
+        window._widgets["low_power_mode"].click()
+        assert not window.notice.isHidden()
+        window.restart.click()
+        return window.DialogCode.Rejected
 
-    class CancelledWindow:
-        def __init__(self, *, daemon_owner):
-            pass
-
-        changed_values = {}
-        accounts_changed = True
-
-        def exec(self):
-            return QDialog.DialogCode.Rejected
-
-    asked, restarts = [], []
-    monkeypatch.setattr(settings_window, "SettingsWindow", CancelledWindow)
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(settings_window.SettingsWindow, "exec", edit)
     tray = JarvisSystemTray.__new__(JarvisSystemTray)
     tray.is_listening = True
     tray.stop_daemon = lambda: restarts.append("stop")
     tray.start_daemon = lambda: restarts.append("start")
     tray.show_settings()
-    assert asked and restarts == ["stop", "start"]
+    assert restarts == ["stop", "start"]
 
 
 def test_results_from_worker_threads_always_reach_the_page(qapp):
