@@ -11,6 +11,7 @@ const chat = (id: string, title: string, extra: Partial<Chat> = {}): Chat => ({
   last_mode: "",
   last_model: "",
   pinned: false,
+  voice_joins: true,
   ...extra,
 })
 const hit = (chat_id: string, message_id: number, snippet = "…text…"): SearchHit => ({ chat_id, message_id, snippet, ts: 1 })

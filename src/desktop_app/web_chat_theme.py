@@ -1,7 +1,7 @@
-"""The web chat page's palettes, generated from the desktop HUD theme.
+"""The phone app's palettes, generated from the desktop HUD theme.
 
 ``python -m desktop_app.web_chat_theme`` rewrites ``webchat-ui/src/generated/theme.css``. The page's
-styles map assistant-ui's colour tokens onto these ``--hud-*`` variables, so the chat and the Qt windows
+styles map assistant-ui's colour tokens onto these ``--hud-*`` variables, so the phone and the Qt windows
 share one source of colour (``themes.py``): the dark palette is ``:root`` and the light one is
 ``:root[data-theme="light"]``. See ``jarvis/webchat/webchat.spec.md``.
 """

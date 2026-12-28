@@ -18,7 +18,7 @@ from PyQt6.QtCore import QObject, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
-from desktop_app.themes import apply_theme, eyebrow, line_icon
+from desktop_app.themes import WEB_CHAT_WAITING_STYLESHEET, line_icon
 from jarvis.debug import debug_log
 from jarvis.webchat import identity as web_chat_identity
 
@@ -136,10 +136,10 @@ class WebChatWindow(QMainWindow):
                  verifier: Callable[[int, str], str] = verify_web_chat) -> None:
         super().__init__()
         self.setWindowTitle("Jarvis Chat")
-        self.setWindowIcon(line_icon("chat", "accent_primary"))
+        self.setWindowIcon(line_icon("chat", "text_secondary"))
         self.resize(1100, 760)
         self.setMinimumSize(520, 420)
-        apply_theme(self)
+        self.setStyleSheet(WEB_CHAT_WAITING_STYLESHEET)
         self._port = port
         self._retry_ms = retry_ms
         self._status = daemon_status
@@ -193,13 +193,6 @@ class WebChatWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(10)
-        icon = QLabel()
-        icon.setPixmap(line_icon("chat", "accent_primary").pixmap(56, 56))
-        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(icon)
-        caption = eyebrow("Jarvis  /  Chat")
-        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(caption)
         title = QLabel()
         title.setObjectName("title")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)

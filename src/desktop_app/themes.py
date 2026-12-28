@@ -1,12 +1,12 @@
 """
 🎨 Jarvis UI Theme
 
-The one look every Jarvis window wears: the cinematic cyan/blue HUD of the live
+The shared theme for Qt windows is the cinematic cyan/blue HUD of the live
 orb. The orb's own colours (``ORB_PALETTE``) are the single source;
 ``HUD_COLORS`` derives the UI palette from them, ``HUD_THEME_STYLESHEET``
 renders the shared Qt stylesheet from that palette, and ``LINE_ICONS`` are
-the line icons drawn in it. Window modules name roles (object names and a few
-dynamic properties) and never carry colours or stylesheets of their own.
+the line icons drawn in it. Themed windows name roles through object names and
+dynamic properties. The web chat and its waiting page have a separate palette.
 
 Nothing drawn on screen uses emoji: text is plain, and icons are the line
 icons below.
@@ -87,7 +87,7 @@ HUD_COLORS = {
     "error_border": "rgba(239, 68, 68, 0.35)",
 }
 
-# The light variant of the UI palette, for the web chat's light mode (the Qt windows stay dark). It has
+# The light variant of the UI palette, for the phone app's light mode (the Qt windows stay dark). It has
 # the same keys as ``HUD_COLORS``; text and accents meet WCAG AA (4.5:1) on the surfaces they sit on.
 HUD_COLORS_LIGHT = {
     "bg_primary": "#f4f7fb",
@@ -1132,6 +1132,18 @@ def build_theme_stylesheet(colours: dict[str, str]) -> str:
 
 
 HUD_THEME_STYLESHEET = build_theme_stylesheet(HUD_COLORS)
+
+
+# The web chat can be waiting for its server before it can read the page's appearance preference.
+# Its host follows the neutral default in webchat-ui/src/web.css independently of the HUD palette.
+WEB_CHAT_WAITING_STYLESHEET = """
+QMainWindow, QWidget { background: #1c1c1b; color: #ecebe7; }
+QLabel#title { font-size: 21px; font-weight: 500; }
+QLabel#subtitle { color: #b7b5ae; font-size: 14px; }
+QPushButton { background: #ecebe7; color: #1c1c1b; border-radius: 7px; padding: 8px 16px; }
+QPushButton:hover { background: #d9d7d1; }
+QPushButton:focus { border: 2px solid #93b5df; }
+"""
 
 
 # The chat window's own look: a phone-like glass surface, SMS bubbles in the

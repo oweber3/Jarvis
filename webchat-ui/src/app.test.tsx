@@ -91,10 +91,41 @@ describe("the page", () => {
     expect(list().className.includes("hidden")).toBe(!shown)
   })
 
+  it("greets without requesting command cards in an empty chat", async () => {
+    const fake = new FakeJarvis({ chats: [{ id: "c1", messages: 0 }] })
+    mount(fake)
+    await screen.findByRole("button", { name: /Model:/ })
+    expect(screen.getByText(/^Good (morning|afternoon|evening)/)).toBeTruthy()
+    expect(fake.requests.some(({ path }) => path === "/api/suggestions")).toBe(false)
+  })
+
+  it("opens appearance and the current chat's voice setting from the sidebar", async () => {
+    const fake = new FakeJarvis()
+    mount(fake)
+    await screen.findByText("Answer 0")
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Chat settings" })))
+    const light = screen.getByRole("switch", { name: "Light mode" })
+    const wasLight = light.getAttribute("aria-checked") === "true"
+    await act(async () => fireEvent.click(light))
+    expect(document.documentElement.dataset.theme).toBe(wasLight ? "dark" : "light")
+    const voice = screen.getByRole("switch", { name: "Voice joins this chat" })
+    await act(async () => fireEvent.click(voice))
+    await waitFor(() => expect(voice.getAttribute("aria-checked")).toBe("false"))
+    expect(fake.requests).toContainEqual({ method: "PATCH", path: "/api/chats/c1", body: { voice_joins: false } })
+  })
+
+  it("opens shortcuts directly from the keyboard", async () => {
+    mount(new FakeJarvis())
+    await screen.findByText("Answer 0")
+    await act(async () => fireEvent.keyDown(window, { key: "/", ctrlKey: true }))
+    expect(await screen.findByText("Start a new line")).toBeTruthy()
+  })
+
   it("lists the keys of the message box with the shortcuts", async () => {
     const fake = new FakeJarvis({ chats: [{ id: "c1", title: "Chat", messages: 2 }] })
     mount(fake)
     await screen.findByText("Answer 0")
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Chat settings" })))
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Keyboard shortcuts" })))
     expect(await screen.findByText("Start a new line")).toBeTruthy()
     expect(screen.getByText("Edit your last message (in an empty message box)")).toBeTruthy()

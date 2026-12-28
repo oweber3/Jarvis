@@ -1,7 +1,8 @@
 import { MenuIcon } from "lucide-react"
 import { useEffect, useState, type FC } from "react"
 import { ReplyAnnouncer } from "@/components/ReplyAnnouncer"
-import { StartScreen } from "@/components/StartScreen"
+import { JarvisMark } from "@/phone/JarvisMark"
+import { StartScreen } from "@/phone/StartScreen"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Thread } from "@/components/thread.aui"
 import { chatTitle } from "@/conversion"
@@ -22,7 +23,7 @@ import { useJarvis } from "@/useJarvis"
 
 const PhoneStart: FC = () => (
   <div className="my-auto flex flex-col gap-5 pb-4">
-    <StartScreen limit={4} />
+    <StartScreen />
     <div className="px-2">
       <QuickActionChips />
     </div>
@@ -31,6 +32,7 @@ const PhoneStart: FC = () => (
 
 const THREAD_COMPONENTS = {
   Welcome: PhoneStart,
+  ReplyMark: JarvisMark,
   ComposerLeading: QuickActionsButton,
   ComposerTrailing: PhoneComposerVoice,
   ComposerAbove: PhoneDock,

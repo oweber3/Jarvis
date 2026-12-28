@@ -1,8 +1,8 @@
 import { useAui, useAuiState } from "@assistant-ui/react"
 import { LayoutGridIcon, MessageSquareIcon, WorkflowIcon } from "lucide-react"
 import { useEffect, useState, type FC } from "react"
-import { api } from "@/api"
-import { JarvisMark } from "@/components/JarvisMark"
+import { request } from "@/api"
+import { JarvisMark } from "@/phone/JarvisMark"
 import { greetingFor, runCard, sanitiseCards, type Card } from "@/startScreen"
 
 // What an empty chat shows: a greeting and a few things to try. The server builds the cards from the
@@ -14,8 +14,7 @@ const ICONS: Record<Card["kind"], FC<{ className?: string }>> = {
   example: MessageSquareIcon,
 }
 
-// `limit` caps the cards shown (the phone has room for fewer).
-export const StartScreen: FC<{ limit?: number }> = ({ limit = Infinity }) => {
+export const StartScreen: FC = () => {
   const aui = useAui()
   const unavailable = useAuiState((s) => s.thread.isDisabled || s.thread.isRunning)
   const [cards, setCards] = useState<Card[]>([])
@@ -23,8 +22,7 @@ export const StartScreen: FC<{ limit?: number }> = ({ limit = Infinity }) => {
 
   useEffect(() => {
     let current = true
-    api
-      .suggestions()
+    request<unknown>("GET", "/api/suggestions")
       .then((reply) => current && setCards(sanitiseCards(reply)))
       .catch(() => current && setCards([]))
     return () => {
@@ -52,7 +50,7 @@ export const StartScreen: FC<{ limit?: number }> = ({ limit = Infinity }) => {
       </div>
       {cards.length > 0 && (
         <ul aria-label="Suggestions" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {cards.slice(0, limit).map((card) => {
+          {cards.slice(0, 4).map((card) => {
             const Icon = ICONS[card.kind] ?? MessageSquareIcon
             const blocked = unavailable && card.action === "send"
             return (

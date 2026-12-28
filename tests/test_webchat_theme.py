@@ -1,6 +1,6 @@
-"""The web chat page wears the desktop HUD palette, dark and light: one source of colour (``desktop_app.themes``).
+"""The phone uses the desktop HUD palette. The web chat uses a separate neutral palette.
 
-The page's palettes are generated from ``HUD_COLORS`` and ``HUD_COLORS_LIGHT`` into
+The phone palettes are generated from ``HUD_COLORS`` and ``HUD_COLORS_LIGHT`` into
 ``webchat-ui/src/generated/theme.css`` (committed), so they need no Node to check and cannot drift from
 the windows they sit beside. Both must keep text readable (WCAG AA, 4.5:1).
 """
@@ -143,3 +143,12 @@ def test_the_generator_writes_both_files(tmp_path):
     written = web_chat_theme.write(tmp_path / "theme.css", orb_target=tmp_path / "orbPalette.ts")
     assert written == tmp_path / "theme.css"
     assert (tmp_path / "orbPalette.ts").read_text(encoding="utf-8") == web_chat_theme.orb_ts()
+
+
+@pytest.mark.parametrize("selector", SELECTORS.values())
+def test_web_chat_contrast_on_neutral_surfaces(selector):
+    palette = block((ROOT / "webchat-ui/src/web.css").read_text(encoding="utf-8"), selector)
+    for surface in ("background", "sidebar", "card", "popover", "muted", "accent"):
+        for ink in ("foreground", "muted-foreground", "warning", "destructive", "hud-success", "hud-accent-indigo"):
+            assert contrast(palette[ink], palette[surface]) >= 4.5, (ink, surface)
+    assert contrast(palette["primary"], palette["primary-foreground"]) >= 4.5

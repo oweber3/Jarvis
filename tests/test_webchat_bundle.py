@@ -91,7 +91,7 @@ def test_the_source_names_no_url_and_no_hosted_service(path):
 
 
 def test_the_theme_stylesheet_imports_nothing_remote():
-    for sheet in (SOURCE / "index.css", SOURCE / "phone" / "phone.css"):
+    for sheet in (SOURCE / "index.css", SOURCE / "web.css", SOURCE / "phone" / "phone.css"):
         for line in re.findall(r"@import\s+[^;]+;", sheet.read_text(encoding="utf-8")):
             assert "http" not in line and "//" not in line, line
 
@@ -178,3 +178,10 @@ def test_the_phone_app_keeps_its_token_only_in_the_browsers_storage():
     assert "localStorage" in text
     assert "document.cookie" not in "\n".join(p.read_text(encoding="utf-8", errors="replace")
                                               for p in (SOURCE / "phone").rglob("*.ts*"))
+
+
+def test_only_the_phone_build_offers_command_cards():
+    for name, root in APPS.items():
+        scripts = (root / "assets").glob("*.js")
+        offers_cards = any("/api/suggestions" in path.read_text(encoding="utf-8") for path in scripts)
+        assert offers_cards == (name == "phone")

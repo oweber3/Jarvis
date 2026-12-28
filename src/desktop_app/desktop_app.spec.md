@@ -30,7 +30,7 @@ src/desktop_app/
 ├── diary_dialog.py      # End-of-session diary update dialog
 ├── chat_window.py       # Text chat interface (see chat_window.spec.md)
 ├── web_chat_window.py   # Window around the web chat page (see jarvis/webchat/webchat.spec.md)
-├── web_chat_theme.py    # Writes the web chat page's palette from themes.py
+├── web_chat_theme.py    # Writes the phone app's palette from themes.py
 ├── phone_access_dialog.py # Phone pairing and paired phones (see jarvis/remote/remote.spec.md)
 ├── memory_viewer.py     # Flask-based memory browser (palette from themes.py)
 ├── updater.py           # Update checking logic
@@ -270,7 +270,7 @@ In subprocess mode, the daemon runs as a separate process. IPC is achieved via s
 
 ## Theme System
 
-Every window, dialog, menu and the memory viewer page wears the orb's cinematic cyan/blue HUD look, defined once in `themes.py`:
+The Qt windows, dialogs, menus and the memory viewer page share the orb's cinematic cyan/blue HUD look, defined once in `themes.py`:
 
 - `ORB_PALETTE` holds the colours of the live orb (backdrop, cyan, sky, blue, indigo, slates) and the status hues (green, amber, red). The orb paints its states from it.
 - `HUD_COLORS` is the one UI palette, derived from `ORB_PALETTE`: surfaces (`bg_*`, `panel_top` for the top-lit end of a panel gradient), accents (`accent_*`, `indigo_glow`), text (`text_*`, all meeting WCAG AA on every surface), borders (`border*` and `hairline`, the faint cyan edge of HUD panels and dividers), and the status colours (`success*`, `warning*`, `error*`, each with glow and border variants where a tinted panel needs them).
@@ -285,7 +285,7 @@ Every window, dialog, menu and the memory viewer page wears the orb's cinematic 
 - Dynamic properties for states that change at run time: `[compact="true"]` (small buttons, compact status rows), `[tone="success|warning|error|muted"]` (status text found by its own object name), `[selected="true"]`, `[active="true"]`, and the chat window's `[kind]`, `[busy]`, `[presence]` and `[chatRole]`.
 - `set_role(widget, role)` and `set_state(widget, name, value)` change a role or a state and restyle the widget at once.
 
-`HUD_COLORS_LIGHT` is the light variant of the same palette (same keys, every text and accent colour meeting WCAG AA on every surface, checked by `tests/test_webchat_theme.py`). Only the web chat's light mode uses it (`jarvis/webchat/webchat.spec.md`); the Qt windows stay dark. `desktop_app/web_chat_theme.py` writes both palettes into the web page's stylesheet.
+`HUD_COLORS_LIGHT` is the light variant of the same palette (same keys, every text and accent colour meeting WCAG AA on every surface, checked by `tests/test_webchat_theme.py`). The phone app's light mode uses it (`jarvis/remote/remote.spec.md`); the Qt windows stay dark. `desktop_app/web_chat_theme.py` writes both palettes into the phone app's stylesheet. The desktop web chat has its own neutral palette in `web.css`. Its host applies `WEB_CHAT_WAITING_STYLESHEET` from `themes.py` to match the default dark page while the server is unavailable.
 
 `HUD_COLORS[...]` lookups remain only where a widget paints itself (the orb, the splash panel, the chat avatar, the log timeline's coloured lines) and in the HTML of the memory viewer and its error page. Amber appears only as the warning status colour.
 

@@ -1,0 +1,152 @@
+/* Desktop web chat only. The phone maps these same component tokens to its HUD palette. */
+:root {
+  color-scheme: dark;
+  --background: #1c1c1b;
+  --sidebar: #161615;
+  --card: #212120;
+  --popover: #262624;
+  --muted: #2b2b29;
+  --accent: #323230;
+  --foreground: #eeede9;
+  --muted-foreground: #aaa9a3;
+  --primary: #eeede9;
+  --primary-foreground: #1c1c1b;
+  --border: #393936;
+  --input: #484844;
+  --ring: #93b5df;
+  --destructive: #ff9990;
+  --warning: #e6b975;
+  --hud-success: #8ac6a0;
+  --hud-accent-indigo: #b5bce8;
+  --hud-warning: var(--warning);
+  --hud-success-glow: transparent;
+  --hud-warning-glow: transparent;
+  --hud-error-glow: transparent;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --hud-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --hud-font-mono: "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace;
+  --radius: 0.5rem;
+  --shadow-raised: 0 4px 18px rgb(0 0 0 / 15%);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background: #fffefa;
+  --sidebar: #f5f4f1;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #efeeea;
+  --accent: #e9e7e2;
+  --foreground: #242320;
+  --muted-foreground: #63615b;
+  --primary: #262521;
+  --primary-foreground: #ffffff;
+  --border: #e0ded8;
+  --input: #d3d1ca;
+  --ring: #486e98;
+  --destructive: #a9332b;
+  --warning: #874f0a;
+  --hud-success: #31674a;
+  --hud-accent-indigo: #51518c;
+}
+
+button:enabled, [role="menuitemradio"]:not([aria-disabled]) { cursor: pointer; }
+button:focus-visible, [role="switch"]:focus-visible, [data-chat-search]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+aside nav { gap: 0; padding: 10px 12px; }
+aside h4 { font-size: 12px; font-weight: 500; letter-spacing: normal; text-transform: none; }
+aside section { margin-top: 10px; }
+aside [data-slot="aui_thread-list-item"]::before { content: none; }
+aside [data-chat-search] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+aside [data-chat-search]:hover, aside [data-chat-search]:focus { background: var(--muted); }
+aside nav > :last-child { margin-top: 10px; }
+
+.chat-greeting {
+  text-align: center;
+  font: 400 clamp(1.875rem, 5cqi, 2.5rem)/1.2 Georgia, "Times New Roman", serif;
+  letter-spacing: -0.022em;
+}
+[data-slot="aui_thread-viewport"] { overflow-y: auto; }
+[data-slot="aui_thread-viewport"] > div:has(.chat-greeting) { padding-bottom: 12vh; }
+[data-slot="aui_composer-shell"] {
+  border-color: var(--input);
+}
+[data-slot="aui_composer-shell"]:focus-within {
+  border-color: color-mix(in srgb, var(--input), var(--foreground) 18%);
+}
+.aui-composer-mic:not([aria-pressed="true"]) { color: var(--muted-foreground); }
+.aui-composer-tools { flex: 1; }
+.chat-pickers {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-inline: auto 6px;
+}
+[data-slot="picker"] {
+  font-size: 13px;
+  gap: 4px;
+  padding-inline: 7px;
+  flex-shrink: 0;
+}
+[data-slot="picker"]:has(.truncate) { flex-shrink: 1; }
+[data-slot="picker"] > :not(:last-child):is(svg, :has(svg)) { display: none; }
+[data-slot="picker-menu"] {
+  max-width: min(22rem, calc(100vw - 16px));
+  overflow-wrap: anywhere;
+}
+[data-slot="picker-menu"] [role="menuitemradio"] { padding-block: 8px; }
+[data-slot="picker-menu"] [role="menuitemradio"] > :first-child { display: none; }
+
+/* On narrow threads keep the provider visible and give the menus a row of their own. */
+@container (max-width: 37rem) {
+  .aui-composer-action-wrapper { flex-wrap: wrap; justify-content: start; gap: 6px; }
+  .aui-composer-tools { display: contents; }
+  .chat-pickers { order: -1; flex-basis: 100%; margin: 0; }
+  .chat-pickers:empty { display: none; }
+  .aui-composer-action-wrapper > :last-child { margin-inline-start: auto; }
+  [data-slot="picker"] { padding-inline: 4px; font-size: 12px; }
+  [data-slot="picker"]:has(.truncate) { flex: 1; max-width: none; }
+  .aui-composer-input { min-height: 32px; max-height: 26dvh; }
+}
+[data-slot="aui_message-group"] { gap: 1.5rem; }
+.aui-user-message-content { padding-block: 8px; }
+[data-slot="aui_day-divider"] > :nth-child(2),
+[data-slot="aui_notice"] > span { border: 0; background: transparent; }
+[data-slot="aui_notice"] > span { font-size: 14px; }
+[data-slot="aui_notice"][data-failed="true"] > span { color: var(--destructive); }
+[data-slot="aui_message-time"] { font-size: 12px; }
+.aui-attachment-root { max-width: min(19rem, 100%); }
+.aui-attachment-root > :first-child { background: transparent; }
+.aui-attachment-root .text-muted-foreground.truncate { white-space: normal; overflow-wrap: anywhere; }
+.aui-code-block { border: 0; border-radius: 10px; background: color-mix(in srgb, var(--muted) 70%, var(--background)); }
+.aui-code-header-root { background: transparent; }
+.aui-md-table { font-variant-numeric: tabular-nums; }
+.aui-md-table :is(th, td) {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 8px 12px;
+}
+.aui-md-table tr > :first-child { padding-inline-start: 0; }
+.aui-md-table tr > :last-child { padding-inline-end: 0; }
+.aui-md-table th { font-weight: 600; }
+.aui-message-error-root { color: var(--destructive); border: 0; }
+[data-slot="dialog-content"] { max-height: calc(100dvh - 32px); overflow-y: auto; border-radius: 14px; }
+[data-slot="dialog-content"] button:focus-visible { outline-offset: 4px; }
+[data-slot="dialog-header"] { text-align: start; }
+[data-slot="dialog-close"] { padding: 4px; }
+[data-variant="destructive"] { background: var(--destructive); color: var(--background); }

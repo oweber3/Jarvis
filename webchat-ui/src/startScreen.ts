@@ -1,5 +1,4 @@
-// The start screen of an empty chat: a greeting for the time of day and the cards the server offers
-// (jarvis/webchat/suggestions.py). Interface wording lives here; the cards' own text comes from the server.
+// Both pages greet by local time. Only the phone uses the cards from jarvis/webchat/suggestions.py.
 
 export type PartOfDay = "morning" | "afternoon" | "evening"
 

@@ -11,7 +11,6 @@ import {
 import { MarkdownText } from "@/components/markdown-text";
 import { DayDivider, MessageTime } from "@/components/MessageTime";
 import { GrowingTextarea } from "@/components/GrowingTextarea";
-import { JarvisMark } from "@/components/JarvisMark";
 import { ToolStepGroup, ToolStepRow } from "@/components/ToolSteps";
 import { TooltipIconButton } from "@/components/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
@@ -53,6 +52,7 @@ import {
   type ComponentType,
   type FC,
 } from "react";
+import { greetingFor } from "@/startScreen";
 import { useJarvis } from "@/useJarvis";
 import { messageSelector, scrollTarget, useScrollTarget } from "@/scrollTarget";
 import { dayDividerLabel, startsNewDay } from "@/time";
@@ -63,6 +63,7 @@ import { dayDividerLabel, startsNewDay } from "@/time";
  * composer's action row (the model picker).
  */
 export type ThreadComponents = {
+  ReplyMark?: ComponentType<{ className?: string }> | undefined;
   AssistantMessage?: ComponentType | undefined;
   Welcome?: ComponentType | undefined;
   ComposerLeading?: ComponentType | undefined;
@@ -145,7 +146,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       style={{
         ["--thread-max-width" as string]: "44rem",
         ["--composer-bg" as string]: "var(--color-card)",
-        ["--composer-radius" as string]: "1.25rem",
+        ["--composer-radius" as string]: "var(--chat-radius, 1rem)",
         ["--composer-padding" as string]: "8px",
       }}
     >
@@ -343,12 +344,13 @@ const ScrollToSearchHit: FC = () => {
 
 // A local line from Jarvis (busy, stopped, could not answer). It is shown here but never stored.
 const NoticeLine: FC = () => {
+  const failed = useAuiState((s) => s.message.metadata.custom?.["kind"] === "failed");
   const text = useAuiState((s) => {
     const part = s.message.parts.find((p) => p.type === "text");
     return part && part.type === "text" ? part.text : "";
   });
   return (
-    <div data-slot="aui_notice" role="status" className="flex justify-center px-2">
+    <div data-slot="aui_notice" role="status" data-failed={failed} aria-label={failed ? "Reply failed" : undefined} className="flex justify-center px-2">
       <span className="bg-muted/60 text-muted-foreground border-border inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs">
         <InfoIcon aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0">{text}</span>
@@ -557,15 +559,13 @@ const ThreadScrollToBottom: FC = () => {
   );
 };
 
-const ThreadWelcome: FC = () => {
-  return (
-    <div className="aui-thread-welcome-root mb-6 flex flex-col px-2">
-      <p className="aui-thread-welcome-message-inner fade-in slide-in-from-bottom-1 animate-in fill-mode-both text-2xl font-medium tracking-tight duration-200">
-        How can I help you today?
-      </p>
-    </div>
-  );
-};
+const ThreadWelcome: FC = () => (
+  <div className="aui-thread-welcome-root mb-6 flex flex-col px-2">
+    <h2 className="aui-thread-welcome-message-inner chat-greeting">
+      {greetingFor(new Date())}
+    </h2>
+  </div>
+);
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
   const gate = useAttachmentGate();
@@ -580,10 +580,6 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
         <AttachmentNotice gate={gate} />
         <ComposerAction blocked={gate.blocked} />
       </div>
-      <p className="aui-composer-hint text-muted-foreground mt-2 text-center text-[11px] @max-[32rem]:hidden">
-        <kbd className="font-sans">Enter</kbd> to send · <kbd className="font-sans">Shift</kbd>+<kbd className="font-sans">Enter</kbd>{" "}
-        for a new line · <kbd className="font-sans">?</kbd> for shortcuts
-      </p>
     </ComposerPrimitive.Root>
   );
 };
@@ -617,7 +613,7 @@ const ComposerAction: FC<{ blocked: boolean }> = ({ blocked }) => {
 
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between">
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="aui-composer-tools flex min-w-0 items-center gap-1.5">
         <ComposerAddAttachment />
         {ComposerScreenshotButton ? <ComposerScreenshotButton /> : null}
         {ComposerLeading ? <ComposerLeading /> : null}
@@ -674,6 +670,7 @@ const stepGroups = groupPartByType({ "tool-call": ["group-steps"] });
 
 const AssistantMessage: FC = () => {
   const isLast = useAuiState((s) => s.message.isLast);
+  const { ReplyMark } = useContext(ThreadComponentsContext);
   // A reply that follows another one (the outcome of a confirmed action) continues it: no second mark.
   const continues = useAuiState((s) => s.thread.messages[s.message.index - 1]?.role === "assistant");
   // A reply still being worked on has no time and nothing to copy yet.
@@ -687,11 +684,16 @@ const AssistantMessage: FC = () => {
       data-slot="aui_assistant-message-root"
       data-role="assistant"
       data-last-message={isLast ? "" : undefined}
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] @max-[32rem]:grid-cols-1"
+      className={cn(
+        "fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto]",
+        ReplyMark && "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 @max-[32rem]:grid-cols-1",
+      )}
     >
-      <div className="row-span-2 w-7 pt-0.5 @max-[32rem]:hidden" aria-hidden>
-        {!continues && <JarvisMark className="size-7" />}
-      </div>
+      {ReplyMark && (
+        <div className="row-span-2 w-7 pt-0.5 @max-[32rem]:hidden" aria-hidden>
+          {!continues && <ReplyMark className="size-7" />}
+        </div>
+      )}
       <div
         data-slot="aui_assistant-message-content"
         className="text-foreground min-w-0 leading-relaxed wrap-break-word"
@@ -783,7 +785,7 @@ const UserMessage: FC = () => {
     >
       <UserMessageAttachments />
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground px-4 py-2.5 leading-relaxed wrap-break-word empty:hidden">
+        <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2.5 leading-relaxed wrap-break-word empty:hidden">
           <MessagePrimitive.Parts />
         </div>
         <div className="mt-1 flex items-center justify-end gap-1.5">

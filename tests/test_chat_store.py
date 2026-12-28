@@ -351,7 +351,7 @@ class TestPinned:
         store.set_pinned(chat.id, True)
         assert store.get_chat(chat.id).updated_at == before
 
-    def test_a_database_made_before_pinning_gains_the_column_and_keeps_its_chats(self, tmp_path):
+    def test_missing_chat_preferences_take_defaults_and_changes_survive_reopening(self, tmp_path):
         path = str(tmp_path / "old.db")
         conn = sqlite3.connect(path)
         conn.executescript(
@@ -367,12 +367,15 @@ class TestPinned:
         try:
             chat = migrated.get_chat("old")
             assert chat.title == "Old chat" and chat.pinned is False
+            assert chat.voice_joins is True
+            migrated.set_voice_joins("old", False)
             assert migrated.set_pinned("old", True) is True
         finally:
             migrated.close()
         reopened = ChatStore(path)  # a second start must not try to add the column again
         try:
             assert reopened.get_chat("old").pinned is True
+            assert reopened.get_chat("old").voice_joins is False
         finally:
             reopened.close()
 
