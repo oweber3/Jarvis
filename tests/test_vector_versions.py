@@ -105,7 +105,8 @@ def test_search_logs_counts_only(diary, monkeypatch):
 
 def test_nonstandard_dimension_semantic_only(tmp_path, monkeypatch):
     cfg = SimpleNamespace(embedding_model="small")
-    monkeypatch.setattr(conversation, "_direct_llm", lambda *a, **k: "SUMMARY: Quasars.\nTOPICS: space, science, stars")
+    monkeypatch.setattr(conversation, "generate_conversation_summary",
+                        lambda *a, **k: ("Quasars.", "space, science, stars"))
     monkeypatch.setattr(conversation, "_embed_text", lambda *a, **k: [1., 0., 0.])
     db = Database(str(tmp_path / "small.db"))
     try:

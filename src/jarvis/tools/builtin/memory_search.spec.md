@@ -16,11 +16,15 @@ own recall path and does not offer this tool.
   A routine, its journal, a scheduled step and a replayed confirmation cannot
   grant this authority. The central satellite policy always refuses the tool.
   Voice, chat, web chat and a paired phone follow the owner's switches.
-- A successful lookup with hits marks the turn private. Its contents stay out
-  of console logs, diary summaries and graph updates. Shared recent dialogue
-  may include that turn only while this mode can search memory and every other
-  private source it quoted is still shared. No search reads a transcript,
-  recent dialogue, chat rows or other private stores.
+- A hit marks both messages for restricted sharing. Recent dialogue may
+  include them only while the receiving mode can search memory and every
+  other source quoted is still shared. The mark survives chat restoration.
+  No search reads a transcript, recent dialogue, chat rows or private stores.
+- If memory is the only restricted source, the owner's own words go to the
+  diary so a correction can be remembered. The assistant's recap stays out
+  to avoid reinforcing an old fact. The reply can appear on the local
+  console. The raw search result never appears there. Other private sources
+  retain their full diary and console restrictions.
 
 ## Input and retrieval
 

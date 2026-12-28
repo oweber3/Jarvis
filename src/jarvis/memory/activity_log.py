@@ -127,7 +127,7 @@ def private_sources(sources: Iterable[str] = ()) -> FrozenSet[str]:
 
 # Private sources whose replies may still be printed to the console log: a home command's reply ("bedroom
 # light dimmed") is what the user just asked for, so it stays out of the diary and the cloud but not the console.
-CONSOLE_VISIBLE_SOURCES: FrozenSet[str] = frozenset({"homeControl"})
+CONSOLE_VISIBLE_SOURCES: FrozenSet[str] = frozenset({"homeControl", "memorySearch"})
 
 
 def withheld_from_console(sources: Iterable[str]) -> bool:

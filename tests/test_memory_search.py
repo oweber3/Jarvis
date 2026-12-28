@@ -207,7 +207,7 @@ def test_settings_save_revokes_a_prepared_session(tmp_path, monkeypatch):
         service.close()
 
 
-def test_recall_does_not_print_or_log_diary_words(diary, mock_config, monkeypatch, capsys):
+def test_local_recall_previews_stay_out_of_debug_logs_and_issue_reports(diary, mock_config, monkeypatch, capsys):
     from jarvis.reply import engine
     messages = []
     monkeypatch.setattr(engine, "debug_log", lambda text, *_: messages.append(text))
@@ -216,7 +216,10 @@ def test_recall_does_not_print_or_log_diary_words(diary, mock_config, monkeypatc
     diary.upsert_conversation_summary("2024-04-01", "quasar confidential")
     entries, _ = engine._recall_memory(diary, mock_config, ["quasar"], [])
     assert entries and "confidential" in entries[0]
-    observed = capsys.readouterr().out + str(messages)
+    from desktop_app.report_filter import report_safe_log
+    output = capsys.readouterr().out
+    assert "     · " in output and "quasar confidential" in output
+    observed = report_safe_log(output, start_up=False) + str(messages)
     assert "quasar" not in observed and "confidential" not in observed
 
 
@@ -355,3 +358,49 @@ def test_repeated_short_word_is_too_weak_on_its_own(diary, mock_config):
     for i in range(1, 6):
         diary.upsert_conversation_summary(f"2024-01-0{i}", f"the answer {i}")
     assert execute(diary, mock_config, args={"query": "the"})["text"] == "No matching memories."
+
+
+def test_recall_keeps_the_owners_correction_without_relearning_an_echo(
+        diary, mock_config, dialogue_memory, capsys):
+    from jarvis.reply.engine import _deliver_reply
+    mock_config.codex_share_long_term_memory = True
+    diary.upsert_conversation_summary("2026-01-02", "quasar trip in May")
+    assert "May" in execute(diary, mock_config)["text"]
+    _deliver_reply("You said May earlier.", "The trip moved to June.", mock_config, None,
+                   dialogue_memory, False)
+    assert "May earlier" in capsys.readouterr().out
+    assert dialogue_memory.has_pending_chunks()
+    expected = ["User: The trip moved to June."]
+    assert dialogue_memory.get_pending_chunks() == expected
+    assert dialogue_memory.detach_unsaved().get_pending_chunks() == expected
+    assert len(build_dialogue_context(dialogue_memory, bridge_settings(mock_config, "codex"))) == 2
+    assert not build_dialogue_context(dialogue_memory, bridge_settings(mock_config, "api"))
+    assert all(t.private_sources == {"memorySearch"} for t in dialogue_memory.messages_after(0))
+    mock_config.codex_share_long_term_memory = False
+    assert not build_dialogue_context(dialogue_memory, bridge_settings(mock_config, "codex"))
+    assert dialogue_memory.private_context_sources() == {"memorySearch"}
+    held = [(m["role"], (m["content"],)) for m in dialogue_memory.all_messages()]
+    taken = dialogue_memory.take_back(held, 0, [])
+    assert taken is not None and not dialogue_memory.has_pending_chunks()
+    dialogue_memory.put_back(taken)
+    assert not build_dialogue_context(dialogue_memory, bridge_settings(mock_config, "codex"))
+    dialogue_memory.set_messages(dialogue_memory.all_messages())
+    assert not build_dialogue_context(dialogue_memory, bridge_settings(mock_config, "codex"))
+    assert dialogue_memory.get_pending_chunks() == expected
+    dialogue_memory.mark_saved_up_to(dialogue_memory.last_timestamp())
+    assert not dialogue_memory.has_pending_chunks()
+
+
+@pytest.mark.parametrize("other", ["email", "calendar", "documentSearch", "activityLog", "unknown"])
+def test_recall_cannot_lift_another_sources_privacy(other, diary, mock_config, dialogue_memory, capsys):
+    from jarvis.memory.activity_log import mark_turn_private
+    from jarvis.reply.engine import _deliver_reply
+    mock_config.codex_share_long_term_memory = True
+    diary.upsert_conversation_summary("2026-01-02", "quasar trip in May")
+    assert "May" in execute(diary, mock_config)["text"]
+    mark_turn_private(other)
+    _deliver_reply("private reply", "private question", mock_config, None, dialogue_memory, False)
+    assert "private reply" not in capsys.readouterr().out
+    assert not dialogue_memory.has_pending_chunks()
+    assert not dialogue_memory.detach_unsaved().get_pending_chunks()
+    assert not build_dialogue_context(dialogue_memory, bridge_settings(mock_config, "codex"))

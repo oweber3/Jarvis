@@ -532,6 +532,10 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
             if context_results:
                 raw_diary_entries = list(context_results)
                 print(f"  📖 Diary: recalled {len(context_results)} entries", flush=True)
+                for entry in context_results[:3]:
+                    flat = redact(entry)
+                    preview = flat[:80] + ("…" if len(flat) > 80 else "")
+                    print(f"     · {preview}", flush=True)
                 debug_log(f"diary enrichment: {len(context_results)} results", "memory")
         except Exception as e:
             debug_log(f"diary enrichment failed: {type(e).__name__}", "memory")

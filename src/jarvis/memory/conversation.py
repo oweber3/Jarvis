@@ -668,6 +668,7 @@ class TakenBack(NamedTuple):
     cursor: float
     messages: Tuple[Tuple[float, str, str], ...]
     diary_excluded: Dict[float, FrozenSet[str]]
+    recall_inputs: FrozenSet[float]
     tool_turns: Tuple[Any, ...]
     hot_cache: "OrderedDict[str, Any]"
     last_saved: float
@@ -702,7 +703,9 @@ class DialogueMemory:
         # Messages that stay in the hot window but are never summarised into the diary (private turns:
         # they quote an opt-in source), by timestamp, with the sources they quoted.
         self._diary_excluded: Dict[float, FrozenSet[str]] = {}
-        # Whitespace-normalised text of messages kept out of the diary, with their sources. A restored
+        # A correction made during recall can enter the diary. Sharing it still needs permission.
+        self._recall_inputs: set[float] = set()
+        # Whitespace-normalised text of restricted messages, with their sources. A restored
         # chat session arrives as plain role and content pairs, so privacy is matched on content (in
         # memory only).
         self._private_texts: "OrderedDict[str, FrozenSet[str]]" = OrderedDict()
@@ -780,20 +783,33 @@ class DialogueMemory:
         self._last_ts = now
         return now
 
+    def _restrict(self, ts: float, role: str, sources: FrozenSet[str]) -> None:
+        """Save the owner's words on memory-only turns, never the model's retelling."""
+        if role == "user" and sources == {"memorySearch"}:
+            self._recall_inputs.add(ts)
+        else:
+            self._diary_excluded[ts] = sources
+
+    def _sources(self, ts: float) -> FrozenSet[str]:
+        if ts in self._recall_inputs:
+            return frozenset({"memorySearch"})
+        return self._diary_excluded.get(ts, frozenset())
+
     def add_message(self, role: str, content: str, *, diary: bool = True,
                     private_sources: Iterable[str] = ()) -> None:
         """Add a message to recent memory. Thread-safe.
 
-        ``diary=False`` keeps the message in the conversation context but out of the diary: a private
-        turn, which quoted ``private_sources`` (unknown when none is given).
+        A restricted turn carries its sources for later sharing. Only the owner's input
+        on a memory-only turn may also go to the diary.
         """
         with self._lock:
             timestamp = self._next_ts()
             self._messages.append((timestamp, role.strip(), content.strip()))
             if not diary:
                 sources = _private_sources(private_sources)
-                self._diary_excluded[timestamp] = sources
-                self._private_texts[_private_key(content)] = sources
+                self._restrict(timestamp, role.strip(), sources)
+                key = _private_key(content)
+                self._private_texts[key] = self._private_texts.get(key, frozenset()) | sources
                 while len(self._private_texts) > _PRIVATE_TEXTS_MAX:
                     self._private_texts.popitem(last=False)
             self._last_activity_time = timestamp
@@ -819,7 +835,7 @@ class DialogueMemory:
         cutoff = time.time() - self.RECENT_WINDOW_SEC
         kept_from = len(self._messages) - self._keep_last
         return [msg for i, msg in enumerate(self._messages)
-                if msg[0] >= cutoff or (i >= kept_from and msg[0] not in self._diary_excluded)]
+                if msg[0] >= cutoff or (i >= kept_from and not self._sources(msg[0]))]
 
     def get_recent_context(self) -> List[str]:
         """Get recent messages formatted as context strings."""
@@ -831,8 +847,7 @@ class DialogueMemory:
         Get the turns in context (the dialogue window and any kept turns, see ``keep_last_turns``)
         formatted for LLM API.
 
-        ``flag_private=True`` adds a ``private`` key to each message saying whether it was added with
-        ``diary=False`` (it quotes a private source: the activity log, documents, a calendar or email) and a ``private_sources`` key
+        ``flag_private=True`` adds a ``private`` key indicating a sharing restriction and a ``private_sources`` key
         with the sources it quoted (empty when it is not private), for contexts that leave the PC.
 
         Returns:
@@ -845,8 +860,8 @@ class DialogueMemory:
             recent_messages = self._context_turns()
 
             return [{"role": role, "content": content,
-                     **({"private": ts in self._diary_excluded,
-                         "private_sources": self._diary_excluded.get(ts, frozenset())} if flag_private else {})}
+                     **({"private": bool(self._sources(ts)),
+                         "private_sources": self._sources(ts)} if flag_private else {})}
                     for ts, role, content in recent_messages]
 
     # ------------------------------------------------------------------
@@ -869,8 +884,8 @@ class DialogueMemory:
         with self._lock:
             return [
                 {"role": role, "content": content,
-                 **({"diary": False, "private_sources": sorted(self._diary_excluded[ts])}
-                    if ts in self._diary_excluded else {})}
+                 **({"diary": False, "private_sources": sorted(self._sources(ts))}
+                    if self._sources(ts) else {})}
                 for ts, role, content in self._messages
             ]
 
@@ -878,12 +893,11 @@ class DialogueMemory:
         """Stored turns newer than ``ts``, oldest first, with their timestamps.
 
         Timestamps are unique and increasing, so a mirror that keeps the last one it saw (phone
-        access) sees each turn once. Content is already redacted. ``private`` marks turns kept out
-        of the diary, and ``private_sources`` names the sources they quoted.
+        access) sees each turn once. Content is already redacted. ``private`` marks turns subject
+        to sharing restrictions, and ``private_sources`` names the sources they quoted.
         """
         with self._lock:
-            return [StoredTurn(stamp, role, content, stamp in self._diary_excluded,
-                               self._diary_excluded.get(stamp, frozenset()))
+            return [StoredTurn(stamp, role, content, bool(self._sources(stamp)), self._sources(stamp))
                     for stamp, role, content in self._messages if stamp > ts]
 
     def set_messages(self, messages: List[dict], *, saved: bool = False) -> float:
@@ -905,6 +919,7 @@ class DialogueMemory:
             now = time.time()
             fresh: List[Tuple[float, str, str]] = []
             self._diary_excluded = {}
+            self._recall_inputs.clear()
             for i, msg in enumerate(messages):
                 role = str(msg.get("role", "")).strip()
                 content = str(msg.get("content", "")).strip()
@@ -913,10 +928,10 @@ class DialogueMemory:
                     seen = self._private_texts.get(_private_key(content))
                     if msg.get("diary") is False:
                         sources = msg.get("private_sources") or ()
-                        self._diary_excluded[now + i * 0.001] = _private_sources(
-                            [sources] if isinstance(sources, str) else sources)
+                        self._restrict(now + i * 0.001, role, _private_sources(
+                            [sources] if isinstance(sources, str) else sources))
                     elif seen is not None:
-                        self._diary_excluded[now + i * 0.001] = seen
+                        self._restrict(now + i * 0.001, role, seen)
             self._messages = fresh
             self._last_ts = now + len(fresh) * 0.001
             self._last_activity_time = self._last_ts
@@ -942,6 +957,7 @@ class DialogueMemory:
                 (ts, role, content) for ts, role, content in self._messages
                 if ts > self._last_saved_timestamp and ts not in self._diary_excluded
             ]
+            detached._recall_inputs = self._recall_inputs.intersection(ts for ts, _, _ in detached._messages)
             if detached._messages:
                 detached._last_ts = detached._messages[-1][0]
             return detached
@@ -951,6 +967,7 @@ class DialogueMemory:
         with self._lock:
             self._messages = []
             self._diary_excluded = {}
+            self._recall_inputs.clear()
             self._tool_turns = []
             self._hot_cache = OrderedDict()
             self._last_activity_time = time.time()
@@ -984,6 +1001,7 @@ class DialogueMemory:
             if keep_until is None:
                 return False
             self._messages = self._messages[:keep_until]
+            self._recall_inputs.intersection_update(ts for ts, _, _ in self._messages)
             self._tool_turns = []
             self._hot_cache = OrderedDict()
             return True
@@ -1000,6 +1018,7 @@ class DialogueMemory:
             self._messages = self._messages[:-count]
             for ts, _role, _content in dropped:
                 self._diary_excluded.pop(ts, None)
+                self._recall_inputs.discard(ts)
             self._tool_turns = []
             self._hot_cache = OrderedDict()
 
@@ -1021,7 +1040,8 @@ class DialogueMemory:
             for (_ts, role, content), (want_role, texts) in zip(held, chat_turns[len(chat_turns) - len(held):]):
                 if role != want_role or content not in texts:
                     return None
-            before = TakenBack(0.0, tuple(self._messages), dict(self._diary_excluded), tuple(self._tool_turns),
+            before = TakenBack(0.0, tuple(self._messages), dict(self._diary_excluded),
+                               frozenset(self._recall_inputs), tuple(self._tool_turns),
                                OrderedDict(self._hot_cache), self._last_saved_timestamp, self._last_activity_time)
             taken_back = len(chat_turns) - keep
             if taken_back < len(held):
@@ -1039,6 +1059,7 @@ class DialogueMemory:
             private_since = {ts: sources for ts, sources in self._diary_excluded.items() if ts > taken.cursor}
             self._messages = list(taken.messages) + since
             self._diary_excluded = {**taken.diary_excluded, **private_since}
+            self._recall_inputs = set(taken.recall_inputs) | {ts for ts in self._recall_inputs if ts > taken.cursor}
             self._tool_turns = list(taken.tool_turns)
             self._hot_cache = OrderedDict(taken.hot_cache)
             # A diary pass that finished meanwhile keeps what it marked, the turns put back included.
@@ -1047,14 +1068,14 @@ class DialogueMemory:
 
     def private_context_sources(self, max_tool_turns: int = 2) -> FrozenSet[str]:
         """The private sources the context a reply would see holds (empty when it holds none): those of
-        recent messages kept out of the diary and of the last ``max_tool_turns`` tool turns recorded by
+        restricted recent messages and of the last ``max_tool_turns`` tool turns recorded by
         a private turn.
 
         A reply built from that context is as private as the turns that first read the data."""
         with self._lock:
             found: FrozenSet[str] = frozenset()
             for ts, _role, _content in self._context_turns():
-                found |= self._diary_excluded.get(ts, frozenset())
+                found |= self._sources(ts)
             for ts, _msgs in self._tool_turns[-max_tool_turns:]:
                 found |= self._private_tool_turns.get(ts, frozenset())
             return found
@@ -1377,6 +1398,7 @@ class DialogueMemory:
         ]
         kept = {ts for ts, _, _ in self._messages}
         self._diary_excluded = {ts: s for ts, s in self._diary_excluded.items() if ts in kept}
+        self._recall_inputs.intersection_update(kept)
 
     def clear_pending_updates(self) -> None:
         """Mark all current messages as saved. Thread-safe.

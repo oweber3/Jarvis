@@ -12,6 +12,8 @@ The summariser prompt is the only write-time defence. There is no post-process s
 
 ## Core Behaviour
 
+When `memorySearch` is the only restricted source, the diary receives the owner's own message. The assistant's recap is excluded so that retelling an earlier memory does not create fresh evidence for it. Other restricted sources keep both messages out of the diary.
+
 - Input: every pending conversation chunk, sent in batches of at most 10 (`DIARY_BATCH_CHUNKS`), each batch with the same day's summary so far (the stored one for the first batch, the previous batch's result after that).
 - Output: a free-form summary (≤ 200 words) and 3–5 comma-separated topic keywords.
 - Storage: one row per `(date_utc, source_app)` in `conversation_summaries`, updated in place after each batch so the row keeps its ID, its FTS entry and its embedding.
