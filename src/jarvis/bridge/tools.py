@@ -146,6 +146,15 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
     return snapshot
 
 
+def _answer_fields(pairs: list) -> Optional[dict]:
+    fields = {}
+    for key, value in pairs:
+        if key in ("status", "reply") and key in fields:
+            return None
+        fields[key] = value
+    return fields
+
+
 def parse_answer(text: Any, log_tag: str = "bridge") -> Optional[Tuple[Any, Any]]:
     """``(status, reply)`` from the final message, or None when it is not the answer object."""
     if isinstance(text, dict):
@@ -154,8 +163,8 @@ def parse_answer(text: Any, log_tag: str = "bridge") -> Optional[Tuple[Any, Any]
         if not text:
             return None
         try:
-            data = json.loads(text)
-        except (TypeError, ValueError):
+            data = json.loads(text, object_pairs_hook=_answer_fields)
+        except (TypeError, ValueError, RecursionError):
             debug_log("final message is not the answer object", log_tag)
             return None
     if not isinstance(data, dict):

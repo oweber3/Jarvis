@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 from concurrent.futures import wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -101,6 +101,7 @@ class _Session(Session):
     generation: int = 0
     last_error: Any = None
     answer_text: Optional[str] = None
+    interim: set[str] = field(default_factory=set)
 
 
 class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
@@ -329,6 +330,9 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
         event = self._client.poll_event(_POLL_SEC)
         if event is None or event.get("generation") != session.generation:
             return None
+        if event.get("kind") == "stream_gap":
+            self._stream_gap(session)
+            return None
         if event.get("kind") == "closed":
             session.turn_done = True
             raise SessionFailure("process_exited")
@@ -338,15 +342,8 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
         params = event.get("params") or {}
         if params.get("threadId") != session.thread_id:
             return None
-        if event.get("method") == "error" and params.get("turnId") == session.turn_id:
-            if not params.get("willRetry"):
-                session.last_error = params.get("error")
-        elif event.get("method") == "item/completed" and params.get("turnId") == session.turn_id:
-            item = params.get("item") or {}
-            # The last assistant message that is not interim commentary is the final answer.
-            if item.get("type") == "agentMessage" and item.get("phase") != "commentary":
-                session.answer_text = str(item.get("text") or "")
-        elif event.get("method") == "turn/completed":
+        method = event.get("method")
+        if method == "turn/completed":
             turn = params.get("turn") or {}
             if turn.get("id") != session.turn_id:
                 return None
@@ -354,6 +351,40 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
             status = str(turn.get("status") or "")
             failure = _turn_failure(turn.get("error") or session.last_error) if status == "failed" else None
             return Completion(status, failure, session.answer_text)
+        if params.get("turnId") != session.turn_id:
+            return None
+        stream = session.stream
+        item = params.get("item") or {}
+        key, phase = item.get("id"), item.get("phase")
+        if method == "error" and not params.get("willRetry"):
+            session.last_error = params.get("error")
+        elif method == "item/started":
+            agent = item.get("type") == "agentMessage"
+            if agent and phase not in (None, "final_answer") and isinstance(key, str):
+                session.interim.add(key)
+            if stream:
+                # Unmarked messages can be commentary. A non-empty start can precede embedded JSON.
+                final = agent and phase == "final_answer"
+                eligible = (final and isinstance(key, str) and key and key not in session.interim
+                            and not item.get("text"))
+                stream.replace(key if eligible else None)
+                if final and not stream.voice.begun:
+                    session.answer_text = None
+        elif method == "item/agentMessage/delta" and stream:
+            stream.feed(params.get("itemId"), params.get("delta"))
+        elif method == "item/completed" and item.get("type") == "agentMessage":
+            final = phase in (None, "final_answer") and key not in session.interim
+            session.interim.discard(key)
+            if stream:
+                if stream.key is None or key != stream.key or not final:
+                    stream.replace()
+                stream.key = None
+            if final:
+                text = str(item.get("text") or "")
+                # Unmarked trailing prose can be commentary. A later answer object still wins.
+                if not (stream and stream.voice.begun and session.answer_text
+                        and phase is None and not text.lstrip().startswith("{")):
+                    session.answer_text = text
         return None
 
     def _collect_usage(self, session: _Session) -> None:

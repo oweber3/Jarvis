@@ -8,7 +8,7 @@ The built-in pages, in order, are
 
 1. **General** has Appearance first (Dark by default, Light or Match system), start-up and updates, power use, wake effect and the advanced web chat port.
 2. **Assistant** has Who answers, local model choices, provider settings, personality and early cloud requests.
-3. **Voice** has microphone, wake word, follow-up, speaking, voice recognition and enrolment, interruption and dictation.
+3. **Voice** has microphone, wake word, follow-up, speaking (including early speech), voice recognition and enrolment, interruption and dictation.
 4. **Privacy** has the provider table, memory, activity log, documents and location.
 5. **Connections** has calendar and email, smart home, TV, Apple Music, web search, phone and speaker access and MCP servers.
 6. **Computer control** has quick commands, application and window controls, screen awareness, file deletion and gestures.

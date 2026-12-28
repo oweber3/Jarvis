@@ -243,17 +243,55 @@ class ClaudeBridgeService(BridgeServiceBase[_Live, _SessionKey]):
         if not event:
             return None
         kind = event.get("kind")
+        if kind == "stream_gap":
+            self._stream_gap(session)
+            return None
         if kind == "closed":
             session.turn_done = True
             raise SessionFailure("process_exited")
         if kind == "control_request":
             self._handle_control(session, event, execute)
-        elif kind == "message" and event.get("type") == "result":
+        elif kind == "message":
             frame = event.get("message") or {}
+            if frame.get("session_id", session.thread_id) != session.thread_id or frame.get("parent_tool_use_id"):
+                return None
+            if event.get("type") != "result":
+                if session.stream:
+                    self._partial(session, frame)
+                return None
             status, failure = _result_status(frame)
             answer = frame.get("structured_output")
+            if session.stream and session.stream.voice.begun and not isinstance(answer, dict):
+                raise SessionFailure("no_answer")
             return Completion(status, failure, answer if isinstance(answer, dict) else frame.get("result"))
         return None
+
+    @staticmethod
+    def _partial(session: _Live, frame: dict) -> None:
+        """Only the CLI's StructuredOutput input carries an answer. Ordinary text can be progress."""
+        stream = session.stream
+        if frame.get("type") == "assistant":
+            stream.replace()
+        if frame.get("type") != "stream_event" or frame.get("session_id") != session.thread_id:
+            return
+        event = frame.get("event") or {}
+        kind, index = event.get("type"), event.get("index")
+        if kind == "message_start":
+            stream.replace()
+        elif kind == "content_block_start":
+            block = event.get("content_block") or {}
+            if (block.get("type") == "tool_use" and block.get("name") == "StructuredOutput"
+                    and isinstance(block.get("id"), str) and block["id"] and not block.get("input")
+                    and type(index) is int and index >= 0):
+                stream.replace(index)
+            else:
+                stream.replace()
+        elif kind == "content_block_delta":
+            delta = event.get("delta") or {}
+            if type(index) is int and delta.get("type") == "input_json_delta":
+                stream.feed(index, delta.get("partial_json"))
+        elif kind == "message_stop" or (kind == "content_block_stop" and index == stream.key):
+            stream.key = None
 
     def _interrupt(self, session: _Live) -> None:
         session.session.send_control("interrupt")

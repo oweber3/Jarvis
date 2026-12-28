@@ -187,6 +187,7 @@ On Windows, Jarvis can control the system volume, media playback and report syst
 | `windowControl` | Minimise, maximise, restore window size, list windows and displays, place a window on a monitor and zone, switch, create and close virtual desktops and move a window to another desktop | `src/jarvis/tools/builtin/windows/desktop_control.py` |
 | `openWebsite` | Open a website or web page, optionally in a new browser window placed on a monitor and zone (the main monitor when none is named) | `src/jarvis/tools/builtin/windows/desktop_control.py` |
 | `openPath` | Open files or known folders (Downloads, Documents, Desktop), optionally placed on a monitor and zone, or find a file or folder by name (Everything when it is running, otherwise the Windows Search index) | `src/jarvis/tools/builtin/windows/desktop_control.py` |
+| `savedPlaces` | Remember what you call a file or folder, list those names or forget one. Jarvis also saves a name by itself when you answer "which one?" (Windows only; offered to a cloud mode only while it shares long-term memory) | `src/jarvis/tools/builtin/windows/saved_places.py` |
 | `workspaceControl` | Open a named workspace (a set of browser windows and apps placed on your displays) or list the configured ones. Only offered when `windows_workspaces` is set | `src/jarvis/tools/builtin/windows/workspace_control.py` |
 | `systemVolume` | Get or set volume percentage, step up/down, mute/unmute | `src/jarvis/tools/builtin/windows/system_volume.py` |
 | `systemSettings` | Open a Windows Settings page (Bluetooth, display, sound, Wi-Fi, power, updates and more), get or set brightness (DDC/CI for external monitors), switch the power plan or the default audio output | `src/jarvis/tools/builtin/windows/system_settings.py` |
@@ -831,6 +832,8 @@ Jarvis answers with the local model unless you allow a cloud mode. `codex_enable
   "claude_effort": "low"
 }
 ```
+
+**Settings → General → Speak Replies Early** (`speak_replies_early`, default `true`) lets Jarvis speak sentences at the PC while the local model, Codex or Claude writes. If the provider changes what you already heard or fails to finish, Jarvis says it lost the rest. Turn this off to wait for the complete answer. API mode always waits. This setting never sends a request earlier or enables a cloud mode.
 
 **Settings → General → Send Voice Requests Early** (`early_cloud_requests`, default `false`) allows Codex, Claude or your chosen API to start answering a request beginning with the wake word while Jarvis checks it. If you say Stop, keep talking or Jarvis revises the wording, the first version may already have reached the provider and used your allowance or cost money. A revised request may be billed again. Tools, confirmations and replies wait for the final request.
 

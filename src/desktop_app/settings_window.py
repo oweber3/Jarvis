@@ -77,7 +77,7 @@ SHARING = {
     "share_recent_dialogue": ("Recent conversation", "Send the last few redacted messages."),
     "share_foreground_window": ("Current window", "Send the app, display, window identifier and state. Never its title."),
     "share_desktop_referents": ("Recent desktop actions", "Send window and device details, media app and clipboard type."),
-    "share_long_term_memory": ("Diary, facts and meals", "Off by default. Search diary summaries and remembered facts. Read or change your meal log."),
+    "share_long_term_memory": ("Diary, facts and meals", "Off by default. Search diary summaries and remembered facts. Read or change your meal log and saved file and folder names."),
     "share_lists_reminders": ("Reminders, lists and notes", "Read or change timers, alarms, reminders, lists and notes."),
     "share_calendar": ("Calendar", "Read events, times and locations."),
     "share_email": ("Email", "Read senders, subjects and message text."),
@@ -362,6 +362,10 @@ def _build_field_metadata() -> List[FieldMeta]:
 
     # --- Speaking ---
     heading("Jarvis’s voice")
+    f("speak_replies_early", "Speak replies early",
+      "Start speaking sentences while the local model, ChatGPT or Claude writes the answer. "
+      "Turn off to wait for the complete reply. This does not send requests any earlier.",
+      "voice", "bool")
     f("tts_enabled", "Speak Replies",
       "Read replies aloud. Off keeps Jarvis silent; replies still appear in the chat.",
       "voice", "bool")

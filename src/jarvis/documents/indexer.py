@@ -20,6 +20,8 @@ from .store import DocumentStore, remove_missing
 MAX_FILES = 20_000
 MAX_TOTAL_CHUNKS = 50_000
 RETRY_SEC = 300.0
+# Search vectors nobody has used for this long are freed (they load again in well under a second).
+VECTOR_IDLE_SEC = 600.0
 BUSY_WAIT_SEC = 2.0
 DEFAULT_PAUSE_SEC = 0.2
 
@@ -223,6 +225,7 @@ class DocumentIndexer:
                 debug_log("embedding model changed; document index cleared", "documents")
                 self.store.clear_passages()
             self.store.set_model(self._model)
+        self.store.ensure_revision()
         scan = scan_folders(self.folders, self._halt.is_set)
         self._check()  # an interrupted scan is incomplete: never remove files on its account
         report.scanned = len(scan.files)
@@ -345,7 +348,16 @@ class DocumentIndexer:
             with self._cond:
                 pending = self._requested > self._completed
             if not pending:
-                self._wake.wait(wait)
+                self._rest(wait)
+
+    def _rest(self, seconds: float) -> None:
+        """Wait for the next pass, freeing the search vectors once they go unused."""
+        until = time.monotonic() + seconds
+        while (left := until - time.monotonic()) > 0:
+            if self._wake.wait(min(left, VECTOR_IDLE_SEC)):
+                return
+            if self.store.release_vectors(VECTOR_IDLE_SEC):
+                debug_log("document search vectors released", "documents")
 
 
 def _lower_thread_priority() -> None:

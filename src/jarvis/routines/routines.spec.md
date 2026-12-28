@@ -43,7 +43,7 @@ The engine is platform-neutral core. It runs any registered tool, built-in or MC
 - Loading drops, with counts only logged, a routine that is not an object, has no usable name, has no steps or more than 20, or has a step that is not an object, has no text `tool`, has `args` that is not an object, or has a `label` that is not text. It is a structural check: whether the tools exist and the arguments fit them is decided when the routine runs, because the catalogue depends on the platform, settings and MCP servers of the moment.
 - `schedule` is optional: `{"time": "07:00", "days": ["mon", "tue", "wed", "thu", "fri"], "enabled": true}`. `time` is a local 24-hour `HH:MM`; `days` is a non-empty list of the language-neutral codes `mon` to `sun` and is omitted for every day; `enabled` defaults to true. A routine with no `schedule`, or with `enabled` false, never runs on its own. A malformed schedule is ignored (counted in the debug log) and the routine is kept for manual runs. How a scheduled routine runs is specified in `scheduler/scheduler.spec.md`, Scheduled routines.
 - `report` is optional: `actions` (the default) or `results`. A `results` routine is a briefing: its report also carries what its steps found (see Result).
-- A routine may not call `routineControl`, and the conversation-control and routing tools (`stop`, `toolSearchTool`, `refreshMCPTools`) are never steps. Such a step fails validation; routines do not nest.
+- A routine may not call `routineControl`, and the conversation-control and routing tools (`stop`, `toolSearchTool`, `refreshMCPTools`) and `savedPlaces` are never steps. Such a step fails validation; routines do not nest.
 
 ## Validation before running
 
@@ -92,7 +92,7 @@ Defining a routine never pre-approves anything. Each run is classified as a whol
 Saving builds a routine from what Jarvis actually did, never from text a model writes. `routines/journal.py` keeps an in-memory record of executed tool calls:
 
 - `run_tool_with_retries` records each call that ran and returned `success`, on every route (fast path, local loop, planner direct-exec, tool-model mode, background bridges, approved confirmations, steps inside a routine). A refused, failed or unknown call, or a call waiting for confirmation, records nothing. An approved call is recorded when it runs and succeeds.
-- An entry holds a sequence number (unique for the process), the tool name, the arguments restricted to the keys the tool's schema declares (routing hints such as the fast path's `match` are left out) and the time. `routineControl`, `stop`, `toolSearchTool` and `refreshMCPTools` are never recorded.
+- An entry holds a sequence number (unique for the process), the tool name, the arguments restricted to the keys the tool's schema declares (routing hints such as the fast path's `match` are left out) and the time. `routineControl`, `stop`, `toolSearchTool`, `refreshMCPTools` and `savedPlaces` are never recorded.
 - At most 20 entries are kept, newest first. Readers take only entries younger than the dialogue memory window (`dialogue_memory_timeout`), so "that" means this conversation. Entries are never written to disk, the diary, the database or logs, and disappear when Jarvis exits.
 
 ## Creating and changing routines

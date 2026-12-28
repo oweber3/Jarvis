@@ -49,11 +49,12 @@ Tables the store creates in the existing SQLite file at `db_path` (it never touc
 |-------|---------|
 | `document_files` | `id`, `path` (unique), `mtime`, `size`, `status` (`indexed` or `skipped`), `chunks`, `indexed_at` |
 | `document_chunks` | `id`, `file_id`, `seq`, `page` (null outside PDFs), `text`, `vector` (float32 bytes) |
-| `document_index_meta` | `key`, `value`: the embedding model the vectors were made with |
+| `document_index_meta` | `key`, `value`: the embedding model the vectors were made with (`model`) and the state of the passages (`revision`) |
 
 - The text embedded for a passage is the file's name without extension, a line break and the passage, so a query naming the document ("my lease") also matches on the name.
 - At most `MAX_TOTAL_CHUNKS` (50,000) passages; a pass that reaches it stops adding files and the status says the index is full.
-- **Search** uses the running indexer's connection (or, with none running, opens the index only if its tables exist, so searching never creates them), reads the vectors in batches, scores them by cosine similarity with the query's embedding, and returns the best passages with at most two per file. Vectors of another length than the query's (another model) are ignored. The vectors are not kept in memory between searches.
+- **Search** uses the running indexer's connection (or, with none running, opens the index only if its tables exist, so searching never creates them), scores every vector by cosine similarity with the query's embedding, and returns the best passages with at most two per file. The comparison is exact, with no approximate index. Vectors of another length than the query's (another model) are ignored.
+- **Vectors in memory.** The running indexer's connection keeps the normalised vectors loaded after a search (4 bytes per number: about 150 MB for a full index of 768-number vectors), so only the first search reads them from disk. `document_index_meta` holds a random `revision` that every change to the passages replaces in the same transaction; a search compares it first, so a change by any connection, a deletion included, is seen at once, and other writes to the shared database cost nothing. The vectors are freed after 10 minutes without a search (`VECTOR_IDLE_SEC`) and at once when the index is deleted.
 - **Model change.** When `embedding_model` differs from the model recorded in `document_index_meta`, the next pass deletes every passage and indexes again.
 - **Delete all** removes every row of the three tables. The connection uses `secure_delete` and the write-ahead log is truncated afterwards, so deleted passages do not remain readable in the file.
 
@@ -136,7 +137,7 @@ Automated tests (no real documents, no network) assert:
 
 - Extraction of each format from generated sample files (text with byte-order marks, a PDF with pages, a `.docx` built in the test), size and page bounds, an oversized `.docx` part refused, chunk size, overlap and per-file caps.
 - Scanning: extensions, hidden and dot folders, build folders, Office lock files, cloud-only and hidden attributes (with a fake attribute reader), the file count cap, the home boundary for configured folders.
-- Store: own tables beside existing ones, replace and remove, cosine ranking, at most two passages per file, other-length vectors ignored, delete-all leaving no readable text in the file.
+- Store: own tables beside existing ones, replace and remove, cosine ranking, at most two passages per file, other-length vectors ignored, delete-all leaving no readable text in the file; repeated searches reading no vectors, changes and deletions by any connection seen at once, idle vectors freed.
 - Indexer with a fake embedder: first pass, unchanged files not reopened, changed files re-embedded, deleted files removed, oversized and empty files skipped, embedding failure stops and resumes, model change rebuilds, busy waits, the total cap, stop between passages, logs without names or text.
 - Tool: registration only when enabled, fenced results with file and page, marker spoofing defanged, empty-index and unavailable-embedding messages, the private-turn mark, limit bounds.
 - Cloud boundary: withheld from the Codex and Claude snapshots by default and for anything but a real `true`; offered when on; runtime stop; shared private turns follow `share_private_turn` (only while document search is on and shared).

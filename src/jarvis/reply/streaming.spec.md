@@ -1,17 +1,23 @@
-# Spoken Local Replies
+# Spoken Replies
 
-How a voice reply written by the local model is spoken sentence by sentence, starting while the model is still writing when that is safe, and how an interrupted reply is remembered. Code: `streaming.py` (cutting, holding back, one record per turn), `engine.py` (which responses may start), `listening/listener.py` (`_ReplySpeech`, the listener side), `output/tts.py` (`Utterance`), `utils/redact.py` (`can_split`).
+How a voice reply written by the local model, Codex or Claude is spoken sentence by sentence, starting while the model is still writing when that is safe, and how an interrupted reply is remembered. Code: `streaming.py` (cutting, holding back, one record per turn), `engine.py` (which responses may start), `listening/listener.py` (`_ReplySpeech`, the listener side), `output/tts.py` (`Utterance`), `utils/redact.py` (`can_split`).
 
 ## Scope
 
-- Voice requests at the PC answered by the local model. `_generate_reply` gives the engine a `VoiceReply` when the voice engine declares `speaks_sentences`. All built-in engines do. With any other engine, the finished reply goes to `speak` whole.
+- Voice requests at the PC answered by the local model, Codex or Claude. `speak_replies_early` (default `true`) controls only when speech begins. Off waits for the complete reply and speaks it whole. `_generate_reply` gives the engine a `VoiceReply` when the voice engine declares `speaks_sentences`. All built-in engines do. With any other engine, the finished reply goes to `speak` whole.
 - Text chat, web chat and phone requests never get a `VoiceReply`. They are not streamed, never speak at the PC, and their delivered text is untouched by this module.
-- Codex, Claude and API replies, fast commands, confirmation questions and announcements are spoken whole through `_speak_reply`.
+- API replies, fast commands, confirmation questions and announcements wait for their complete text. Shared speakers keep their own policy and output path.
 - No prompt, model or number of model calls depends on this. A backend whose stream arrives in one piece works: the text is spoken when it arrives.
 
 ## Which responses are spoken early
 
-A response can start being spoken before it is complete only when **nothing it could still contain would replace its text**. That is known before the model is called:
+### Codex and Claude
+
+After dispatch only, the bridge can offer the `reply` string of an identified final answer with `status` already set to `completed` ([bridge delivery](../bridge/bridge.spec.md#delivery)). Only complete, redaction-safe pieces can precede validation. The completed turn decides what remains to say. A later draft, block, echo or gap stops early speech until the final answer. Suspicious units also wait. Literal control tags in the validated reply are retained. Only a conflicting or invalid final answer, a later `jarvis_execute` call (refused), timeout or provider failure ends the reply with `BROKE_OFF`. A cancellation follows Interruption below instead.
+
+### Local model
+
+A local response can start before it is complete only when **nothing it could still contain would replace its text**. That is known before the model is called:
 
 1. In tool-model mode, the reply phase: the tool phase is over and the reply model is offered no tools.
 2. Otherwise, a turn whose allow-list holds nothing but `stop` and `toolSearchTool`, with no plan step left that asks for another tool.
@@ -47,7 +53,7 @@ The joined pieces are exactly the original text.
 
 Streamed text is scrubbed (`scrub_secrets`) before it is spoken, shown, logged or stored. A piece never ends where a redaction rule could still match across the cut (`can_split`), so scrubbing piece by piece gives the same result as scrubbing the whole text. A key that arrives in several parts is therefore replaced as one. A new redaction rule that spans whitespace must be reflected in `can_split`.
 
-Every response that qualifies under "Which responses are spoken early" is scrubbed, even if it was too short to start early. Held voice replies and typed replies are delivered as the model wrote them.
+Every response that qualifies under "Which responses are spoken early" is scrubbed, even if it was too short to start early. Other local replies keep their wording. The bridges always redact final text, including held and typed replies.
 
 ## One reply, one record
 
@@ -74,10 +80,10 @@ If the model, the connection or the response fails after a sentence was handed o
 
 ## Limitations
 
-- Replies to requests with real tools on offer start only when the model has finished, so they gain nothing while it writes.
+- Local replies to requests with real tools on offer start only when the model has finished, so they gain nothing while it writes.
 - Inline reasoning with no opening tag cannot be told from an answer until its closing tag arrives, so its start could be spoken.
 - `BROKE_OFF` and `NOT_LOOKED_UP` are in English, like the engine's other fixed error replies.
 
 ## Checking it
 
-`tests/test_streamed_reply.py` covers the rules above with fake models, voices and clocks. `python scripts/benchmark_voice_turn.py --sentence-delay-ms 250` compares sentence and whole-reply speech with a simulated model and voice.
+`tests/test_streamed_reply.py` and `tests/test_bridge_streaming.py` cover the rules above with fake models, voices and clocks. `python scripts/benchmark_voice_turn.py --sentence-delay-ms 250` compares sentence and whole-reply speech with a simulated model and voice.
