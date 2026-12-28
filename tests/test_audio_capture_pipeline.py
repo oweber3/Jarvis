@@ -1,5 +1,6 @@
 """Native-rate microphone frames reach VAD without silent rejection or loss."""
 
+from tests.judge_helpers import settle_judge
 from collections import deque
 import queue
 from types import SimpleNamespace
@@ -698,5 +699,6 @@ def test_delayed_utterance_does_not_inherit_later_tts_text_for_intent():
 
     obj._process_transcript("jarvis weather", 0.2, 10.0, 11.0,
                             captured_during_tts=False, captured_tts_start_time=0)
+    settle_judge(obj)
 
     assert obj._intent_judge.judge.call_args.kwargs["last_tts_text"] == ""

@@ -6,6 +6,7 @@ must reach the pending confirmation, the fast path or the intent judge. Genuine 
 while the reply played or straight after it) is still rejected.
 """
 
+from tests.judge_helpers import settle_judge
 import time
 from unittest.mock import patch
 
@@ -40,6 +41,7 @@ def _hear(listener, text, *, started_ago, ended_ago, during_tts=False):
         captured_during_tts=during_tts,
         captured_tts_start_time=listener.echo_detector._tts_start_time,
     )
+    settle_judge(listener)
 
 
 def _jarvis_said(listener, reply, *, playback=0.05):

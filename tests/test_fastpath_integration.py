@@ -1,4 +1,5 @@
 """Fast replies retain central execution, dialogue, quiet output and voice gates."""
+from tests.judge_helpers import settle_judge
 from types import SimpleNamespace
 import time
 
@@ -126,6 +127,7 @@ def process(obj, text):
     obj._transcript_buffer.add(text, stamp - .2, stamp, .1)
     obj._process_transcript(text, .1, stamp - .2, stamp,
                             captured_during_tts=False, captured_tts_start_time=0)
+    settle_judge(obj)
 
 
 def test_confident_voice_command_dispatches_without_judge_or_collection(mock_config):

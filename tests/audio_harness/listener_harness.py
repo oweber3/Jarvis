@@ -16,6 +16,7 @@ recognition. ``WhisperTranscriber`` runs real faster-whisper.
 
 from __future__ import annotations
 
+from tests.judge_helpers import settle_judge
 import dataclasses
 import os
 import tempfile
@@ -297,6 +298,7 @@ class ListenerHarness:
             except Exception:
                 break
             listener._handle_transcription_result(result)
+            settle_judge(listener)
 
     def _transcribe(self, audio: np.ndarray):
         job = self._job

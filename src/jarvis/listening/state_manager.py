@@ -6,7 +6,7 @@ from typing import Optional
 from enum import Enum
 from datetime import datetime
 
-from ..assistant_state import AssistantState, set_state
+from ..assistant_state import AssistantState, replace_state, set_state
 from ..debug import debug_log
 
 
@@ -43,7 +43,7 @@ class StateManager:
 
         # Current state
         self._state = ListeningState.WAKE_WORD
-        self._state_lock = threading.Lock()
+        self._state_lock = threading.RLock()
 
         # Collection state
         self._pending_query: str = ""
@@ -96,7 +96,7 @@ class StateManager:
             self._collect_start_time = now
 
         start_time_str = datetime.fromtimestamp(self._collect_start_time).strftime('%H:%M:%S.%f')[:-3]
-        debug_log(f"collection started at {start_time_str}: '{initial_text}'", "state")
+        debug_log(f"collection started at {start_time_str}", "state")
 
         set_state(AssistantState.LISTENING)
 
@@ -115,7 +115,7 @@ class StateManager:
             self._pending_query = (self._pending_query + " " + text).strip()
             self._last_voice_time = max(self._last_voice_time, last_voice_time or time.time())
 
-        debug_log(f"added to collection: '{text}' -> '{self._pending_query}'", "state")
+        debug_log("added to collection", "state")
 
     def get_pending_query(self) -> str:
         """Get the current pending query text."""
@@ -141,9 +141,9 @@ class StateManager:
             duration = end_time - collect_start_time
             start_time_str = datetime.fromtimestamp(collect_start_time).strftime('%H:%M:%S.%f')[:-3]
             end_time_str = datetime.fromtimestamp(end_time).strftime('%H:%M:%S.%f')[:-3]
-            debug_log(f"collection cleared: '{query}' (started: {start_time_str}, ended: {end_time_str}, duration: {duration:.2f}s)", "state")
+            debug_log(f"collection cleared (started: {start_time_str}, ended: {end_time_str}, duration: {duration:.2f}s)", "state")
         else:
-            debug_log(f"collection cleared: '{query}'", "state")
+            debug_log("collection cleared", "state")
 
         # Note: Don't set face state here - it will be set to THINKING or ASLEEP by caller
 
@@ -184,7 +184,7 @@ class StateManager:
             start_time_str = datetime.fromtimestamp(self._collect_start_time).strftime('%H:%M:%S.%f')[:-3]
             end_time_str = datetime.fromtimestamp(end_time).strftime('%H:%M:%S.%f')[:-3]
 
-            debug_log(f"collection timeout ({timeout_type}): '{self._pending_query}' (started: {start_time_str}, ended: {end_time_str}, duration: {duration:.2f}s)", "state")
+            debug_log(f"collection timeout ({timeout_type}) (started: {start_time_str}, ended: {end_time_str}, duration: {duration:.2f}s)", "state")
             return True
 
         return False
@@ -275,36 +275,6 @@ class StateManager:
                 self._hot_window_expiry_timer.cancel()
                 self._hot_window_expiry_timer = None
 
-    def reset_hot_window_expiry(self) -> None:
-        """Reset the hot window expiry timer to give the user the full window.
-
-        Called when echo is rejected during the hot window, so the time spent
-        processing echo doesn't eat into the user's actual follow-up window.
-
-        If the hot window already expired while the echo was being transcribed,
-        this reactivates it — the user shouldn't lose their follow-up window
-        just because Whisper was slow to produce the echo transcript.
-        """
-        with self._state_lock:
-            if self._state == ListeningState.HOT_WINDOW:
-                # Still active — just reset the timer
-                self._hot_window_start_time = time.time()
-            elif self._state == ListeningState.WAKE_WORD:
-                # Expired while processing echo — reactivate
-                self._state = ListeningState.HOT_WINDOW
-                self._hot_window_start_time = time.time()
-                debug_log("hot window reactivated (expired during echo processing)", "state")
-                try:
-                    print(f"👂 Listening for follow-up ({int(self.hot_window_seconds)}s)...", flush=True)
-                except Exception:
-                    pass
-            else:
-                # COLLECTING or another active state — don't interfere
-                return
-
-        self._schedule_hot_window_expiry()
-        debug_log(f"hot window expiry reset (echo rejected, restarting {self.hot_window_seconds}s timer)", "state")
-
     def _schedule_hot_window_expiry(self) -> None:
         """Schedule hot window expiry timer.
 
@@ -313,27 +283,10 @@ class StateManager:
         self._cancel_hot_window_expiry_timer()
 
         def _expire():
-            with self._state_lock:
-                if self._state != ListeningState.HOT_WINDOW:
-                    return
-                self._state = ListeningState.WAKE_WORD
-                self._hot_window_span_end = time.time()
-
-            expiry_time = self._hot_window_span_end
-            duration = expiry_time - self._hot_window_start_time if self._hot_window_start_time > 0 else 0
-            expiry_time_str = datetime.fromtimestamp(expiry_time).strftime('%H:%M:%S.%f')[:-3]
-            debug_log(f"hot window expired (timer) at {expiry_time_str} after {duration:.2f}s", "state")
-
-            set_state(AssistantState.IDLE)
-
-            # Always show user-facing output
-            try:
-                print("💤 Returning to wake word mode\n", flush=True)
-            except Exception:
-                pass
+            self._expire_window("timer", timer=timer)
 
         with self._timer_lock:
-            self._hot_window_expiry_timer = threading.Timer(self.hot_window_seconds, _expire)
+            timer = self._hot_window_expiry_timer = threading.Timer(self.hot_window_seconds, _expire)
             self._hot_window_expiry_timer.daemon = True
             self._hot_window_expiry_timer.start()
 
@@ -408,76 +361,34 @@ class StateManager:
 
         debug_log("hot window activation timer started", "state")
 
-    def _should_expire_hot_window(self) -> bool:
-        """Check if hot window should expire due to timeout.
-
-        Note: With timer-based expiry, this is now mainly a fallback check.
-        The timer should handle expiry automatically.
-        """
-        if not self.is_hot_window_active():
-            return False
-        current_time = time.time()
-        return (current_time - self._hot_window_start_time) >= self.hot_window_seconds
+    def _expire_window(self, source: str, timer: Optional[threading.Timer] = None) -> bool:
+        # Publish before releasing the state lock. A collection can start at
+        # any point after that and must own the final face state.
+        with self._state_lock:
+            if self._state != ListeningState.HOT_WINDOW:
+                return False
+            if source == "poll" and time.time() - self._hot_window_start_time < self.hot_window_seconds:
+                return False
+            if timer is not None and timer is not self._hot_window_expiry_timer:
+                return False
+            self._cancel_hot_window_expiry_timer()
+            self._state = ListeningState.WAKE_WORD
+            self._hot_window_span_end = time.time()
+            replace_state(AssistantState.LISTENING, AssistantState.IDLE)
+        debug_log(f"hot window expired ({source})", "state")
+        try:
+            print("💤 Returning to wake word mode", flush=True)
+        except Exception:
+            pass
+        return True
 
     def check_hot_window_expiry(self, voice_debug: bool = False) -> bool:
-        """
-        Check and handle hot window expiry.
-
-        Note: With timer-based expiry, this is now a fallback check.
-        The timer should handle expiry automatically, but this method
-        provides a synchronous check for the main audio processing loop.
-
-        Args:
-            voice_debug: Whether to enable debug logging
-
-        Returns:
-            True if hot window was expired
-        """
-        if self._should_expire_hot_window():
-            # Cancel expiry timer since we're handling it here
-            self._cancel_hot_window_expiry_timer()
-
-            with self._state_lock:
-                self._state = ListeningState.WAKE_WORD
-                self._hot_window_span_end = time.time()
-
-            debug_log("hot window expired (poll)", "state")
-
-            set_state(AssistantState.IDLE)
-
-            # Always show user-facing output
-            try:
-                print("💤 Returning to wake word mode\n", flush=True)
-            except Exception:
-                pass
-
-            return True
-        return False
+        """Poll for expiry even if the timer is delayed."""
+        return self._expire_window("poll")
 
     def expire_hot_window(self, voice_debug: bool = False) -> None:
-        """
-        Manually expire the hot window.
-
-        Args:
-            voice_debug: Whether to enable debug logging
-        """
-        # Cancel expiry timer since we're manually expiring
-        self._cancel_hot_window_expiry_timer()
-
-        if self.is_hot_window_active():
-            with self._state_lock:
-                self._state = ListeningState.WAKE_WORD
-                self._hot_window_span_end = time.time()
-
-            debug_log("hot window manually expired", "state")
-
-            set_state(AssistantState.IDLE)
-
-            # Always show user-facing output
-            try:
-                print("💤 Returning to wake word mode", flush=True)
-            except Exception:
-                pass
+        """Manually expire the current window."""
+        self._expire_window("manual")
 
     def close_hot_window(self) -> None:
         """End the hot window without touching the face state.

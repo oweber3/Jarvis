@@ -9,6 +9,7 @@ Tests exercise VoiceListener._process_transcript with mocked TTS and intent judg
 but use real StateManager and EchoDetector instances to avoid coupling to internals.
 """
 
+from tests.judge_helpers import settle_judge
 import time
 from unittest.mock import patch, MagicMock
 
@@ -119,6 +120,7 @@ def _process_transcript(listener, text, **kwargs):
         captured_tts_start_time=listener.echo_detector._tts_start_time,
         **kwargs,
     )
+    settle_judge(listener)
 
 
 # ---------------------------------------------------------------------------
@@ -1630,6 +1632,7 @@ class TestEchoTranscribedAfterTtsEnds:
             captured_during_tts=True,
             captured_tts_start_time=captured_tts_start,
         )
+        settle_judge(listener)
 
         assert _accepted_query(listener) == ""
         assert not _is_engaged(listener)
@@ -1653,6 +1656,7 @@ class TestEchoTranscribedAfterTtsEnds:
             captured_during_tts=True,
             captured_tts_start_time=captured_tts_start,
         )
+        settle_judge(listener)
 
         assert _accepted_query(listener) == ""
         listener.state_manager.stop()
@@ -1674,6 +1678,7 @@ class TestEchoTranscribedAfterTtsEnds:
             captured_during_tts=True,
             captured_tts_start_time=captured_tts_start,
         )
+        settle_judge(listener)
 
         assert "tomorrow" in _accepted_query(listener)
         listener.state_manager.stop()

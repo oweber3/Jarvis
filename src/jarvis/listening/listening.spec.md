@@ -85,9 +85,8 @@ utterance in progress.
 
 The capture queue between the audio callback and the listener thread holds
 `intent_judge_timeout_sec` (counted up to the Settings maximum of 30 s) plus
-2 s of audio, at least 64 blocks. The intent judge runs on the listener thread,
-so speech the user starts while it decides is kept; anything beyond that bound
-is dropped and reported by the health check. Each block is one frame, so a
+2 s of audio, at least 64 blocks. The health check reports dropped blocks
+when this bound is exceeded. Each block is one frame, so a
 block's capture time is estimated from the blocks still queued behind it, and
 speech timing (utterance start and end, the end of speech, echo flags and
 hot-window checks) uses capture time rather than the time the listener got to
@@ -206,9 +205,13 @@ Instead of extracting post-wake-word audio, we:
 
 ### 2. Text-Based Wake Detection
 
-Wake word detection operates on the rolling transcript buffer. When Whisper produces text, it is checked for the configured wake word and aliases using fuzzy matching (`rapidfuzz`). This supports arbitrary wake words in any language. A blank or whitespace-only `wake_word` (or one that is not text) is replaced by the default wake word when the config loads, and blank aliases are ignored by detection and by removing the wake word from the query, so an empty name can never match every utterance. The transcript alone decides whether Jarvis was addressed; the wake word sound detector (see Early Feedback) only lets the face react sooner.
+Wake word detection operates on the rolling transcript buffer. When Whisper produces text, it is checked for the configured wake word and aliases as whole names or fuzzy token matches (`difflib`). The default aliases exclude “jar is” so “the jar is empty” does not wake Jarvis. This supports arbitrary wake words in any language. A blank or whitespace-only `wake_word` (or one that is not text) is replaced by the default wake word when the config loads, and blank aliases are ignored by detection and by removing the wake word from the query, so an empty name can never match every utterance. The transcript alone decides whether Jarvis was addressed; the wake word sound detector (see Early Feedback) only lets the face react sooner.
 
 ### 3. Context-Aware Intent Judge
+
+One worker runs one cancellable judgement at a time. The listener keeps processing audio and holds up to eight later transcripts in speech order. It warns and drops excess transcripts. Only the listener applies verdicts and resumes collection, including speech heard during judgement. A spoken Stop during playback or an addressed Stop bypasses this queue. Stop, the manual toggle, dictation and shutdown cancel pending judgement and discard queued speech and late verdicts.
+
+Only an interactive terminal shows the `Heard:` transcript. Redirected output and listening diagnostics omit speech, extracted queries and judge reasoning.
 
 The intent judge receives full context and makes intelligent decisions:
 - Knows what TTS said → can identify echo vs real speech
@@ -230,7 +233,7 @@ An accepted utterance starts a collection: the extracted query is held while the
 - The collection never completes while the user is speaking (VAD utterance in progress), captured audio is still waiting to be processed, or an utterance is still queued for or inside Whisper. Voiced frames during the collection restart the pause, and fragments transcribed during it are appended. `voice_max_collect_seconds` bounds the whole collection regardless.
 - Accepting an utterance keeps audio the user has already started speaking so it can join the request. Audio captured while TTS is playing is discarded at that point as likely echo.
 
-**Gating:** The judge is called only when there is an engagement signal — (a) a wake word was detected in the current utterance, (b) the utterance falls inside (or pending) a hot window, or (c) TTS is currently speaking. Wake detection runs on every utterance, including one heard while an earlier request is still being collected or its reply generated, so such a wake-word utterance is judged and passed on as addressed like any other; while a reply is being generated it is also offered to the fast path, while a request is being collected it keeps the judge path like other collection fragments. Pure ambient speech skips the judge entirely. It is offered to the fast path only for rules marked `ambient` (`fastpath/fastpath.spec.md`: the spoken clicks while gesture snapping runs), and only while Jarvis is not speaking and no request is being collected; anything else in it does nothing. An utterance ignored by speaker verification never reaches that check. This keeps the synchronous audio loop from blocking up to `intent_judge_timeout_sec` on every background utterance, which would otherwise freeze the UI when Ollama is slow or contended.
+**Gating:** The judge is called only when there is an engagement signal — (a) a wake word was detected in the current utterance, (b) the utterance falls inside (or pending) a hot window, or (c) TTS is currently speaking. Wake detection runs on every utterance, including one heard while an earlier request is still being collected or its reply generated, so such a wake-word utterance is judged and passed on as addressed like any other; while a reply is being generated it is also offered to the fast path, while a request is being collected it keeps the judge path like other collection fragments. Pure ambient speech skips the judge entirely. It is offered to the fast path only for rules marked `ambient` (`fastpath/fastpath.spec.md`: the spoken clicks while gesture snapping runs), and only while Jarvis is not speaking and no request is being collected; anything else in it does nothing. An utterance ignored by speaker verification never reaches that check.
 
 **Alias normalisation:** Before the transcript is sent to the judge, every configured wake-word alias in each segment is replaced with the primary assistant name (case-insensitive, word-boundary-aware). Aliases are Whisper mishearings of the wake word (e.g. "Jervis", "Jaivis" for "Jarvis"); without this step the small judge model sees the alias, doesn't know it refers to the assistant, and can decide the user is addressing a different person. Normalisation happens at prompt-build time only — the raw transcript buffer is untouched.
 
@@ -313,7 +316,7 @@ After TTS finishes, allow wake-word-free follow-up.
 
 **`could_be_hot_window` (intent judge context):** Derived from timestamp comparison — returns True if the hot window is active, activation is pending, the utterance started within the window span even after expiry, or the utterance overlaps with the span (started before, ended during).
 
-**Expiry:** Timer-based, guaranteed to fire even if no audio
+**Expiry:** The timer runs even without audio. Expiry and the return to idle share the state lock so an expired window cannot overwrite a new collection.
 
 **Cancellation:** a cancelled activation never opens the window, even when its timer had already fired as it was cancelled.
 

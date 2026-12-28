@@ -1,5 +1,6 @@
 """Tests for the intent judge module."""
 
+from tests.judge_helpers import settle_judge
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -580,6 +581,7 @@ class TestNullQueryInTheListener:
                 "jarvis can you hear me", 0.01, now - 0.6, now - 0.1,
                 captured_during_tts=False,
                 captured_tts_start_time=listener.echo_detector._tts_start_time)
+            settle_judge(listener)
 
         assert listener.state_manager.get_pending_query() == "jarvis can you hear me"
         listener.state_manager.stop()

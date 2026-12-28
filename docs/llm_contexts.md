@@ -84,7 +84,8 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 
 ## 2. Intent Judge
 
-- **File**: [src/jarvis/listening/intent_judge.py](src/jarvis/listening/intent_judge.py) — `IntentJudge.evaluate()`.
+- **File**: [src/jarvis/listening/intent_judge.py](src/jarvis/listening/intent_judge.py) — `IntentJudge.judge()`.
+- **Execution**. A single worker makes a cancellable, non-streaming call. The listener applies results in order, holding up to eight later transcripts. Stop, manual cancellation, dictation and shutdown invalidate outstanding work.
 - **Trigger**: on a speech segment *only if* there is an engagement signal (wake word detected, hot-window active, or TTS playing). Wake detection runs on every utterance, including one heard while an earlier request is still collected or its reply generated, so such an utterance is judged too. Pure ambient speech skips it, and so does an utterance the speaker gate ignored as not the owner's voice (`speaker_verification` `soft` or `strict`, an enrolled voice; the check is local and uses no LLM). An engaged stop command while a request is being collected or its reply generated is handled before the judge and never reaches it.
 - **Model / gating**: FAST tier — `resolve_model(cfg, Tier.FAST)` via `get_llm_backend(cfg).chat(...)`. Provider-aware default at config load: `qwen3.5:0.8b` on the Ollama chat path; on an OpenAI-compatible chat provider an unset `fast_model` resolves to the active `llm_chat_model` (the Ollama pull-name does not exist on the user's server). An explicit `fast_model` in config.json wins on both paths. The backend re-raises `ConnectionError` so the judge can apply a 30s cooldown after the server actively refuses; falls back to text-based wake detection while the cooldown is active, and non-echo hot-window speech is still accepted as a follow-up.
 - **Inputs**:
@@ -351,7 +352,6 @@ user input
 5. Give each digest its own timeout budget rather than sharing `llm_digest_timeout_sec` (today a slow memory digest can starve the max-turn digest).
 6. Consider single-model deployments: the FAST tier prefers a small dedicated model while the planner tracks `llm_chat_model`; loading a second model hurts cold-start latency on small hardware. (On an OpenAI-compatible chat provider an unset `fast_model` already resolves to the chat model, so every context rides the one served model.)
 7. Narrow `llm_thinking_enabled` to router/planner only, not every context.
-8. `intent_judge_timeout_sec` was already reduced from 15s → 6s. Consider racing it against text-based wake detection to avoid blocking the audio loop entirely.
 
 ## 21. Model warm-up probe (OpenAI-compatible path)
 
