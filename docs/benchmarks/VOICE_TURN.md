@@ -4,7 +4,6 @@ Run these commands from the checkout root in PowerShell with the project environ
 
 ```powershell
 $env:PYTHONPATH = "$PWD/src"
-$env:PYTHONUTF8 = '1'
 & .mamba_env/python.exe scripts/benchmark_voice_turn.py --turns 30
 & .mamba_env/python.exe scripts/benchmark_voice_turn.py --turns 30 --skip-judge
 ```
@@ -12,6 +11,7 @@ $env:PYTHONUTF8 = '1'
 The synthetic run feeds PCM through fake transcription, judgement, reply and synthesis stages. It uses Jarvis's voice queue and first-audio callback with an in-memory sink. Models, audio devices, the live assistant, user settings and databases are unnecessary. Timing starts at the end of the synthetic input and includes writing timing marks to a temporary file. Use this run to check instrumentation and stage coverage. The figures measure the harness and queue on this machine.
 
 Each stage shows the median and nearest-rank 90th percentile in milliseconds since speech end, with its sample count. A stage with zero samples is shown as `absent`.
+Both benchmark commands write UTF-8 to the console, pipes and redirected files.
 
 ## Local timing traces
 
@@ -28,7 +28,7 @@ The listener measures the transcript stage when Whisper and speaker verification
 
 ## Transcription comparison
 
-Keep the corpus outside Git checkouts. Put PCM WAV files in a single folder and provide a UTF-8 JSON object mapping every WAV filename to its reference transcript. For example, `{"clip-01.wav": "Set a timer for five minutes."}`. Supply paths to complete local faster-whisper exports, including their `model.bin` and `tokenizer.json` files. `--model` can be repeated. Results identify models by their argument order.
+Keep the corpus outside Git checkouts. Put PCM WAV files in a single folder and provide a UTF-8 JSON object mapping every WAV filename to a reference transcript or a list of acceptable transcripts. For example, `{"clip-01.wav": ["Set a timer for 5 minutes.", "Set a timer for five minutes."]}`. Supply paths to complete local faster-whisper exports, including their `model.bin` and `tokenizer.json` files. `--model` can be repeated. Results identify models by their argument order.
 
 ```powershell
 & .mamba_env/python.exe scripts/benchmark_transcription.py `
@@ -36,7 +36,11 @@ Keep the corpus outside Git checkouts. Put PCM WAV files in a single folder and 
     --model C:/Models/whisper-tiny --model C:/Models/whisper-base
 ```
 
-CPU with `int8` is the default. `--device` and `--compute-type` select the comparison settings. Per-file latency includes audio decoding and consuming every segment. It excludes model loading and includes the first clip. Exact matches compare strings after trimming outer whitespace. Word error rate divides total word edit distance by total reference words, with case and punctuation preserved. The script prints totals by default. Use `--show-transcripts` to print references and hypotheses locally.
+CPU with `int8` is the default. Use `--device cuda` for a GPU comparison. On Windows, the benchmark uses the listener's CUDA library probe and requires CUDA to be available for a CUDA run. Set `--compute-type`, `--language` or `--beam-size` to reproduce a specific setup. The defaults follow the listener's faster-whisper call, with automatic language detection, beam size 5, VAD filtering off and no hints. CPU omits timestamps and drops earlier context. CUDA enables both. Override those settings with `--with-timestamps` or `--without-timestamps` and `--previous-context` or `--no-previous-context`. Supply `--hint-words-file` to pass a UTF-8 list of hints, one per line, as faster-whisper hotwords. The report gives only the hint count.
+
+Each model warms up on the first clip once before timing. Per-file latency includes audio decoding and consuming every segment, and excludes model loading and warm-up. The benchmark scores the first clip along with the rest of the corpus.
+
+Scoring compares Unicode-normalised, case-folded words, treating punctuation as word boundaries and preserving internal apostrophes. Write numbers in each reference as you expect them to be recognised, or list accepted forms as alternatives. For each clip the scorer uses the alternative with the fewest word edits, breaking ties by reference order. Exact matches require zero edits. Word error rate divides total edits by total words in the selected references. The script prints totals by default. Use `--show-transcripts` to print selected references and hypotheses locally.
 
 ## Measured runs
 
@@ -45,15 +49,16 @@ The following times are in milliseconds. The synthetic run used 30 turns for eac
 | Stage | Median / p90 with judge | Median / p90 with judge bypassed |
 | --- | ---: | ---: |
 | Speech end | 0.000 / 0.000 | 0.000 / 0.000 |
-| Transcript | 0.000 / 0.504 | 0.000 / 1.014 |
-| Judge | 0.503 / 1.004 | absent |
-| Reply start | 1.003 / 1.112 | 0.504 / 1.235 |
-| First text | 1.030 / 1.535 | 1.004 / 1.518 |
-| First audio | 1.507 / 2.059 | 1.005 / 1.884 |
+| Transcript | 0.000 / 1.003 | 0.503 / 1.063 |
+| Judge | 0.503 / 1.181 | absent |
+| Reply start | 1.001 / 1.392 | 0.506 / 1.507 |
+| First text | 1.006 / 1.544 | 1.004 / 1.517 |
+| First audio | 1.508 / 2.045 | 1.502 / 2.018 |
 
-The transcription run compared two cached models on two short clips generated by Windows speech synthesis directly to WAV. Both models ran on CPU with `int8`. These clips check the benchmark and offline model loading.
+The transcription runs used two short clips generated by Windows speech synthesis directly to WAV and cached models with `int8`. These clips check the benchmark and offline model loading.
 
-| Model | Exact | Word error rate | Median (ms) | p90 (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| Systran faster-whisper-tiny | 1/2 | 6.25% | 325.438 | 379.553 |
-| Systran faster-whisper-base | 1/2 | 6.25% | 500.836 | 506.024 |
+| Model | Device | Exact | Word error rate | Median (ms) | p90 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Systran faster-whisper-tiny | CPU | 1/2 | 6.25% | 262.911 | 265.000 |
+| Systran faster-whisper-base | CPU | 1/2 | 6.25% | 464.250 | 466.023 |
+| Systran faster-whisper-tiny | CUDA | 1/2 | 6.25% | 136.113 | 148.406 |

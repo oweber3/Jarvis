@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import statistics
+import sys
 import tempfile
 import threading
 import time
@@ -18,6 +19,12 @@ def timing_summary(samples):
     ordered = sorted(samples)
     p90 = ordered[math.ceil(0.9 * len(ordered)) - 1]
     return f"median {statistics.median(ordered):.3f} ms, p90 {p90:.3f} ms"
+
+
+def configure_cli_output():
+    # Windows pipes and redirected files can default to a legacy code page.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def run_synthetic(trace, turns, skip_judge):
@@ -108,10 +115,11 @@ def main(argv=None):
                 trace = Path(directory) / "timings.jsonl"
                 run_synthetic(trace, args.turns, args.skip_judge)
                 report(trace)
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-        parser.exit(1, "⚠️ Could not complete the benchmark or read the timing trace.\n")
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as error:
+        parser.exit(1, f"⚠️ Could not complete the benchmark or read the timing trace ({type(error).__name__}).\n")
     return 0
 
 
 if __name__ == "__main__":
+    configure_cli_output()
     raise SystemExit(main())
