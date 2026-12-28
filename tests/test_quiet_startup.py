@@ -61,7 +61,7 @@ def test_logs_visibility_setting_and_startup_history(tray, enabled):
 
 
 def test_startup_setting_saves_and_reopens(qapp, monkeypatch):
-    from PyQt6.QtWidgets import QMessageBox, QPushButton
+    from PyQt6.QtWidgets import QMessageBox
     from desktop_app import settings_window
     from jarvis.config import default_config_path, read_config_file
 
@@ -71,7 +71,6 @@ def test_startup_setting_saves_and_reopens(qapp, monkeypatch):
     option = window._widgets["open_logs_on_startup"]
     assert not option.isChecked()
     option.setChecked(True)
-    next(b for b in window.findChildren(QPushButton) if b.text() == "Save").click()
     assert read_config_file()["open_logs_on_startup"] is True
     reopened = settings_window.SettingsWindow()
     assert reopened._widgets["open_logs_on_startup"].isChecked()
@@ -267,3 +266,9 @@ def test_splash_details_are_visible_locally_and_excluded_from_issue_report(tray,
     body = parse_qs(urlsplit(opened[0]).query)["body"][0]
     assert "Initialising assistant" in body
     assert "personal setup path" not in body
+
+
+def test_the_quiet_launch_restores_a_hidden_orb(tray):
+    tray.face_window.launch_visible = False
+    tray.show_launch_windows()
+    assert not tray.face_window.isVisible()

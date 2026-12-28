@@ -8,6 +8,16 @@ import tempfile
 from string import Template
 from typing import Optional
 
+# assistant-ui voice orb variants, independent of window appearance.
+ORB_VARIANTS = {
+    "blue": ((0.2, 0.5, 1.0), (0.4, 0.7, 1.0), (0.1, 0.3, 0.8)),
+    "grey": ((0.55, 0.55, 0.6), (0.7, 0.7, 0.75), (0.4, 0.4, 0.45)),
+    "violet": ((0.6, 0.3, 1.0), (0.8, 0.5, 1.0), (0.4, 0.15, 0.8)),
+    "emerald": ((0.15, 0.75, 0.55), (0.3, 0.9, 0.7), (0.1, 0.55, 0.4)),
+    "error": ((0.9, 0.2, 0.2), (1.0, 0.45, 0.4), (0.7, 0.1, 0.15)),
+}
+
+# Fixed emblem and HUD colours.
 ORB_PALETTE = {
     "backdrop": "#05070c",
     "cyan": "#22d3ee",
@@ -178,6 +188,8 @@ _THEME_TEMPLATE = Template("""
         color: $text_primary;
         font-family: $font_ui;
     }
+
+    QWidget#voiceOrb { background: transparent; }
 
     /* ---- Text roles ---------------------------------------------------- */
 
@@ -1160,7 +1172,6 @@ def build_theme_stylesheet(colours: dict[str, str]) -> str:
 HUD_THEME_STYLESHEET = build_theme_stylesheet(HUD_COLORS)
 
 
-FACE_STYLESHEET = f"background-color: {ORB_PALETTE['backdrop']};"
 
 
 # ---- Line icons ------------------------------------------------------------

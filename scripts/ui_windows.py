@@ -98,7 +98,6 @@ def _face():
     from desktop_app.face_widget import FaceWindow
     from desktop_app.orb_widget import OrbState
     window = FaceWindow()
-    window.resize(380, 440)
     window.orb.set_state_override(OrbState.LISTENING)
     for _ in range(40):
         window.orb.tick(1 / 30)
@@ -106,13 +105,11 @@ def _face():
 
 
 def _settings():
+    from types import SimpleNamespace
     from desktop_app.settings_window import SettingsWindow
-    window = SettingsWindow()
+    from desktop_app.face_widget import FaceWindow
+    window = SettingsWindow(daemon_owner=SimpleNamespace(face_window=FaceWindow()))
     window.resize(960, 680)
-    for index in range(window._sidebar.count()):
-        if "Speech Recognition" in window._sidebar.item(index).text():
-            window._sidebar.setCurrentRow(index)
-            break
     return window
 
 
@@ -143,7 +140,7 @@ def _splash():
     splash = SplashScreen()
     splash.set_status("Starting daemon...")
     for _ in range(40):
-        splash._orb.tick(1 / 30)
+        splash.orb.tick(1 / 30)
     return splash
 
 

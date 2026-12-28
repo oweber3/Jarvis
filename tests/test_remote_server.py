@@ -286,6 +286,20 @@ class TestChatThroughTheSharedHub:
         assert phone["pc"] == {"cpu": 12.0, "ram": 40.0} and phone["confirmation"] is None
         assert phone["voice"]["audio"] == {}
 
+    def test_orb_colour_changes_wake_the_poll_and_only_known_names_leave_the_pc(self, server, store):
+        from jarvis.config import update_config_values
+        client = paired_client(server, store)
+        server.hub.sync()
+        _, first, _ = poll(client)
+        assert first["phone"]["orb_colour"] == "blue"
+        for value, expected in (("emerald", "emerald"), ("private value", "blue")):
+            assert update_config_values({"orb_colour": value})
+            server.hub.sync()
+            _, second, _ = poll(client, rev=first["rev"])
+            assert second["rev"] != first["rev"]
+            assert second["phone"]["orb_colour"] == expected
+            first = second
+
     def test_a_poll_with_nothing_new_waits_then_returns(self, server, store):
         client = paired_client(server, store)
         # The server starts the hub and then watches its own signals, so the hub's first two passes can come either

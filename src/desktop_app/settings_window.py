@@ -27,7 +27,7 @@ from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 
 from jarvis import credentials
 from jarvis.config import (
-    LIVE_ASSISTANT_KEYS, get_default_config,
+    LIVE_ASSISTANT_KEYS, ORB_COLOURS, get_default_config,
     _config_path as default_config_path, _load_json, read_migrated_config, update_config_values,
     API_REASONING_EFFORTS, SUPPORTED_CHAT_MODELS, TOOL_USE_CHAT_MODELS,
 )
@@ -350,6 +350,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       "How long Jarvis keeps listening for a follow-up after a reply.",
       "voice", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s",
       shown_when=_on("hot_window_enabled"))
+    heading("Floating orb")
+    f("orb_colour", "Orb colour", "Colour of the orb, wake effect, pointer ring and phone orb.",
+      "general", "choice", choices=[(name, name.title()) for name in ORB_COLOURS])
     heading("Wake screen effect")
     f("wake_overlay_enabled", "Wake Screen Effect",
       "Fill the edges of every screen with soft light that breathes and pulses while Jarvis is awake, "
@@ -1223,7 +1226,7 @@ def _summary(fm):
 
 def needs_restart(key):
     """The daemon holds startup settings except for the desktop and live controls."""
-    if key in LIVE_ASSISTANT_KEYS or key in {"open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
+    if key in LIVE_ASSISTANT_KEYS or key in {"orb_colour", "open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
                "gesture_snap_pointer_ring", "activity_log_paused", "api_key"}:
         return False
     if key.partition("_")[0] in PROVIDERS and ("_share_" in key or key.endswith("_recent_dialogue_messages")):
@@ -1263,6 +1266,17 @@ class SettingsWindow(QDialog):
             daemon_owner._settings_baseline = self._startup, self._restart_keys
         self._fields = fields_for_platform(_reported_model_choices(FIELD_METADATA, self._config_path.parent),
                                            sys.platform) + extension_fields
+        self._face = getattr(daemon_owner, "face_window", None)
+        if self._face is not None:
+            from desktop_app.orb_window import MIN_SIZE, MAX_SIZE
+            index = next(i for i, fm in enumerate(self._fields) if fm.key == "orb_colour")
+            self._fields[index + 1:index + 1] = [
+                FieldMeta("orb_size", "Orb size", "Width of the floating orb.", "general", "int",
+                          min_val=MIN_SIZE, max_val=MAX_SIZE, suffix="px", section="Floating orb"),
+                FieldMeta("orb_on_top", "Always on Top", "Keep the orb above other windows.",
+                          "general", "bool", section="Floating orb"),
+            ]
+            self._merged.update(orb_size=self._face.width(), orb_on_top=self._face.on_top)
         self._categories = CATEGORIES + extension_pages
         self._field_by_key = {f.key: f for f in self._fields}
         apply_theme(self)
@@ -1270,6 +1284,10 @@ class SettingsWindow(QDialog):
         self._display = {f.key: self._get_value(f) for f in self._fields}
         self._writing = False
         self._refresh_visibility()
+        if self._face is not None:
+            from desktop_app.orb_widget import orb_colour
+            self._face.options_changed.connect(self._sync_orb)
+            orb_colour().changed.connect(self._sync_orb)
         self._watch = QTimer(self)
         self._watch.setInterval(750)
         self._watch.timeout.connect(self._sync_external)
@@ -2082,6 +2100,14 @@ class SettingsWindow(QDialog):
         finally:
             self._writing = False
 
+    def _sync_orb(self):
+        from desktop_app.orb_widget import orb_colour
+        for key, value in (("orb_size", self._face.width()), ("orb_on_top", self._face.on_top),
+                           ("orb_colour", orb_colour().name)):
+            if self._merged.get(key) != value:
+                self._merged[key] = value
+                self._restore(key, value)
+
     def _sync_external(self):
         if self._writing or not self.isVisible():
             return
@@ -2089,7 +2115,7 @@ class SettingsWindow(QDialog):
         refreshed = False
         for fm in self._fields:
             key = fm.key
-            if fm.field_type == "secret":
+            if fm.field_type == "secret" or key in ("orb_size", "orb_on_top"):
                 continue
             value = data.get(key, self._defaults.get(key))
             if value == self._merged.get(key):
@@ -2116,6 +2142,12 @@ class SettingsWindow(QDialog):
         problem = validate_field(fm, value)
         if problem:
             self._error(key, problem)
+            return
+        if key == "orb_size":
+            self._face.set_size(value)
+            return
+        if key == "orb_on_top":
+            self._face.set_on_top(value)
             return
         if key.startswith(("smarthome_ha_", "smarthome_mqtt_")):
             self._save_connection(key)
@@ -2173,6 +2205,9 @@ class SettingsWindow(QDialog):
                 self._restart_keys.discard(k)
         if "appearance" in updates:
             set_appearance(updates["appearance"])
+        if "orb_colour" in updates:
+            from desktop_app.orb_widget import orb_colour
+            orb_colour().reload()
         self.setting_changed.emit(updates)
         self._refresh_visibility()
         return True
@@ -2191,7 +2226,8 @@ class SettingsWindow(QDialog):
         if not self._commit(changes, "reset"):
             return
         for fm in self._fields:
-            self._restore(fm.key, self._defaults.get(fm.key))
+            if fm.key not in ("orb_size", "orb_on_top"):
+                self._restore(fm.key, self._defaults.get(fm.key))
         self._mcp_configs = {}
         self._refresh_mcp_list()
         self._refresh_visibility()

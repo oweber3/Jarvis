@@ -2099,9 +2099,6 @@ class JarvisSystemTray:
         # Create memory viewer window (hidden by default)
         self.memory_viewer = MemoryViewerWindow()
 
-        # Create face window (hidden by default)
-        # Note: Creating the face window also initializes the SpeakingState singleton
-        # in the main thread, which is important for cross-thread signal delivery
         self.face_window = FaceWindow()
 
         # Wake screen effect: the edges of every screen breathe with light from the wake word until
@@ -2180,6 +2177,7 @@ class JarvisSystemTray:
 
         # Clicking the orb wakes Jarvis like saying his name; clicking again deactivates
         self.face_window.orb.clicked.connect(self.toggle_jarvis)
+        self.face_window.open_chat.connect(self.show_chat)
 
         # Until a daemon reports its state, show the start-up mode from Settings.
         self._apply_reply_mode_state(*configured_state())
@@ -2688,8 +2686,9 @@ class JarvisSystemTray:
         from jarvis.config import read_config_file
         if read_config_file().get("open_logs_on_startup") is True:
             self.show_log_viewer()
-        self.face_window.show()
-        self.face_window.raise_()
+        if getattr(self.face_window, "launch_visible", True):
+            self.face_window.show()
+            self.face_window.raise_()
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
@@ -2763,7 +2762,10 @@ class JarvisSystemTray:
         self.show_web_chat(self._web_chat_port)
 
     def _set_chat_daemon_status(self, status: str) -> None:
-        """Update an existing chat window with daemon lifecycle state."""
+        """Keep the desktop orb and any open chats in sync with the daemon."""
+        face = getattr(self, "face_window", None)
+        if face is not None:
+            face.daemon_status(status)
         relay = getattr(self, "_confirm_relay", None)
         if relay is not None and status != "running":
             # Nobody will hear an answer any more: close the dialogs unanswered (refused).
@@ -2816,7 +2818,6 @@ class JarvisSystemTray:
         else:
             self.face_window.show()
         self.face_window.raise_()
-        self.face_window.activateWindow()
 
     def open_directory(self, directory_path: Path, directory_name: str) -> None:
         """Open a directory in the system file manager."""

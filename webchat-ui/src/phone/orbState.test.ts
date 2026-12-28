@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { KEYBOARD_MIN_HEIGHT, keyboardOpen, orbStateFor, type OrbInput } from "@/phone/orbState"
 
-const base: OrbInput = { reachable: true, ready: true, pcState: "idle", phoneListening: false, phoneSpeaking: false }
+const base: OrbInput = { reachable: true, ready: true, pcState: "idle", phase: "idle", failed: false }
 const view = (over: Partial<OrbInput>) => orbStateFor({ ...base, ...over })
 
 describe("orbStateFor", () => {
@@ -28,22 +28,27 @@ describe("orbStateFor", () => {
   it("says it cannot reach the PC whatever else is going on", () => {
     const lost = { state: "offline", label: "can't reach the PC" }
     expect(view({ reachable: false })).toEqual(lost)
-    expect(view({ reachable: false, phoneListening: true, phoneSpeaking: true, pcState: "speaking" })).toEqual(lost)
+    expect(view({ reachable: false, phase: "listening", pcState: "speaking" })).toEqual(lost)
   })
 
   it("shows the phone's own listening and speaking before the PC's state", () => {
-    expect(view({ phoneListening: true, pcState: "thinking" })).toEqual({ state: "listening", label: null })
-    expect(view({ phoneSpeaking: true, pcState: "idle" })).toEqual({ state: "speaking", label: null })
-    expect(view({ phoneListening: true, phoneSpeaking: true }).state).toBe("listening")
+    expect(view({ phase: "listening", pcState: "thinking" })).toEqual({ state: "listening", label: null })
+    expect(view({ phase: "speaking", pcState: "idle" })).toEqual({ state: "speaking", label: null })
+  })
+
+  it("shows the phone request in progress and any failure before the PC state", () => {
+    expect(view({ phase: "sending" }).state).toBe("thinking")
+    expect(view({ phase: "waiting" }).state).toBe("thinking")
+    expect(view({ failed: true }).state).toBe("error")
   })
 
   it("says starting up while the PC is not ready", () => {
-    expect(view({ ready: false })).toEqual({ state: "offline", label: "starting up" })
-    expect(view({ ready: false, pcState: "listening" })).toEqual({ state: "offline", label: "starting up" })
+    expect(view({ ready: false })).toEqual({ state: "starting up", label: null })
+    expect(view({ ready: false, pcState: "listening" })).toEqual({ state: "starting up", label: null })
   })
 
   it("lets the phone's voice show while the PC is still starting up", () => {
-    expect(view({ ready: false, phoneListening: true }).state).toBe("listening")
+    expect(view({ ready: false, phase: "listening" }).state).toBe("listening")
   })
 })
 

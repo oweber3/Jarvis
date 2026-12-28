@@ -1,124 +1,181 @@
-"""
-Tests for the FaceWindow positioning logic.
-"""
+"""Floating voice controls and the file-backed desktop state channel."""
 
 import os
-from unittest.mock import patch, MagicMock
 import pytest
+from PyQt6.QtCore import QPoint, QRect, Qt
+from PyQt6.QtTest import QTest
 
 
-class TestFaceWindowPositioning:
-    """Tests for FaceWindow positioning on the right side of screen."""
+def action(menu, title):
+    return next(item for item in menu.actions() if item.text() == title)
 
-    def test_positions_on_right_side_of_screen(self):
-        """FaceWindow should position itself on the right side of the screen."""
-        # Mock screen geometry
-        mock_screen = MagicMock()
-        mock_screen.availableGeometry.return_value = MagicMock(
-            right=lambda: 1920,
-            top=lambda: 0,
-            height=lambda: 1080,
-        )
 
-        # Mock QApplication.primaryScreen
-        with patch(
-            "desktop_app.face_widget.QApplication.primaryScreen", return_value=mock_screen
-        ):
-            # Import after patching to avoid needing actual display
-            from desktop_app.face_widget import FaceWindow
+class TestFloatingOrb:
+    def test_launch_is_non_activating_and_fully_transparent_outside_the_light(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        from desktop_app.themes import apply_application_theme
 
-            # Mock the parent class __init__ to avoid Qt initialization issues
-            with patch.object(FaceWindow, "__init__", lambda self, parent=None: None):
-                window = FaceWindow.__new__(FaceWindow)
-                window._width = 350
-                window._height = 450
+        old_style = qapp.styleSheet()
+        try:
+            apply_application_theme(qapp)
+            window = FaceWindow()
+            window.show()
+            for flag in (Qt.WindowType.FramelessWindowHint, Qt.WindowType.WindowStaysOnTopHint,
+                         Qt.WindowType.WindowDoesNotAcceptFocus):
+                assert window.windowFlags() & flag
+            assert window.windowType() == Qt.WindowType.Tool
+            assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            assert window.testAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+            assert window.width() == window.height() == 128
+            assert window.grab().toImage().pixelColor(4, 4).alpha() == 0
+            assert "offline" in window.accessibleName().lower()
+            assert not window.orb.is_animating()
+            window.close()
+        finally:
+            qapp.setStyleSheet(old_style)
 
-                # Mock width() and height() methods
-                window.width = lambda: 350
-                window.height = lambda: 450
+    def test_state_signal_restarts_a_stationary_orb_but_never_a_hidden_one(self, qapp):
+        from desktop_app.face_widget import FaceWindow, get_jarvis_state, JarvisState
+        window = FaceWindow()
+        window.show()
+        get_jarvis_state().set_state(JarvisState.LISTENING)
+        qapp.processEvents()
+        assert "listening" in window.toolTip().lower()
+        window.hide()
+        get_jarvis_state().set_state(JarvisState.SPEAKING)
+        qapp.processEvents()
+        assert not window.orb.is_animating()
+        window.show()
+        assert "speaking" in window.accessibleName().lower()
+        window.close()
 
-                # Track move calls
-                move_calls = []
-                window.move = lambda x, y: move_calls.append((x, y))
+    def test_dragging_then_returning_and_corner_clicks_never_wake(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        window = FaceWindow()
+        window.show()
+        orb = window.orb
+        clicks = []
+        orb.clicked.connect(lambda: clicks.append(True))
+        centre = orb.rect().center()
+        start = window.pos()
+        left = Qt.MouseButton.LeftButton
+        QTest.mouseClick(orb, left, pos=QPoint(2, 2))
+        QTest.mousePress(orb, left, pos=centre)
+        QTest.mouseMove(orb, centre - QPoint(34, 0))
+        assert window.pos().x() < start.x()
+        QTest.mouseRelease(orb, left, pos=orb.mapFromGlobal(start + centre))
+        assert not clicks
+        QTest.mouseClick(orb, left, pos=centre)
+        assert clicks == [True]
+        window.close()
 
-                # Call the positioning method
-                window._position_on_right()
+    def test_menu_applies_and_remembers_choices_without_changing_other_settings(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        from jarvis.config import read_config_file, update_config_values
+        from desktop_app.orb_widget import orb_colour
+        update_config_values({"unknown": 23})
+        window = FaceWindow()
+        window.show()
+        opened = []
+        window.open_chat.connect(lambda: opened.append(True))
+        menu = window.options_menu()
+        action(menu, "Open Chat").trigger()
+        assert opened
+        action(action(menu, "Colour").menu(), "Violet").trigger()
+        assert orb_colour().name == "violet"
+        assert read_config_file() == {"unknown": 23, "orb_colour": "violet"}
+        action(action(menu, "Size").menu(), "192 px").trigger()
+        assert window.width() == window.height() == 192
+        action(menu, "Always on Top").trigger()
+        assert window.isVisible() and not window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+        window.move(57, 63)
+        action(menu, "Hide").trigger()
+        assert not window.isVisible() and not window.orb.is_animating()
+        other = FaceWindow()
+        assert not other.launch_visible
+        other.show()
+        assert other.pos() == QPoint(57, 63) and other.width() == 192
+        assert not other.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+        assert FaceWindow().launch_visible
+        other.close()
+        update_config_values({"orb_colour": "blue"})
+        orb_colour().reload()
 
-                # Verify positioning
-                assert len(move_calls) == 1
-                x, y = move_calls[0]
+    def test_scrolling_over_the_orb_resizes_it(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        from PyQt6.QtGui import QWheelEvent
+        from PyQt6.QtCore import QPointF
+        window = FaceWindow()
+        window.show()
+        centre = window.rect().center()
+        before = window.width()
+        event = QWheelEvent(QPointF(centre), QPointF(window.mapToGlobal(centre)), QPoint(), QPoint(0, 120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        qapp.sendEvent(window.orb, event)
+        assert window.width() > before
+        window.close()
 
-                # Should be on right side with 20px margin
-                # x = 1920 - 350 - 20 = 1550
-                assert x == 1550
+    def test_native_pinch_over_the_light_resizes_it(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        from PyQt6.QtGui import QNativeGestureEvent, QPointingDevice
+        from PyQt6.QtCore import QPointF
+        window = FaceWindow()
+        window.show()
+        point = QPointF(window.rect().center())
+        before = window.width()
+        event = QNativeGestureEvent(Qt.NativeGestureType.ZoomNativeGesture, QPointingDevice.primaryPointingDevice(),
+                                    2, point, point, point, -0.15, QPointF())
+        qapp.sendEvent(window.orb, event)
+        assert window.width() < before
+        window.close()
 
-                # Should be vertically centered
-                # y = 0 + (1080 - 450) // 2 = 315
-                assert y == 315
+    def test_shutdown_does_not_count_as_choosing_hide(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        window = FaceWindow()
+        window.show()
+        window.close()  # Qt closes all top-level windows on app quit.
+        assert FaceWindow().launch_visible
 
-    def test_handles_none_screen_gracefully(self):
-        """FaceWindow should handle missing screen gracefully."""
-        with patch(
-            "desktop_app.face_widget.QApplication.primaryScreen", return_value=None
-        ):
-            from desktop_app.face_widget import FaceWindow
+    def test_resize_retains_centre_and_clamps_extremes(self, qapp):
+        from desktop_app.face_widget import FaceWindow
+        window = FaceWindow()
+        window.show()
+        window.move(240, 130)
+        centre = window.geometry().center()
+        window.set_size(1000)
+        assert window.width() == 280 and window.geometry().center() == centre
+        window.set_size(1)
+        assert window.width() == 80 and window.geometry().center() == centre
+        window.close()
 
-            with patch.object(FaceWindow, "__init__", lambda self, parent=None: None):
-                window = FaceWindow.__new__(FaceWindow)
+    def test_screen_recovery_and_relative_position_after_rescaling(self):
+        from desktop_app.orb_window import restored_geometry
+        screens = {"main": QRect(0, 32, 1440, 868), "other": QRect(-900, -200, 900, 700)}
+        saved = dict(size=128, screen="other", x=0.25, y=0.5)
+        first = restored_geometry(saved, screens)
+        assert screens["other"].contains(first)
+        screens["other"] = QRect(-1640, 0, 1640, 1200)
+        scaled = restored_geometry(saved, screens)
+        assert scaled.topLeft() == QPoint(-1262, 536)
+        del screens["other"]
+        assert screens["main"].contains(restored_geometry(saved, screens))
+        for bad in (dict(size="huge", x=None), dict(size=999, x=float("inf"), y=-200),
+                    dict(width=380, height=440, x=-2000, y=100)):
+            result = restored_geometry(bad, screens)
+            assert screens["main"].contains(result) and 80 <= result.width() <= 280
 
-                move_calls = []
-                window.move = lambda x, y: move_calls.append((x, y))
-
-                # Should not raise an exception
-                window._position_on_right()
-
-                # Should not move if no screen
-                assert len(move_calls) == 0
-
-    def test_adapts_to_different_screen_sizes(self):
-        """FaceWindow should adapt to different screen sizes."""
-        test_cases = [
-            # (screen_right, screen_top, screen_height, expected_x, expected_y)
-            (1920, 0, 1080, 1550, 315),  # Standard 1080p
-            (2560, 0, 1440, 2190, 495),  # 1440p
-            (3840, 0, 2160, 3470, 855),  # 4K
-            (1366, 0, 768, 996, 159),  # Common laptop
-        ]
-
-        window_width = 350
-        window_height = 450
-        margin = 20
-
-        for screen_right, screen_top, screen_height, expected_x, expected_y in test_cases:
-            mock_screen = MagicMock()
-            mock_screen.availableGeometry.return_value = MagicMock(
-                right=lambda r=screen_right: r,
-                top=lambda t=screen_top: t,
-                height=lambda h=screen_height: h,
-            )
-
-            with patch(
-                "desktop_app.face_widget.QApplication.primaryScreen",
-                return_value=mock_screen,
-            ):
-                from desktop_app.face_widget import FaceWindow
-
-                with patch.object(
-                    FaceWindow, "__init__", lambda self, parent=None: None
-                ):
-                    window = FaceWindow.__new__(FaceWindow)
-                    window.width = lambda: window_width
-                    window.height = lambda: window_height
-
-                    move_calls = []
-                    window.move = lambda x, y: move_calls.append((x, y))
-
-                    window._position_on_right()
-
-                    assert len(move_calls) == 1
-                    x, y = move_calls[0]
-                    assert x == expected_x, f"For screen {screen_right}x{screen_height}"
-                    assert y == expected_y, f"For screen {screen_right}x{screen_height}"
+    def test_daemon_failure_and_recovery_have_distinct_accessible_states(self, qapp):
+        from desktop_app.app import JarvisSystemTray
+        from desktop_app.face_widget import FaceWindow
+        tray = JarvisSystemTray.__new__(JarvisSystemTray)
+        tray.chat_window = None
+        tray.face_window = FaceWindow()
+        tray.face_window.show()
+        for status, expected in (("crashed", "error"), ("starting", "starting up"), ("running", "offline"),
+                                 ("stopped", "muted")):
+            tray._set_chat_daemon_status(status)
+            assert expected in tray.face_window.accessibleName().lower()
+        tray.face_window.close()
 
 
 class TestFaceWidgetImports:

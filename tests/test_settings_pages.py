@@ -53,7 +53,7 @@ tts_piper_noise_scale tts_piper_noise_w tts_piper_sentence_silence tts_piper_spe
 tts_rate update_check_on_startup vad_aggressiveness vad_enabled voice_collect_seconds voice_device
 voice_link_enabled voice_link_host voice_link_location voice_link_port voice_link_voice
 voice_max_collect_seconds voice_min_energy voice_wake_wait_seconds wake_fuzzy_ratio wake_overlay_enabled
-wake_sound_enabled wake_sound_threshold wake_word open_logs_on_startup speak_replies_early web_chat_enabled web_chat_port web_search_enabled
+wake_sound_enabled wake_sound_threshold wake_word open_logs_on_startup orb_colour speak_replies_early web_chat_enabled web_chat_port web_search_enabled
 whisper_backend whisper_compute_type whisper_device whisper_hint_words whisper_hints_enabled
 whisper_language whisper_min_confidence whisper_model whisper_no_speech_threshold
 wikipedia_fallback_enabled windows_fancyzones_enabled windows_tools_enabled
@@ -205,3 +205,38 @@ def test_subprocess_reload_contains_no_values(qapp):
     line = tray.daemon_process.stdin.getvalue()
     assert "Secret" not in line and "private.invalid" not in line
     assert json.loads(line.split(":", 1)[1]) == {"reload": ["api_base_url", "personality_custom_text"]}
+
+
+def test_general_and_orb_menu_share_size_colour_and_pin_without_restart(window, qapp):
+    from desktop_app.face_widget import FaceWindow
+    from types import SimpleNamespace
+    face = FaceWindow()
+    owner = SimpleNamespace(face_window=face)
+    dialog = sw.SettingsWindow(daemon_owner=owner, running=True)
+    dialog.show()
+    try:
+        size = dialog._widgets["orb_size"]
+        pin = dialog._widgets["orb_on_top"]
+        colour = dialog._widgets["orb_colour"]
+        assert all(widget.isVisible() for widget in (size, pin, colour))
+        size.setValue(180)
+        pin.click()
+        colour.setCurrentIndex(colour.findData("emerald"))
+        assert face.width() == 180
+        assert not face.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+        menu = face.options_menu()
+        item = lambda menu, name: next(a for a in menu.actions() if a.text() == name)
+        assert item(item(menu, "Colour").menu(), "Emerald").isChecked()
+        item(item(menu, "Size").menu(), "96 px").trigger()
+        item(menu, "Always on Top").trigger()
+        item(item(menu, "Colour").menu(), "Grey").trigger()
+        qapp.processEvents()
+        assert size.value() == 96 and pin.isChecked()
+        assert colour.currentData() == "grey"
+        assert not dialog.notice.isVisible()
+        assert not {"orb_size", "orb_on_top"} & config.read_config_file().keys()
+        face.set_size(140)
+        assert size.value() == 140
+    finally:
+        dialog.close()
+        face.close()

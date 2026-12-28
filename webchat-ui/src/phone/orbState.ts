@@ -1,3 +1,4 @@
+import type { Phase } from "@/phone/voiceSession"
 import type { OrbState } from "@/phone/orbModel"
 
 // Which state the phone's orb shows. The PC's assistant state maps as in desktop_app/orb_widget.py
@@ -10,13 +11,12 @@ export type OrbInput = {
   ready: boolean
   /** The PC's assistant state value (`asleep`, `idle`, `listening`, ...). */
   pcState: string
-  /** The phone's own microphone is recording a request. */
-  phoneListening: boolean
-  /** The phone is playing a reply. */
-  phoneSpeaking: boolean
+  phase: Phase
+  failed: boolean
 }
 
 export type OrbView = {
+  colour?: string
   state: OrbState
   /** Text to show in place of the state's own label, or null to use the look's label. */
   label: string | null
@@ -34,9 +34,11 @@ const PC_STATES: Record<string, OrbState> = {
 
 export function orbStateFor(input: OrbInput): OrbView {
   if (!input.reachable) return { state: "offline", label: "can't reach the PC" }
-  if (input.phoneListening) return { state: "listening", label: null }
-  if (input.phoneSpeaking) return { state: "speaking", label: null }
-  if (!input.ready) return { state: "offline", label: "starting up" }
+  if (input.phase === "listening") return { state: "listening", label: null }
+  if (input.phase === "speaking") return { state: "speaking", label: null }
+  if (input.phase === "sending" || input.phase === "waiting") return { state: "thinking", label: null }
+  if (input.failed) return { state: "error", label: null }
+  if (!input.ready) return { state: "starting up", label: null }
   return { state: PC_STATES[input.pcState] ?? "offline", label: null }
 }
 

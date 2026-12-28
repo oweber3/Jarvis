@@ -6,7 +6,7 @@ Settings is a metadata-driven Qt dialogue. The sidebar, search, pages, controls,
 
 The built-in pages, in order, are
 
-1. **General** has Appearance first (Dark by default, Light or Match system), Open Logs at Start-up (off by default) and updates, power use, wake effect and the advanced web chat port.
+1. **General** has Appearance first (Dark by default, Light or Match system), Open Logs at Start-up (off by default) and updates, power use, orb colour, size and Always on Top, wake effect and the advanced web chat port. Orb controls follow the right-click menu immediately. Size and Always on Top use the orb window's own local placement file.
 2. **Assistant** has Who answers, local model choices, provider settings, personality and early cloud requests.
 3. **Voice** has microphone, wake word, follow-up, speaking (including early speech), voice recognition and enrolment, interruption and dictation.
 4. **Privacy** has the provider table, memory, activity log, documents and location.

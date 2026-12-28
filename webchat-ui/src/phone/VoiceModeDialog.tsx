@@ -19,7 +19,7 @@ export const VoiceModeDialog: FC = () => {
   const { reachable, ready, toast, actions } = useJarvis()
   const { phone, pcState, answer } = usePhone()
   const { phase } = voice.view
-  const orb = orbStateFor({ reachable, ready, pcState, phoneListening: phase === "listening", phoneSpeaking: phase === "speaking" })
+  const orb = orbStateFor({ reachable, ready, pcState, phase, failed: Boolean(voice.view.message) })
   const messages = useAuiState((s) => s.thread.messages)
   const exchange = useMemo(
     () =>
@@ -60,7 +60,7 @@ export const VoiceModeDialog: FC = () => {
         >
           <VoiceModeScreen
             view={voice.view}
-            orb={orb}
+            orb={{ ...orb, colour: phone?.orb_colour }}
             level={voice.level}
             exchange={exchange}
             confirmation={pendingConfirmation(phone)}

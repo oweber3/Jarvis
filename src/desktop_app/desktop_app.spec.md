@@ -20,16 +20,20 @@ src/desktop_app/
 ├── setup_wizard.py      # First-run setup wizard
 ├── settings_window.py   # Auto-generated settings UI from config metadata
 ├── face_widget.py       # Face window + file-backed daemon state channel
-├── orb_widget.py        # Reactive orb visual (see orb_widget.spec.md)
+├── orb_widget.py        # Voice state, timing and painting (see orb_widget.spec.md)
+├── orb_window.py        # Transparent tool window and screen placement
+├── orb_light.py         # State parameters, timing and software fallback
+├── orb_renderer.py      # Offscreen OpenGL and straight-alpha readback
+├── orb_shader.py        # Shared desktop and phone GLSL
 ├── wake_overlay.py      # Wake screen effect on every screen's edges (see wake_overlay.spec.md)
 ├── win32_overlay.py     # Windows-only helpers of the wake screen effect and the pointer ring
 ├── pointer_ring.py      # Glowing ring round the pointer while gesture snapping is on (see pointer_ring.spec.md)
-├── themes.py            # The one orb HUD palette, Qt stylesheet, roles and line icons
+├── themes.py            # Window theme, independent voice colours, roles and line icons
 ├── repository.py        # Repository slug and pre-filled issue-report links
 ├── report_filter.py     # The part of a log an issue report may carry (no conversation)
 ├── diary_dialog.py      # End-of-session diary update dialog
 ├── web_chat_window.py   # Window around the web chat page (see jarvis/webchat/webchat.spec.md)
-├── web_chat_theme.py    # Writes the web chat page's palette from themes.py
+├── web_chat_theme.py    # Generates phone palettes and shared orb constants
 ├── phone_access_dialog.py # Phone pairing and paired phones (see jarvis/remote/remote.spec.md)
 ├── memory_viewer.py     # Flask-based memory browser (palette from themes.py)
 ├── updater.py           # Update checking logic
@@ -105,7 +109,7 @@ The central controller that manages:
 - **Reply mode submenu** (`Reply Mode: <active>`, `reply_mode_menu.py`): one radio item per mode (Local with a home icon, ChatGPT (Codex), Claude and API with a cloud icon). A cloud mode not allowed in Settings is disabled and labelled "(allow in Settings)". Choosing an item only requests the switch; the checked item and the title always follow the mode the daemon reports, so a refused or failed switch never shows as active. Bundled mode calls `jarvis.daemon.set_reply_mode` on a worker thread and hears the result through a `bridge.modes` listener; subprocess mode writes `__REPLY_MODE__:{"mode": ...}` to the daemon's stdin and reads `__REPLY_MODE_STATE__:` events from its output (never shown in the log viewer). With no daemon running, the submenu shows and edits the start-up mode from Settings. See `bridge/bridge.spec.md`.
 - **Wake screen effect** (`wake_overlay.py`, see `wake_overlay.spec.md`): from the wake word until the conversation ends, the edges of every screen fill with click-through holographic light in the orb's colours that breathes and pulses with the state, wherever the face window is or when it is hidden. It is switched by `wake_overlay_enabled` (Settings → Listening), applied as soon as Settings are saved, and removed on quit.
 - **Pointer ring** (`pointer_ring.py`, see `pointer_ring.spec.md`): while gesture snapping is on, a small click-through ring of holographic light in the orb's colours surrounds the mouse pointer on any monitor, so it is easy to follow. It is switched by `gesture_snap_pointer_ring` (Settings → Extras → Gesture control), applied as soon as Settings are saved, and removed on quit.
-- **No mode badge**: the face window and the chat header always say Jarvis; the active reply mode is shown only in Settings and the tray's reply mode submenu.
+- **No mode badge**: the face is wordless and the chat header says Jarvis; the active reply mode is shown only in Settings and the tray's reply mode submenu.
 - **Daemon lifecycle** (start/stop the Jarvis voice assistant)
 - **Window management** (log viewer, memory viewer, face window)
 - **Update checking** on startup and on-demand
@@ -136,9 +140,9 @@ The central controller that manages:
 - Missing optional location support is reported once at startup with a pointer to Setup, without printing the full installation guide.
 - Missing optional location support is a warning, rendered in yellow because it degrades available functionality.
 
-The face window opens at app launch. Logs open at launch only with `open_logs_on_startup` (default false, Settings > General > Open Logs at Start-up). The desktop buffers splash and setup output for the local log viewer and excludes those lines from issue reports. The viewer collects daemon output while hidden. Help > Logs or a notification click opens it on request. Starting or stopping the assistant leaves both windows' visibility alone, including during diary updates.
+The floating orb restores its visibility at launch and is visible by default. Logs open at launch only with `open_logs_on_startup` (default false, Settings > General > Open Logs at Start-up). The desktop buffers splash and setup output for the local log viewer and excludes those lines from issue reports. The viewer collects daemon output while hidden. Help > Logs or a notification click opens it on request. Starting or stopping the assistant leaves both windows' visibility alone, including during diary updates.
 
-**Face state follows the daemon lifecycle**: the orb animates from the state in `JarvisStateManager` (file-backed, so every desktop window reads the same state). The daemon changes state only through `jarvis.assistant_state.set_state`, which notifies in-process subscribers such as local extensions (`jarvis/extensions/extensions.spec.md`); core never imports the desktop app. The desktop app forwards the state to the face itself: in bundled mode it subscribes with `follow_assistant_state()` (`face_widget.py`) when it starts the daemon thread, and in subprocess mode it reads the daemon's `__ASSISTANT_STATE__:` lines (see **Subprocess Mode**). Each daemon run starts and ends asleep (`jarvis.daemon.open_assistant_state_channel`), so a run restarted in the same process always reports its first state. Whenever the daemon goes down — the tray's Stop/Start Listening toggle, an unexpected exit, or the setup wizard pausing it — the tray resets the face to `ASLEEP` so it never looks awake while no daemon is running. Resetting the face also stops following the in-process state; starting the daemon follows it again.
+**Face state follows the daemon lifecycle**: the orb animates from the state in `JarvisStateManager` (file-backed, so every desktop window reads the same state). The daemon changes state only through `jarvis.assistant_state.set_state`, which notifies in-process subscribers such as local extensions (`jarvis/extensions/extensions.spec.md`); core never imports the desktop app. The desktop app forwards the state to the face itself: in bundled mode it subscribes with `follow_assistant_state()` (`face_widget.py`) when it starts the daemon thread, and in subprocess mode it reads the daemon's `__ASSISTANT_STATE__:` lines (see **Subprocess Mode**). Each daemon run starts and ends asleep (`jarvis.daemon.open_assistant_state_channel`), so a run restarted in the same process always reports its first state. Whenever the daemon goes down — the tray's Stop/Start Listening toggle, an unexpected exit, or the setup wizard pausing it — the tray resets the face to `ASLEEP` on the shared channel. A visible face uses lifecycle overrides during startup, after Stop Listening (muted) and after a crash (error). Resetting the face also stops following the in-process state; starting the daemon follows it again.
 
 ### Help menu: GPU library recovery (Windows)
 
@@ -187,9 +191,8 @@ Who registers the presenter depends on where the daemon runs:
 
 Animated loading screen shown during startup with:
 
-- The live orb (`OrbWidget`, the same widget as the face window) held in its thinking look, captioned "starting up"
-- Status text updates ("Checking Ollama...", "Starting daemon...")
-- Frameless, centered, always-on-top
+- The live orb in its starting-up state, with progress available to assistive technology
+- Transparent, wordless, frameless, centred, always on top and transparent to input
 
 ## Daemon Integration
 
@@ -280,13 +283,13 @@ The desktop applies appearance, the wake effect and the gesture pointer ring imm
 
 The desktop has one appearance, stored in `appearance`: Dark (default), Light or Match system. An unknown system preference uses dark. The desktop loads the saved choice before the splash screen, watches the file and its directory for atomic replacements, and listens for system colour changes. Open windows repaint in place, including the coloured text in Logs, the splash, wizard, prompts and the memory viewer's graph. The memory page embeds both palettes, reads only this preference through its guarded local endpoint while visible, and also accepts updates from the embedded view.
 
-`themes.py` defines neutral surfaces, text, dividers, control outlines, focus and status colours. Text has at least 4.5:1 contrast against its surface and control boundaries at least 3:1. Windows use `window_heading` for a plain title and optional subtitle, and name widget roles with `set_role` and `set_state`. Qt menus, submenus, drop-down lists and tooltips use the same neutral surface, fine border and selection highlight. Rounded corners have a transparent backing. Existing menu icons follow the appearance, including the green, amber and grey status dot. macOS uses native tray menus with template images for ordinary actions. The orb, wake effect and pointer ring use their own `ORB_PALETTE`, independent of the desktop appearance.
+`themes.py` defines neutral surfaces, text, dividers, control outlines, focus and status colours. Text has at least 4.5:1 contrast against its surface and control boundaries at least 3:1. Windows use `window_heading` for a plain title and optional subtitle, and name widget roles with `set_role` and `set_state`. Qt menus, submenus, drop-down lists and tooltips use the same neutral surface, fine border and selection highlight. Rounded corners have a transparent backing. Existing menu icons follow the appearance, including the green, amber and grey status dot. macOS uses native tray menus with template images for ordinary actions. The orb, wake effect and pointer ring use their own `ORB_VARIANTS`, independent of the desktop appearance.
 
 **No emoji on screen.** Nothing the desktop app draws carries an emoji: tray and menu items, window titles, labels, buttons, dialogs, the setup wizard, Settings (category names, field labels and choices from the metadata, the MCP catalogue) and the memory viewer page use plain text. Where an icon helps, it is a line icon from `LINE_ICONS` (24-unit drawings stroked in a palette colour with round caps): `line_icon(name)` gives a `QIcon` in the secondary text colour that dims when disabled, or one fixed palette colour (`line_icon(name, colour_key)`, for a status dot); `icon_file(name, colour_key)` writes one for rich text. Console and log output keep their emojis (AGENTS.md); the log viewer shows log lines as they are.
 
 The memory viewer page (Flask HTML) generates its CSS variables from `PALETTES` and its icons as one hidden SVG sprite from `LINE_ICONS` (`<use href="#i-name">`, stroked in `currentColor`), draws its graph canvas from those variables, and uses system font stacks only. It makes no external request: no web fonts, scripts or stylesheets are fetched.
 
-The phone palettes stay independent of the desktop and use the orb hues. The chat waiting page uses the selected desktop appearance.
+The phone palettes stay independent of the desktop. The phone orb follows the desktop orb colour. The chat waiting page uses the selected desktop appearance.
 
 ## Update System
 

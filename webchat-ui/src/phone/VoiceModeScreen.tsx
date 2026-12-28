@@ -65,7 +65,7 @@ export const VoiceModeScreen: FC<VoiceModeScreenProps> = ({
             state={orb.state}
             label={orb.label}
             level={level}
-            compact={false}
+            colour={orb.colour}
             onTap={onTap}
             ariaLabel={ORB_LABELS[view.phase] ?? "Talk to Jarvis"}
           />

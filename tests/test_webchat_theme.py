@@ -62,6 +62,7 @@ def test_the_committed_file_is_current():
 def test_the_generator_writes_the_file(tmp_path):
     target = tmp_path / "theme.css"
     assert web_chat_theme.write(target) == target
+    assert target.with_name("orbPalette.ts").is_file()
     assert target.read_text(encoding="utf-8") == web_chat_theme.theme_css()
 
 
@@ -118,19 +119,14 @@ def orb_constants() -> dict:
 
 
 def test_the_orb_palette_is_generated_with_every_colour_unchanged():
-    from desktop_app.themes import ORB_PALETTE
-    assert orb_constants()["palette"] == dict(ORB_PALETTE)
+    from desktop_app.orb_light import PALETTES
+    assert orb_constants()["palette"] == {key: list(map(list, value)) for key, value in PALETTES.items()}
 
 
 def test_every_orb_state_look_is_generated_from_the_desktop_orb():
-    from desktop_app.orb_widget import _LOOKS
-    looks = orb_constants()["looks"]
-    assert set(looks) == {state.value for state in _LOOKS}
-    for state, look in _LOOKS.items():
-        generated = looks[state.value]
-        assert generated == {"glow": look.glow, "spin": look.spin, "think": look.think, "voiceGain": look.voice_gain,
-                             "stir": look.stir, "colour": look.colour, "accent": look.accent, "label": look.label,
-                             "swell": look.swell}, state
+    from dataclasses import asdict
+    from desktop_app.orb_light import LOOKS
+    assert orb_constants()["looks"] == {state.value: asdict(look) for state, look in LOOKS.items()}
 
 
 def test_the_committed_orb_file_is_current():
@@ -140,7 +136,7 @@ def test_the_committed_orb_file_is_current():
 
 
 def test_the_generator_writes_both_files(tmp_path):
-    written = web_chat_theme.write(tmp_path / "theme.css", orb_target=tmp_path / "orbPalette.ts")
+    written = web_chat_theme.write(tmp_path / "theme.css")
     assert written == tmp_path / "theme.css"
     assert (tmp_path / "orbPalette.ts").read_text(encoding="utf-8") == web_chat_theme.orb_ts()
 

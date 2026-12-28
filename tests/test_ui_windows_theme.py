@@ -79,9 +79,13 @@ def _window_names():
 class TestEveryWindowUsesThePalette:
     def test_background_is_a_palette_surface(self, qapp, ui_windows, name):
         widget = ui_windows.build(name)
-        if name in ("face", "tray-menu", "reply-mode-menu"):
-            pytest.skip("Independent orb or native menu")
-        counts = _surface_names(ui_windows.render(widget))
+        if name in ("tray-menu", "reply-mode-menu"):
+            pytest.skip("Menus have dedicated popup tests")
+        image = ui_windows.render(widget)
+        if name in ("face", "splash"):
+            assert image.pixelColor(0, 0).alpha() == 0
+            return
+        counts = _surface_names(image)
         dominant, _ = counts.most_common(1)[0]
         assert dominant in _palette_surfaces(), (name, dominant)
 
@@ -146,21 +150,20 @@ class TestControlsUseThePalette:
 
 @pytest.mark.unit
 class TestSplashReusesTheOrb:
-    def test_splash_renders_the_orb_in_its_thinking_colour(self, qapp, ui_windows):
-        from PyQt6.QtGui import QColor
-        from desktop_app.themes import ORB_PALETTE
-        splash = ui_windows.build("splash")
-        image = ui_windows.render(splash)
-        indigo = QColor(ORB_PALETTE["indigo"])
-        hits = 0
-        for y in range(0, image.height(), 2):
-            for x in range(0, image.width(), 2):
-                colour = image.pixelColor(x, y)
-                if colour.alpha() == 255 and abs(colour.hslHueF() - indigo.hslHueF()) < 0.04 \
-                        and colour.hslSaturationF() > 0.3 and colour.lightnessF() > 0.3:
-                    hits += 1
-        assert hits > 40
-        splash.close()
+    def test_splash_uses_the_selected_colour(self, qapp, ui_windows):
+        from desktop_app.orb_widget import orb_colour
+        from jarvis.config import update_config_values
+        assert update_config_values({"orb_colour": "emerald"})
+        orb_colour().reload()
+        try:
+            splash = ui_windows.build("splash")
+            image = ui_windows.render(splash)
+            pixel = image.pixelColor(image.width() // 2, image.height() // 2)
+            assert pixel.green() > pixel.blue() > pixel.red()
+            splash.close()
+        finally:
+            update_config_values({"orb_colour": "blue"})
+            orb_colour().reload()
 
 
 @pytest.mark.unit

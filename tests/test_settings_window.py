@@ -728,6 +728,27 @@ def _choose(combo, value):
     combo.setCurrentIndex(index)
 
 
+def test_saving_the_orb_colour_updates_a_visible_stationary_orb(settings_on):
+    from desktop_app.orb_widget import OrbWidget, OrbState
+
+    win, cfg, _ = settings_on({})
+    orb = OrbWidget(reduced_motion=True)
+    orb.resize(128, 128)
+    orb.set_state_override(OrbState.IDLE)
+    orb.show()
+    try:
+        _choose(win._widgets["orb_colour"], "emerald")
+        centre = orb.grab().toImage().pixelColor(64, 64)
+        assert centre.green() > centre.blue()
+        reopened, _, _ = settings_on(json.loads(cfg.read_text()))
+        _choose(reopened._widgets["orb_colour"], "blue")
+        centre = orb.grab().toImage().pixelColor(64, 64)
+        assert centre.blue() > centre.green()
+        assert "orb_colour" not in json.loads(cfg.read_text())
+    finally:
+        orb.close()
+
+
 def test_speech_detector_choice_round_trips_in_advanced_speech_recognition(settings_on):
     from jarvis.config import load_settings
 
