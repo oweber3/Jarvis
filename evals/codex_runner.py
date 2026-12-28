@@ -865,6 +865,15 @@ SCREEN_CASES: List[Case] = [
 
 
 CASES: List[Case] = [
+    Case("memory_recall", "Which telescope did I tell you I bought last winter?",
+         lambda r: _expect(r.names() == ["memorySearch"] and "telescope" in
+                           str(r.args_of("memorySearch").get("query", "")).casefold()
+                           and "orion" in r.text.casefold() and r.kind == "reply",
+                           "Search the diary for the telescope and answer from the match."),
+         scripts={"memorySearch": "<<<BEGIN UNTRUSTED MEMORY DATA>>> [2025-12-15] Bought an Orion telescope. "
+                                  "<<<END UNTRUSTED MEMORY DATA>>>"}),
+    Case("memory_ordinary", "What is a telescope?", check_greeting,
+         scripts={"memorySearch": "No matching memories."}),
     Case("greeting_no_tools", "Hello there, how are you?", check_greeting),
     Case("bridge_answer_after_tool", "Please mute the sound and tell me whether it worked.",
          expect_tool("systemVolume", action="mute"), scripts={"systemVolume": "Sound muted."}),
@@ -976,7 +985,7 @@ class InertTools:
 
     def __call__(self, db, cfg, tool_name, tool_args, system_prompt="", original_prompt="",
                  redacted_text="", max_retries=1, language=None, quiet=False, request_ref=None,
-                 allowed_tools=None):
+                 allowed_tools=None, bridge_mode=None):
         self.calls.append((tool_name, dict(tool_args or {})))
         self.call_times.append(time.time())
         self.first_call.set()
@@ -1011,7 +1020,7 @@ def offer_workspace_tool() -> None:
     BUILTIN_TOOLS.setdefault("workspaceControl", WorkspaceControlTool())
 
 
-def tool_snapshot(cfg: Any) -> Dict[str, Dict[str, Any]]:
+def tool_snapshot(cfg: Any, *, memory: bool = False) -> Dict[str, Dict[str, Any]]:
     """The builtin catalogue a real request gets, an inert shutdown tool and the DevTools MCP tools."""
     import os
     from jarvis.bridge.tools import build_tool_snapshot
@@ -1021,7 +1030,7 @@ def tool_snapshot(cfg: Any) -> Dict[str, Dict[str, Any]]:
         from jarvis.config import load_settings
         cfg = load_settings()
     api = getattr(cfg, "reply_mode", None) == "api"
-    snap = build_tool_snapshot(cfg if api else dataclasses.replace(cfg, mcps={}), share_long_term_memory=False,
+    snap = build_tool_snapshot(cfg if api else dataclasses.replace(cfg, mcps={}), share_long_term_memory=memory,
                                share_lists_reminders=cfg.api_share_lists_reminders if api else cfg.codex_share_lists_reminders,
                                log_tag="eval")
     snap["shutdownComputer"] = {"description": "Shut the computer down now.",
@@ -1064,7 +1073,11 @@ class _BridgeRunner:
     """Runs one case through ``self.service`` with inert tools; subclasses build the service."""
 
     service: Any = None
+    _tools: Optional[InertTools] = None
     timeout_sec: float = 90.0
+
+    def _snapshot(self, cfg):
+        return tool_snapshot(cfg, memory=self._tools is not None and "memorySearch" in self._tools.scripts)
 
     def _record_usage(self, counts: Dict[str, float]) -> None:
         self._usage.update(counts)
@@ -1130,7 +1143,7 @@ class ApiRunner(_BridgeRunner):
 
     def __enter__(self):
         from jarvis.api_bridge.service import ApiBridgeService, failure_text
-        self.service = ApiBridgeService(self.cfg, executor=self._execute, tools_provider=tool_snapshot,
+        self.service = ApiBridgeService(self.cfg, executor=self._execute, tools_provider=self._snapshot,
                                         key_reader=self._read_key, usage_sink=self._record_usage)
         failure = self.service.prepare()
         if failure:
@@ -1197,7 +1210,7 @@ class ClaudeRunner(_BridgeRunner):
         executable = resolve_executable(self.cfg.claude_executable) or self.cfg.claude_executable
         self.service = ClaudeBridgeService(
             self.cfg, lambda sid, args: MeasuredSession(executable, args, session_id=sid, cwd=self._workdir),
-            executor=self._execute, tools_provider=tool_snapshot, instructions_provider=self.instructions,
+            executor=self._execute, tools_provider=self._snapshot, instructions_provider=self.instructions,
             auth_reader=lambda: read_auth_status(executable))
         failure = self.service.prepare()
         if failure is not None:
@@ -1250,7 +1263,7 @@ class CodexRunner(_BridgeRunner):
         self.timeout_sec = self.cfg.codex_timeout_sec
         self._workdir = Path(tempfile.mkdtemp(prefix="jarvis-codex-eval-"))
         self.service = BridgeService(self.cfg, lifecycle.build_client(self.cfg, self._workdir),
-                                     executor=self._execute, tools_provider=tool_snapshot,
+                                     executor=self._execute, tools_provider=self._snapshot,
                                      instructions_provider=self.instructions, runtime_dir=self._workdir,
                                      usage_sink=self._record_usage)
         try:

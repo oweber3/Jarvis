@@ -25,6 +25,20 @@ class BridgeSettings:
     shared_private_sources: FrozenSet[str] = frozenset()
 
 
+def memory_shared(cfg: Any, mode: str) -> bool:
+    """The saved permission for the current recipient. Missing or unreadable means off."""
+    from ..config import Settings, read_config_file
+
+    key = f"{mode}_share_long_term_memory"
+    if not isinstance(cfg, Settings):
+        return getattr(cfg, key, False) is True
+    # Settings is a frozen startup snapshot. The desktop writes the file from a separate process.
+    saved = read_config_file()
+    if mode == "api" and saved.get("api_base_url", "") != cfg.api_base_url:
+        return False
+    return saved.get(key) is True
+
+
 def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
     """The bounds and sharing switches of ``mode``."""
     default = BridgeSettings()
@@ -32,6 +46,10 @@ def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
     def get(name: str) -> Any:
         return getattr(cfg, f"{mode}_{name}", getattr(default, name))
 
+    memory = memory_shared(cfg, mode)
+    sources = shared_private_sources(cfg)
+    if memory:
+        sources = sources | {"memorySearch"}
     return BridgeSettings(
         timeout_sec=float(get("timeout_sec")),
         queue_limit=int(get("queue_limit")),
@@ -40,9 +58,9 @@ def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
         recent_dialogue_messages=max(0, int(get("recent_dialogue_messages"))),
         share_desktop_referents=bool(get("share_desktop_referents")),
         share_foreground_window=bool(get("share_foreground_window")),
-        share_long_term_memory=bool(get("share_long_term_memory")),
+        share_long_term_memory=memory,
         share_lists_reminders=bool(get("share_lists_reminders")),
-        shared_private_sources=shared_private_sources(cfg),
+        shared_private_sources=sources,
     )
 
 

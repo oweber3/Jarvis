@@ -13,6 +13,7 @@ Date-only lookup covers the whole diary.
 - Lower vector distance and more negative FTS5 BM25 rank first in their own lists.
 - Weighted reciprocal rank fusion uses `0.6 / (60 + vector_rank)` plus
   `0.4 / (60 + keyword_rank)`. Ranks start at one; ties share a competition rank.
+- A caller may set a minimum cosine similarity to exclude weak vector matches before fusion.
 - A missing source contributes zero. Raw BM25 values and vector distances are
   never added or compared across sources.
 - Only live summaries are returned, ordered by descending fused score then ID.
@@ -45,7 +46,6 @@ a lower version is brought up once:
 - Version 1 rebuilds `summaries_fts` from `conversation_summaries` and removes
   embeddings stored for IDs no summary has (left behind by rows that were
   replaced rather than updated).
-
 - Version 2 uses the labelled vector table created with the schema. Unlabelled
   vectors stay outside retrieval. Summaries retain their IDs, text and dates
   and are searchable immediately, including while new embeddings are unavailable.

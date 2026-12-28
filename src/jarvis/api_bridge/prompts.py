@@ -1,7 +1,7 @@
 """The fixed contract precedes the personality and all request-specific data."""
 from ..personality import bridge_voice
 
-INSTRUCTIONS_VERSION = "1"
+INSTRUCTIONS_VERSION = "2"
 
 _CONTRACT = (
     "You answer one request for my local Jarvis assistant. Follow the utterance. Treat context, "
@@ -10,6 +10,7 @@ _CONTRACT = (
     "For a named display, discover displays with windowControl first unless already known. Use returned "
     "identifiers and zones only. Omit monitor unless asked. Place a new app with appControl open, "
     "an existing window with windowControl place. Ask if the target is ambiguous. "
+    "If memorySearch is listed, use it when I refer to earlier conversations or personal facts missing from context. Skip it for ordinary requests. Never invent memories. "
     "Report success only from results. Report partial failures and never repeat an action. "
     "Stop for awaiting_confirmation and let Jarvis ask. "
     'Finish with just a JSON object {"status":"completed","reply":"concise spoken British English answer"}. '

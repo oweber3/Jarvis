@@ -103,7 +103,7 @@ def delete_summary_rows(conn: sqlite3.Connection, summary_id: int) -> bool:
     return cur.rowcount > 0
 
 
-def _keyword_groups(raw: str) -> list[list[str]]:
+def keyword_groups(raw: str) -> list[list[str]]:
     """Quote every Unicode token. Only an interior FTS OR separates alternatives."""
     tokens = re.findall(r"[^\W_]+", raw)[:64]
     groups = [[]]
@@ -198,7 +198,6 @@ class Database:
             removed += max(cur.rowcount, 0)
         debug_log(f"diary index rebuilt, {removed} orphaned embeddings removed", "memory")
 
-
     def _keyword_hits(self, groups: list[list[str]], start: str, end: str, limit: int):
         query = " OR ".join(" ".join(f'"{token}"' for token in group) for group in groups)
         hits = self.conn.execute("""
@@ -226,9 +225,10 @@ class Database:
         return hits
 
     def search_hybrid(self, fts_query: str, query_vec_json: Optional[str], top_k: int = 8, *,
-                      model: str = "", start: str = "0001-01-01", end: str = "9999-12-31") -> list[dict]:
+                      model: str = "", start: str = "0001-01-01", end: str = "9999-12-31",
+                      min_similarity: float | None = None) -> list[dict]:
         """Rank live summaries inside the inclusive calendar range."""
-        groups = _keyword_groups(fts_query)
+        groups = keyword_groups(fts_query)
         if top_k <= 0:
             return []
         with self._lock:
@@ -240,6 +240,8 @@ class Database:
                 try:
                     vectors = nearest(self.conn, model, json.loads(query_vec_json), start, end,
                                       limit, vss=self.is_vss_enabled)
+                    if min_similarity is not None:
+                        vectors = [(sid, distance) for sid, distance in vectors if distance <= 1 - min_similarity]
                 except (ValueError, TypeError, RuntimeError, sqlite3.Error) as exc:
                     debug_log(f"Diary vector search unavailable ({type(exc).__name__})", "memory")
             if vectors:

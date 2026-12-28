@@ -43,7 +43,7 @@ def nearest(conn: sqlite3.Connection, model: str, values: Sequence[float], start
     if vss:
         try:
             return conn.execute(
-                "SELECT summary_id, vss_distance_l2(vector, ?) AS distance " + source
+                "SELECT summary_id, vss_distance_l2(vector, ?) / 2.0 AS distance " + source
                 + " ORDER BY distance, summary_id LIMIT ?", (query.tobytes(), *params, limit)
             ).fetchall()
         except sqlite3.OperationalError:

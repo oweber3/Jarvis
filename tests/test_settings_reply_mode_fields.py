@@ -210,3 +210,18 @@ def test_api_effort_defaults_to_provider_and_round_trips(open_window):
     second._widgets["api_reasoning_effort"].setCurrentIndex(0)
     second._on_save()
     assert load_settings().api_reasoning_effort == ""
+
+
+@pytest.mark.parametrize("mode,provider", [("codex", "OpenAI"), ("claude", "Anthropic"), ("api", "API provider")])
+def test_memory_disclosure_names_the_recipient_and_all_three_sources(mode, provider):
+    row = field(f"{mode}_share_long_term_memory")
+    assert not row.advanced and "diary" in row.label.lower()
+    for phrase in ("diary summaries", "remembered facts", "meal log", "off by default", provider.lower()):
+        assert phrase in row.description.lower()
+
+
+def test_shared_cloud_memory_hint_identifies_both_columns(open_window):
+    from PyQt6.QtWidgets import QLabel
+    window, _ = open_window
+    hints = [label.text() for label in window.findChildren(QLabel) if "diary summaries" in label.text()]
+    assert any("OpenAI" in hint and "Anthropic" in hint for hint in hints)

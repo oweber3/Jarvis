@@ -483,7 +483,7 @@ def _build_field_metadata() -> List[FieldMeta]:
         heading("What it may see")
         cloud("share_recent_dialogue", "Recent Conversation",
               "Send the last few messages so follow-ups make sense. They are redacted and bounded. When off, "
-              "every request starts with no earlier conversation.",
+              "recent messages stay on this PC. Diary search has its own switch.",
               "bool", shown_when=allowed)
         cloud("recent_dialogue_messages", "Messages Shared",
               "How many recent messages are shared.",
@@ -501,11 +501,14 @@ def _build_field_metadata() -> List[FieldMeta]:
               "\"pause it\" acts on the right thing. No window titles, paths, track names, clipboard contents "
               "or conversation text. When off, follow-ups need the name of what they are about.",
               "bool", shown_when=allowed)
-        cloud("share_long_term_memory", "Your Memories",
-              "Off by default: nothing from your diary, memory graph or meal log is ever disclosed. Turn on "
-              "to let the model use the tools that read them.",
-              "bool", shown_when=allowed)
         provider = {"codex": "OpenAI", "claude": "Anthropic", "api": "your API provider"}[mode]
+        # The two CLI columns share one visible explanation.
+        recipient = provider if mode == "api" else "OpenAI for Codex or Anthropic for Claude"
+        cloud("share_long_term_memory", "Diary, Remembered Facts and Meal Log",
+              f"Off by default. Let {recipient} search your diary summaries and remembered facts, "
+              "and read, add or delete entries in your meal log. Jarvis sends tool results on request. "
+              "Changes apply from the next request.",
+              "bool", shown_when=allowed)
         cloud("share_lists_reminders", "Timers, Reminders, Lists and Notes",
               f"On by default: lets the model set and read your timers, reminders, lists and notes. Reading a "
               f"list, a note or your reminders sends it to {provider}. When off, the model cannot use them; "
