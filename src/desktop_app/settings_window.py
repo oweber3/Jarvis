@@ -25,8 +25,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QRectF
 from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 
-from jarvis import credentials
-from jarvis import api_connection
+from jarvis import api_connection, credentials
 from jarvis.config import (
     LIVE_ASSISTANT_KEYS, ORB_COLOURS, get_default_config,
     _config_path as default_config_path, _load_json, read_migrated_config, update_config_values,
@@ -101,7 +100,7 @@ SEARCH_ALIASES = {
 
 def fields_for_platform(fields, platform):
     """Remove unavailable controls from the form, without touching the underlying values."""
-    store = {"win32": "Windows Credential Manager", "darwin": "Keychain"}.get(platform, "the system credential store")
+    store = credentials.store_name(platform)
     result = []
     for fm in fields:
         if platform != "win32" and (fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
@@ -1550,6 +1549,7 @@ class SettingsWindow(QDialog):
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(0, 1)
+        grid.setColumnMinimumWidth(0, 208)
         grid.addWidget(self._section_heading("What each provider can see"), 0, 0)
         for col, name in enumerate(PROVIDERS.values(), 1):
             title = self._hint(name)
@@ -1571,6 +1571,9 @@ class SettingsWindow(QDialog):
             grid.addLayout(text, row + 1, 0)
             for col, fm in enumerate(cells, 1):
                 widget = self._control(fm)
+                if isinstance(widget, QSpinBox):
+                    widget.setObjectName("sharingLimit")
+                    widget.setFixedWidth(max(68, widget.fontMetrics().horizontalAdvance("00") + 46))
                 self._rows[fm.key] = widget
                 grid.addWidget(widget, row + 1, col, Qt.AlignmentFlag.AlignCenter)
                 self._errors[fm.key] = self._hint("")

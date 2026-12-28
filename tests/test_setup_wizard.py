@@ -733,7 +733,7 @@ class TestCloudModesPage:
         config.write_text(json.dumps({"api_enabled": True}))
         page = wizard.cloud_modes_page
         self._open(page)
-        assert any("API Replies" in label.text() and "Settings" in label.text() for label in page.findChildren(QLabel))
+        assert any("Settings > Assistant > Custom API" in label.text() for label in page.findChildren(QLabel))
         assert page.validatePage() and json.loads(config.read_text()) == {"api_enabled": True}
 
     def test_skipping_with_nothing_ticked_changes_no_config(self, wizard, config):

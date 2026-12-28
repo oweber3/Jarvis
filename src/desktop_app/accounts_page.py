@@ -1,4 +1,4 @@
-"""Settings > Calendar & Email: the connected calendars and mailboxes, and the ways to add one without a
+"""Settings > Connections > Calendar and email: the connected calendars and mailboxes, and the ways to add one without a
 terminal (sign in with Microsoft or Google, Gmail with an app password, another IMAP mailbox, a calendar
 link, classic Outlook on this computer).
 
@@ -9,7 +9,6 @@ effect when Jarvis restarts. See ``settings_window.spec.md`` (Calendar & Email).
 from __future__ import annotations
 
 import threading
-import sys
 from typing import Any, Callable, Optional
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal, pyqtSlot
@@ -20,9 +19,10 @@ from PyQt6.QtWidgets import (
 
 from desktop_app.themes import apply_theme, set_role
 from jarvis.debug import debug_log
+from jarvis.credentials import store_name
 
 APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords"
-STORE = {"win32": "Windows Credential Manager", "darwin": "Keychain"}.get(sys.platform, "the system credential store")
+STORE = store_name()
 RESTART_NOTE = ("Changes take effect after Jarvis restarts. "
                 "Read only: Jarvis never sends, deletes or changes anything. Sign-ins and passwords stay in "
                 f"{STORE} on this computer. To withdraw access later, remove the account here, and "

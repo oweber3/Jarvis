@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from jarvis.credentials import store_name
 from jarvis.config import SUPPORTED_CHAT_MODELS, DEFAULT_CHAT_MODEL, DEFAULT_FAST_MODEL
 from jarvis.utils.vram import (
     detect_total_vram_mb,
@@ -1649,7 +1650,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self._api_key_input.setText("")
         if credentials.has_secret("llm_api_key"):
             self._api_key_input.setPlaceholderText(
-                "stored in Windows Credential Manager; type a new key to replace it")
+                f"Stored in {store_name()}. Type a new key to replace it.")
         self._chat_model_combo.setCurrentText(str(config.get("llm_chat_model", "") or ""))
         self._embed_model_combo.setCurrentText(str(config.get("embedding_model", "") or ""))
         saved_fast = str(config.get("fast_model", "") or "")
@@ -1735,7 +1736,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             from jarvis import credentials
             if api_key and not credentials.set_secret("llm_api_key", api_key):
                 QMessageBox.warning(self, "Credential store",
-                                    "The API key could not be saved to Windows Credential Manager.")
+                                    f"The API key could not be saved to {store_name()}.")
             credentials.drop_stored_plaintext(config, "llm_api_key")
 
             # Embeddings: when the server can't embed and the user opted for the
@@ -3598,7 +3599,7 @@ class CloudModesPage(ScrollableWizardPage):
         note = QLabel(
             "Allowing a mode does not switch to it: Jarvis starts in local mode. Say \"use Claude\" "
             "or \"use ChatGPT\", or choose a mode from the tray, when you want one. You can change "
-            "this later in Settings. For a separately billed model API, use Settings > API Replies. "
+            "this later in Settings. For a separately billed model API, use Settings > Assistant > Custom API. "
             "In API mode requests, shared context and tool results go to your chosen provider."
         )
         note.setWordWrap(True)
@@ -3991,7 +3992,7 @@ class MCPPage(ScrollableWizardPage):
 
         # Tip about more MCPs in settings
         tip = QLabel(
-            "Many more MCP servers are available in <b>Settings → MCP Servers</b>, "
+            "Many more MCP servers are available in <b>Settings → Connections → Tool servers (MCP)</b>, "
             "including GitHub, Slack, Spotify, and custom servers."
         )
         tip.setWordWrap(True)
@@ -4182,7 +4183,7 @@ class SearchProvidersPage(ScrollableWizardPage):
         self._brave_input.setEchoMode(QLineEdit.EchoMode.Password)
         if self._brave_key_stored():
             self._brave_input.setPlaceholderText(
-                "Stored in Windows Credential Manager; type a new key to replace it")
+                f"Stored in {store_name()}. Type a new key to replace it.")
         brave_layout.addWidget(self._brave_input)
 
         layout.addWidget(brave_card)
@@ -4262,7 +4263,7 @@ class SearchProvidersPage(ScrollableWizardPage):
             brave_key = (self._brave_input.text() or "").strip()
             if brave_key and not credentials.set_secret("brave_search_api_key", brave_key):
                 QMessageBox.warning(self, "Credential store",
-                                    "The Brave key could not be saved to Windows Credential Manager.")
+                                    f"The Brave key could not be saved to {store_name()}.")
             credentials.drop_stored_plaintext(config, "brave_search_api_key")
 
             wiki_on = bool(self._wiki_check.isChecked())

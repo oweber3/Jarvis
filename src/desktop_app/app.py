@@ -1625,7 +1625,7 @@ class LogViewerWindow(QMainWindow):
 <details>
 <summary>📋 Logs (click to expand)</summary>
 
-Lines after start-up show only their icons, so the conversation stays on this PC.
+Lines after start-up show only their icons, so the conversation stays on this computer.
 
 ```
 {redacted_logs}

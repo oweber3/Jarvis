@@ -51,3 +51,31 @@ def test_match_system_treats_unreported_preference_as_dark():
     assert themes.resolve_appearance("system", Qt.ColorScheme.Light) == "light"
     assert themes.resolve_appearance("system", Qt.ColorScheme.Unknown) == "dark"
     assert themes.resolve_appearance("light", Qt.ColorScheme.Dark) == "light"
+
+
+def test_dropdown_menu_and_orb_menu_have_clear_outer_corners(qapp):
+    from PyQt6.QtWidgets import QComboBox, QMenu
+    from desktop_app.face_widget import FaceWindow
+
+    themes.apply_application_theme(qapp)
+    face = FaceWindow()
+    combo = QComboBox()
+    combo.addItems(["Light", "Dark", "Match system"])
+    combo.show()
+    menu = QMenu()
+    menu.addAction("Settings")
+    for mode in ("dark", "light"):
+        themes.set_appearance(mode)
+        combo.showPopup()
+        qapp.processEvents()
+        popup = combo.view().window()
+        assert popup.grab().toImage().pixelColor(0, 0).alpha() == 0
+        combo.hidePopup()
+        for current in (menu, face.options_menu()):
+            current.show()
+            qapp.processEvents()
+            assert current.grab().toImage().pixelColor(0, 0).alpha() == 0
+            current.hide()
+    themes.set_appearance("dark")
+    combo.close()
+    face.close()

@@ -257,3 +257,36 @@ def test_declining_a_change_of_recipient_leaves_sharing_at_the_original_api(wind
 def test_startup_updates_name_the_recipient_before_expanding_help(window):
     from PyQt6.QtWidgets import QLabel
     assert any("GitHub" in label.text() for label in window.findChildren(QLabel) if label.isVisible())
+
+
+def test_minimum_size_keeps_room_for_privacy_explanations(window, qapp):
+    from PyQt6.QtWidgets import QLabel
+    window.resize(window.minimumSize())
+    window._sidebar.setCurrentRow(3)
+    qapp.processEvents()
+    title = next(l for l in window.findChildren(QLabel) if l.text() == "Recent conversation" and l.isVisible())
+    assert title.width() >= window._pages.currentWidget().viewport().width() * 0.38
+
+
+def test_large_text_can_reach_a_control_at_the_bottom_of_each_page(window, qapp):
+    from PyQt6.QtWidgets import QScrollArea
+    font = window.font()
+    font.setPointSize(16)
+    window.setFont(font)
+    window.resize(window.minimumSize())
+    for row in range(window._pages.count()):
+        window._sidebar.setCurrentRow(row)
+        qapp.processEvents()
+        scroll = window._pages.currentWidget()
+        assert isinstance(scroll, QScrollArea)
+        bar = scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        qapp.processEvents()
+        assert scroll.widget().geometry().bottom() <= scroll.viewport().height() + 1
+
+
+@pytest.mark.parametrize(("platform", "expected"), [
+    ("win32", "Windows Credential Manager"), ("darwin", "Keychain"), ("linux", "the system credential store")])
+def test_setup_and_accounts_use_the_same_store_name_as_settings(platform, expected):
+    from jarvis.credentials import store_name
+    assert store_name(platform) == expected

@@ -667,6 +667,7 @@ _THEME_TEMPLATE = Template("""
         background: $hairline;
         margin: 4px 8px;
     }
+    QComboBoxPrivateContainer { background: transparent; border: none; }
     QComboBox QAbstractItemView {
         color: $text_primary;
         background: $bg_card;
@@ -972,6 +973,7 @@ _THEME_TEMPLATE = Template("""
     QLineEdit#settingsSearch { background: $bg_primary; }
     QWidget#settingsPage QComboBox { padding: 5px 9px; }
     QWidget#settingsPage QSpinBox, QWidget#settingsPage QDoubleSpinBox { min-width: 68px; }
+    QWidget#settingsPage QSpinBox#sharingLimit { min-width: 32px; padding: 5px 6px; }
     QComboBox:focus, QPushButton:focus, QPushButton#disclosure:focus, QCheckBox:focus,
     QRadioButton:focus, QLineEdit:focus, QListWidget:focus::item:selected {
         border: 1px solid $focus;
@@ -1526,23 +1528,27 @@ def _prepare_popup(widget) -> None:
 
 
 def _install_popup_filter(app) -> None:
-    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtCore import QEvent, QObject, Qt
+    from PyQt6.QtGui import QColor, QPalette
     from PyQt6.QtWidgets import QComboBox, QMenu, QStyledItemDelegate, QWidget
 
     class PopupFilter(QObject):
         def eventFilter(self, widget, event):
+            if (event.type() in (QEvent.Type.Show, QEvent.Type.PaletteChange)
+                    and widget.inherits("QComboBoxPrivateContainer")):
+                # The private frame paints the Window role behind the rounded item view.
+                palette = widget.palette()
+                if palette.color(QPalette.ColorRole.Window).alpha():
+                    palette.setColor(QPalette.ColorRole.Window, QColor(Qt.GlobalColor.transparent))
+                    widget.setPalette(palette)
             if event.type() != QEvent.Type.Polish or not isinstance(widget, QWidget):
                 return False
             if (isinstance(widget, QComboBox) and widget.itemDelegate() is not None
                     and widget.itemDelegate().metaObject().className() in {"QComboMenuDelegate", "QComboBoxDelegate"}):
                 widget.setItemDelegate(QStyledItemDelegate(widget))
-            if widget.isWindow():
-                if widget.inherits("QComboBoxPrivateContainer"):
-                    _prepare_popup(widget)
-                    # The native combo box frame sits behind the rounded list.
-                    widget.setStyleSheet("QComboBoxPrivateContainer { background: transparent; border: none; }")
-                elif (isinstance(widget, QMenu) and sys.platform != "darwin") or widget.inherits("QTipLabel"):
-                    _prepare_popup(widget)
+            if widget.isWindow() and (widget.inherits("QComboBoxPrivateContainer")
+                                     or isinstance(widget, QMenu) or widget.inherits("QTipLabel")):
+                _prepare_popup(widget)
             return False
 
     app._popup_filter = PopupFilter(app)

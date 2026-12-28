@@ -1602,6 +1602,7 @@ class TestDaemonSmokeTest:
         with patch("jarvis.daemon.load_settings") as mock_load, \
              patch("jarvis.daemon.Database") as mock_db, \
              patch("jarvis.daemon.start_mcp_discovery"), \
+             patch("jarvis.webchat.runtime.start", return_value=None), \
              patch("jarvis.daemon.DialogueMemory") as mock_dm, \
              patch("jarvis.daemon.get_location_context", return_value="Location: Test"), \
              patch("jarvis.daemon.create_tts_engine") as mock_tts, \

@@ -183,7 +183,7 @@ def test_settings_save_revokes_a_prepared_session(tmp_path, monkeypatch):
     from test_codex_bridge_service import wait_for
     path = tmp_path / "config.json"
     monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
-    path.write_text(json.dumps({"codex_model": "gpt-6-luna", "codex_share_long_term_memory": True,
+    path.write_text(json.dumps({"codex_enabled": True, "codex_model": "gpt-6-luna", "codex_share_long_term_memory": True,
                                 "db_path": str(tmp_path / "test.db"), "mcps": {}}))
     cfg = load_settings()
     results = []
@@ -257,7 +257,7 @@ def test_saved_memory_permission_is_bound_to_the_running_api_recipient(tmp_path,
 
     path = tmp_path / "config.json"
     monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
-    path.write_text(json.dumps({"api_base_url": "https://first.invalid", "api_share_long_term_memory": True}))
+    path.write_text(json.dumps({"api_enabled": True, "api_base_url": "https://first.invalid", "api_share_long_term_memory": True}))
     cfg = load_settings()
     assert "memorySearch" in tool_snapshot(cfg, "api")
     assert update_config_values({"api_base_url": "https://second.invalid"})
