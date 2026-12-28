@@ -192,6 +192,13 @@ class Broker:
         if req.state not in TERMINAL and self._clock() > req.expires_at:
             self._to_terminal(req, State.EXPIRED, "deadline")
 
+    def forget_unapproved(self, request_id: str) -> None:
+        """Do not keep speculative speech among the recent completed requests."""
+        with self._lock:
+            req = self._requests.get(request_id)
+            if req and req.state in TERMINAL:
+                del self._requests[request_id]
+
     def _forget_finished(self) -> None:
         finished = [rid for rid, r in self._requests.items() if r.state in TERMINAL]
         for rid in finished[:max(0, len(finished) - _FINISHED_KEPT)]:

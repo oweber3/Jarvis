@@ -26,6 +26,7 @@
   "personality_custom_text": "",
   "personality_voices": {},
   "reply_mode": "local",
+  "early_cloud_requests": false,
   "codex_enabled": false,
   "claude_enabled": false,
   "codex_model": "gpt-6-luna",

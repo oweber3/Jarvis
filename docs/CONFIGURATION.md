@@ -832,13 +832,15 @@ Jarvis answers with the local model unless you allow a cloud mode. `codex_enable
 }
 ```
 
+**Settings → General → Send Voice Requests Early** (`early_cloud_requests`, default `false`) allows Codex, Claude or your chosen API to start answering a request beginning with the wake word while Jarvis checks whether you were talking to it. Speech Jarvis later rejects may already have reached the provider and used your allowance or cost money. If you keep talking or the wording changes, the provider may receive a second request. Tools, confirmations and replies still wait for acceptance and the end of speech. Leave this off to send only accepted requests.
+
 Switch at runtime by saying "use Claude", "use ChatGPT", "use API mode" or "go local", or from the tray's **Reply Mode** menu; the choice is written back to `reply_mode`. Each mode has its own sharing switches and bounds (`codex_*`, `claude_*`, `api_*`: recent conversation, Jarvis's records of what it acted on (`_share_desktop_referents`), the window you're looking at (`_share_foreground_window`, never sent for phone requests), personal-data tools (`_share_long_term_memory`, off by default), timers, reminders, lists and notes (`_share_lists_reminders`, on by default), deadline, queue and tool calls), in **Settings → Cloud Modes** or **API Replies**. Each CLI column picks the mode's model (`codex_model`, `claude_model`) and effort from a dropdown; a model ID set by hand in `config.json` is shown there and kept. See the README for what each mode sends and how it signs in.
 
 ### API replies
 
 In **Settings → API Replies**, set `api_enabled` and enter `api_display_name`, `api_base_url` (for example `https://example.org/v1`), `api_model` and the key. The provider must support streaming Chat Completions and tools. Jarvis adds `/chat/completions`, verifies HTTPS certificates, allows HTTP only on loopback and refuses credentials in the address, queries, fragments and redirects. The masked key field replaces or removes the key in Windows Credential Manager on Save. Never put the key in JSON. A different address requires a matching key.
 
-In `api` mode only accepted requests, allowed context, explicit attachments and tool results go to that provider, billed separately from a ChatGPT or Claude plan. The `llm_provider` setting still controls the general model backend, including background calls. A direct API reply does not change it.
+By default in `api` mode only accepted requests, allowed context, explicit attachments and tool results go to that provider, billed separately from a ChatGPT or Claude plan. The `llm_provider` setting still controls the general model backend, including background calls. A direct API reply does not change it.
 
 - **Reasoning Effort** (`api_reasoning_effort`) defaults to an empty string. **Provider default** leaves the field out. **None** explicitly sends `none`. The other choices send `minimal`, `low`, `medium` or `high`. A lower setting can speed up replies if your provider and model support it.
 - `api_share_recent_dialogue` defaults to true with `api_recent_dialogue_messages` set to 6. `api_share_desktop_referents`, `api_share_foreground_window` and `api_share_lists_reminders` default to true. Phone requests never include the foreground window.

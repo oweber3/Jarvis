@@ -39,6 +39,7 @@ from ..assistant_state import AssistantState, set_state, replace_state
 from .. import voice_levels
 from ..bridge import modes as reply_modes
 from ..debug import debug_log
+from ..reply.cancellation import EarlyReply
 from ..llm import get_embedding_backend
 from ..utils.location import is_location_available
 
@@ -488,6 +489,7 @@ class VoiceListener(threading.Thread):
     # Reply generation runs on one serial worker so the listener keeps hearing.
     _should_stop = False
     _reply_executor: Optional[ThreadPoolExecutor] = None
+    _early_reply: Optional[tuple[str, EarlyReply]] = None
     _pending_replies: tuple = ()  # Cancel flags of replies queued or being generated
     _latest_spoken_reply: Optional[threading.Event] = None  # The reply most recently handed to TTS
     _reply_lock = threading.RLock()
@@ -759,7 +761,7 @@ class VoiceListener(threading.Thread):
         debug_log(f"scheduling hot window activation (echo_tolerance={self.state_manager.echo_tolerance}s, hot_window={self.state_manager.hot_window_seconds}s)", "voice")
         self.state_manager.schedule_hot_window_activation(self.cfg.voice_debug)
 
-    def _process_transcript(self, text: str, utterance_energy: float = 0.0, utterance_start_time: float = 0.0, utterance_end_time: float = 0.0, *, captured_during_tts: bool, captured_tts_start_time: float, speaker_rejected: bool = False, voice_onset_time: float = 0.0) -> None:
+    def _process_transcript(self, text: str, utterance_energy: float = 0.0, utterance_start_time: float = 0.0, utterance_end_time: float = 0.0, *, captured_during_tts: bool, captured_tts_start_time: float, speaker_rejected: bool = False, voice_onset_time: float = 0.0, speaker_accepted: bool = False) -> None:
         """
         Process a transcript from speech recognition.
 
@@ -1094,12 +1096,22 @@ class VoiceListener(threading.Thread):
         if not has_engagement_signal:
             debug_log("skipping intent judge for ambient speech", "voice")
 
+        # Only a complete, literal leading name can justify speculative work.
+        # Preserve case, punctuation and internal spacing in the request.
+        candidate = ""
+        if self._wake_timestamp is not None and not could_be_hot_window and not received_during_tts:
+            for name in sorted(bare_aliases, key=len, reverse=True):
+                if name.strip() and (match := re.match(rf"\s*{re.escape(name)}(?!\w)", text, re.I)):
+                    candidate = text[match.end():].lstrip(" ,.!?;:").strip()
+                    break
+
         decide = functools.partial(
             self._apply_intent, text_lower=text_lower, could_be_hot_window=could_be_hot_window,
             echo_reference=echo_reference, engaged_here=engaged_here, received_during_tts=received_during_tts,
             active_tts_overlapped=active_tts_overlapped, captured_tts_start_time=captured_tts_start_time,
             spoken=spoken, utterance_start_time=utterance_start_time,
             last_finish=same_context_finish, skip=skip_intent_judge_during_tts,
+            candidate=candidate, heard=text,
         )
         judge = self._intent_judge
         if not skip_intent_judge_during_tts and has_engagement_signal and judge is not None and judge.available:
@@ -1117,16 +1129,34 @@ class VoiceListener(threading.Thread):
                     self._judge_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-judge")
                 cancel = threading.Event()
                 started = time.perf_counter()
+                ready = candidate and self._turn is not None and not self._speech_pending()
                 self._judging = _Judging(self._judge_executor.submit(_judge, call, cancel),
                                          cancel, started, decide, engaged_here)
+                if (ready and engaged_here
+                        and not holds_stop_phrase and not _collecting and not self._reply_active()
+                        and (speaker_accepted or (self._speaker_verifier is None
+                                                 and getattr(self.cfg, "speaker_verification", "off") == "off"))):
+                    self._prepare_reply(candidate)
             debug_log("intent judge submitted", "voice")
             return
-        decide(None)
+        decide(None, heard="")
 
     def _apply_intent(self, intent_judgment, *, text_lower, could_be_hot_window, echo_reference,
                       engaged_here, received_during_tts, active_tts_overlapped, captured_tts_start_time,
-                      spoken, utterance_start_time, last_finish, skip):
+                      spoken, utterance_start_time, last_finish, skip, candidate, heard):
         """Apply a verdict or the unavailable-judge fallback on the listener thread."""
+        if self._early_reply is not None and (
+            not intent_judgment or not intent_judgment.directed or intent_judgment.stop
+            or intent_judgment.query != self._early_reply[0]
+        ):
+            self._cancel_early()
+        if candidate and intent_judgment is not None and not intent_judgment.directed:
+            self._transcript_buffer.discard_last()
+            self._end_own_engagement(engaged_here)
+            debug_log("wake request rejected by intent judge", "voice")
+            return
+        if heard:
+            self._show_heard(heard)
         if intent_judgment is None:
             if not skip and could_be_hot_window:
                 debug_log("intent judge unavailable in the hot window", "voice")
@@ -1277,6 +1307,45 @@ class VoiceListener(threading.Thread):
             return
         self._speak_reply(text)
 
+    def _prepare_reply(self, query: str) -> None:
+        """Start one gated request on the normal serial reply worker."""
+        from ..daemon import is_query_running
+        if self._early_reply is not None or is_query_running():
+            return
+        mode = reply_modes.active_mode()
+        send = getattr(self.cfg, "early_cloud_requests", False) is True
+        if mode == "api" and send:
+            # A loopback API can be the same serial server used by the judge.
+            from urllib.parse import urlsplit
+            server = (self.cfg.ollama_base_url if self.cfg.llm_provider == "ollama" else self.cfg.llm_base_url)
+            try:
+                api, judge = urlsplit(self.cfg.api_base_url), urlsplit(server)
+                loopback = {"localhost", "127.0.0.1", "::1"}
+                shared_host = api.hostname == judge.hostname or {api.hostname, judge.hostname} <= loopback
+                api_port = api.port or (443 if api.scheme == 'https' else 80)
+                judge_port = judge.port or (443 if judge.scheme == 'https' else 80)
+                send = not (shared_host and api_port == judge_port)
+            except ValueError:
+                send = False
+        signal = EarlyReply(mode, send)
+        self._early_reply = query, signal
+        self._submit_reply(query, signal, True)
+        debug_log("voice reply preparation started", "voice")
+
+    def _cancel_early(self) -> None:
+        with self._reply_lock:
+            if self._early_reply is not None:
+                _, signal = self._early_reply
+                self._early_reply = None
+                signal.set()
+                debug_log("voice reply preparation discarded", "voice")
+
+    def _submit_reply(self, query: str, cancelled: threading.Event, addressed: bool) -> None:
+        if self._reply_executor is None:
+            self._reply_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-reply")
+        self._reply_executor.submit(self._generate_reply, query, self._last_detected_language, self._turn,
+                                    cancelled, addressed)
+
     def _dispatch_query(self, query: str) -> None:
         """
         Hand a complete query to the serial reply worker.
@@ -1292,16 +1361,20 @@ class VoiceListener(threading.Thread):
             if self._should_stop:
                 return
             debug_log("dispatching voice query", "voice")
-            turn = self._turn
             self._mark_turn("dispatch")
             set_state(AssistantState.THINKING)
+            if self._early_reply is not None:
+                candidate, signal = self._early_reply
+                if candidate == query and signal.mode == reply_modes.active_mode() and not signal.is_set():
+                    self._early_reply = None
+                    self._pending_replies += (signal,)
+                    signal.approved.set()
+                    debug_log("prepared voice reply approved", "voice")
+                    return
+                self._cancel_early()
             cancelled = threading.Event()
-            if self._reply_executor is None:
-                self._reply_executor = ThreadPoolExecutor(
-                    max_workers=1, thread_name_prefix="jarvis-reply")
             self._pending_replies += (cancelled,)
-            self._reply_executor.submit(self._generate_reply, query, self._last_detected_language, turn,
-                                        cancelled, self._request_addressed)
+            self._submit_reply(query, cancelled, self._request_addressed)
 
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
                         cancelled: threading.Event, addressed: bool = True) -> None:
@@ -1309,7 +1382,7 @@ class VoiceListener(threading.Thread):
         try:
             if cancelled.is_set():
                 return
-            from ..reply.cancellation import cancel_scope
+            from ..reply.cancellation import cancel_scope, wait_for_approval
             from ..reply.engine import run_reply_engine
             from ..daemon import query_lock
 
@@ -1325,13 +1398,18 @@ class VoiceListener(threading.Thread):
                         self.db, self.cfg, None, query, self.dialogue_memory,
                         language=language, addressed=addressed,
                     )
+                    wait_for_approval()  # A provider can finish without a deliverable reply.
                     if turn is not None:
                         turn.mark("reply engine", (time.perf_counter() - engine_started) * 1000)
             except Exception as e:
                 if cancelled.is_set():
                     return
-                # Log the error visibly - this should never happen silently
-                print(f"\n  ❌ Reply engine error: {e}", flush=True)
+                if isinstance(cancelled, EarlyReply):
+                    while not cancelled.approved.wait(.02):
+                        if cancelled.is_set():
+                            return
+                # A failed request reports the error only after dispatch.
+                print(f"\n  ❌ Reply engine error: {type(e).__name__}", flush=True)
                 debug_log(f"reply engine exception: {type(e).__name__}", "voice")
                 # Spoken like any reply, so echo timing, the face and the hot window follow it
                 self._speak_reply("Sorry, I encountered an error processing your request.",
@@ -1694,6 +1772,12 @@ class VoiceListener(threading.Thread):
     def toggle_manual_wake(self) -> None:
         """Stop a reply being generated or spoken; otherwise wake as if the wake word were
         spoken alone, or deactivate if already woken (thread-safe)."""
+        with self._reply_lock:
+            if ((self._early_reply is not None or (self._judging is not None and not self._reply_active()))
+                    and (self.state_manager.is_collecting() or self.state_manager.is_hot_window_active())):
+                self._cancel_judge()
+                self._manual_wake_toggle = True
+                return
         if self._stop_reply_in_progress():
             return
         debug_log("manual wake toggle requested", "voice")
@@ -1855,6 +1939,8 @@ class VoiceListener(threading.Thread):
 
     def _check_query_timeout(self) -> None:
         """Check if there's a pending query that has timed out, and check hot window expiry."""
+        if self._early_reply is not None and self.is_speech_active:
+            self._cancel_early()
         self._poll_judge()
         if self._manual_wake_toggle:
             self._manual_wake_toggle = False
@@ -2263,6 +2349,7 @@ class VoiceListener(threading.Thread):
 
     def _cancel_judge(self) -> None:
         with self._reply_lock:
+            self._cancel_early()
             if self._judging is not None:
                 self._judging.cancel.set()
                 self._held_transcripts = ()
@@ -2324,6 +2411,7 @@ class VoiceListener(threading.Thread):
         return True
 
     def _transcript_failed(self, exc: Exception) -> None:
+        self._cancel_early()
         debug_log(f"transcript processing failed ({type(exc).__name__}), still listening", "voice")
         print("  ⚠️  Could not process that utterance, still listening.", flush=True)
         if not self.state_manager.is_collecting():
@@ -2332,6 +2420,8 @@ class VoiceListener(threading.Thread):
     def _handle_transcription_result(self, result: _TranscriptionResult) -> None:
         """Process one transcript; a failure costs that utterance, never the listener loop."""
         try:
+            if self._early_reply is not None and result.text:
+                self._cancel_early()
             if self._judging is not None:
                 if not self._transcription_is_current(result.dictation_generation) or self._stop_while_judging(result):
                     return
@@ -2467,11 +2557,6 @@ class VoiceListener(threading.Thread):
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
             return
 
-        if getattr(sys.stdout, "isatty", lambda: False)():
-            separator = "" if self._first_utterance else f"\n{'─' * 50}"
-            self._first_utterance = False
-            print(f'{separator}\n📝 Heard: "{text}"', flush=True)
-
         if self._is_repetitive_hallucination(text):
             debug_log("rejected repetitive hallucination", "voice")
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
@@ -2490,7 +2575,16 @@ class VoiceListener(threading.Thread):
             captured_tts_start_time=result.captured_tts_start_time,
             speaker_rejected=getattr(result, "speaker_verdict", None) is Verdict.OTHER,
             voice_onset_time=getattr(result, "voice_onset_time", 0.0) or 0.0,
+            speaker_accepted=getattr(result, "speaker_verdict", None) is Verdict.OWNER,
         )
+        if self._judging is None:
+            self._show_heard(text)
+
+    def _show_heard(self, text: str) -> None:
+        if getattr(sys.stdout, "isatty", lambda: False)():
+            separator = "" if self._first_utterance else f"\n{'─' * 50}"
+            self._first_utterance = False
+            print(f'{separator}\n📝 Heard: "{text}"', flush=True)
 
     def _audio_frames(self, buf):
         """Keep native-rate frame boundaries across arbitrary callback block sizes."""

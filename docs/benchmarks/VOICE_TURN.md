@@ -13,6 +13,24 @@ The synthetic run feeds PCM through fake transcription, judgement, reply and syn
 Each stage shows the median and nearest-rank 90th percentile in milliseconds since speech end, with its sample count. A stage with zero samples is shown as `absent`.
 Both benchmark commands write UTF-8 to the console, pipes and redirected files.
 
+## Overlap with intent judgement
+
+```powershell
+& .mamba_env/python.exe scripts/benchmark_voice_turn.py --turns 10 --judge-delay-ms 500
+```
+
+The paired run passes synthetic transcripts through the listener and reply engine. It alternates ordinary dispatch and early preparation, excluding a warm-up pair per route. The transcript arrives after the collection pause. The judge and the first local routing call or fake cloud request each take the supplied delay. The listener ticks every millisecond. Delivery marks the hand-off to speech. There is no live provider, model, microphone or playback. Each gain is the median of paired differences.
+
+With 500 ms per simulated call, ten pairs per route on Windows gave these times in milliseconds from transcript arrival.
+
+| Route | Ordinary first call | Prepared first call | Start gain | Delivery gain | Judge, ordinary | Judge, prepared |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local | 502.0 | 502.0 | 0.0 | -0.3 | 500.6 | 500.8 |
+| Cloud, early sending off | 502.0 | 501.8 | 0.2 | 0.2 | 500.8 | 500.8 |
+| Cloud, early sending on | 502.3 | 0.8 | 501.6 | 500.7 | 500.8 | 500.8 |
+
+A separate simulation queues a reply first on a single worker. It added 500.3 ms to judgement. Local inference therefore waits for dispatch. The default paths saved less than a millisecond here. The opt-in result assumes identical wording, independent servers and no further speech. Live latency also depends on model loading, transport, listener ticks and remaining collection time.
+
 ## Local timing traces
 
 Start Jarvis from a shell with `JARVIS_VOICE_LATENCY_FILE` set to a writable file on a local disk to append timing records. Choose a fresh file for each capture. Leave the variable unset for ordinary use. The trace contains fixed stage labels, relative times, optional durations and random turn IDs. Each speech-end anchor groups the marks for one utterance. A request that spans several utterances can therefore produce several groups.

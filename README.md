@@ -248,9 +248,11 @@ Jarvis answers with its local model by default. If you allow them in **Settings 
 
 The tray shows which mode is active, and the orb and chat window show a small badge for a cloud mode. A mode you have not allowed cannot be switched to, so a misheard command never sends anything to the cloud. "Go local" always runs on your PC. Your choice is remembered for the next start.
 
+**Send Voice Requests Early** in **Settings → General** is off by default. Turning it on lets Codex, Claude or your API provider start answering while Jarvis checks whether you were talking to it. Speech Jarvis later rejects may already have reached the provider and used your allowance or cost money. Tools and replies still wait for acceptance.
+
 ### API mode (optional)
 
-**API mode sends requests to your chosen provider. The provider bills you separately from a ChatGPT or Claude plan.** It receives accepted requests, permitted context, attachments and the results of tools it calls. Speech recognition stays on your PC. Fast commands still run locally.
+**API mode sends requests to your chosen provider. The provider bills you separately from a ChatGPT or Claude plan.** By default it receives accepted requests, permitted context, attachments and the results of tools it calls. Speech recognition stays on your PC. Fast commands still run locally.
 
 **Review existing sharing permissions before enabling API replies.** If you already share your calendar, email, documents, activity log or smart home with Codex or Claude, those switches also let your chosen provider access the same sources in API mode.
 

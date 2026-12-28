@@ -23,6 +23,29 @@ _queries = ThreadPoolExecutor(max_workers=4, thread_name_prefix="jarvis-query")
 _action: ContextVar[Optional[threading.Event]] = ContextVar("jarvis_action", default=None)
 
 
+class EarlyReply(threading.Event):
+    """A voice request's normal Stop signal, with a gate opened only at final dispatch."""
+
+    def __init__(self, mode: str, send_early: bool):
+        super().__init__()
+        self.mode = mode
+        self.send_early = send_early
+        self.approved = threading.Event()
+
+
+def wait_for_approval(still_active: Optional[Callable[[], bool]] = None) -> bool:
+    """Wait only for speculative speech. Stop and the broker deadline always win."""
+    event = current_cancel()
+    if isinstance(event, EarlyReply):
+        while not event.approved.is_set():
+            check_cancelled()
+            if still_active is not None and not still_active():
+                return False
+            event.approved.wait(.02)
+    check_cancelled()
+    return True
+
+
 @contextmanager
 def cancel_scope(event: threading.Event) -> Iterator[threading.Event]:
     """Make ``event`` the Stop signal of the request that runs inside this block."""
