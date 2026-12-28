@@ -7,7 +7,9 @@ Reads/writes config.json directly and groups settings by category.
 
 from __future__ import annotations
 
-import json
+import re
+from itertools import groupby
+from functools import partial
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,15 +20,15 @@ from PyQt6.QtWidgets import (
     QLabel, QLineEdit, QSpinBox, QDoubleSpinBox, QCheckBox,
     QComboBox, QScrollArea, QGroupBox, QFormLayout, QGridLayout, QPushButton,
     QMessageBox, QSizePolicy, QListWidget, QListWidgetItem,
-    QStackedWidget, QSplitter, QInputDialog, QFrame, QPlainTextEdit,
+    QStackedWidget, QInputDialog, QFrame, QPlainTextEdit,
 )
-from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QRectF
+from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 
 from jarvis import credentials
 from jarvis.config import (
-    get_default_config, load_config,
-    default_config_path, _save_json, _load_json, _move_secrets_to_store,
+    get_default_config,
+    default_config_path, _load_json, read_migrated_config, update_config_values,
     API_REASONING_EFFORTS, SUPPORTED_CHAT_MODELS, TOOL_USE_CHAT_MODELS,
 )
 from jarvis.debug import debug_log
@@ -57,39 +59,58 @@ class FieldMeta:
     suffix: Optional[str] = None
     nullable: bool = False  # Whether None/"" is a valid value (shows "Default" option)
     section: str = ""  # Heading the field sits under on its page
-    advanced: bool = False  # Shown only while "Show advanced settings" is on
+    advanced: bool = False  # Under More options within the section
     # Shown only while this returns True; it reads other fields' current values through ``get(key)``.
     shown_when: Optional[Callable[[Callable[[str], Any]], bool]] = None
-    column: str = ""  # On a page with columns (Codex and Claude), the column the field sits in
-    required: bool = False  # A text field that Save refuses to leave blank
+    column: str = ""  # Provider identifier for the privacy table
+    required: bool = False
 
 
 # Categories and their display order
 CATEGORIES = [
-    ("general", "General"),
-    ("listening", "Listening"),
-    ("speaking", "Speaking"),
-    ("models", "AI Models"),
-    ("cloud", "Cloud Modes"),
-    ("api", "API Replies"),
-    ("privacy", "Privacy"),
-    ("accounts", "Calendar & Email"),
-    ("smarthome", "Smart Home"),
-    ("memory", "Memory & Dictation"),
-    ("extras", "Extras"),
-    ("mcps", "MCP Servers"),
-    ("advanced", "Advanced"),
+    ("general", "General"), ("assistant", "Assistant"), ("voice", "Voice"), ("privacy", "Privacy"),
+    ("connections", "Connections"), ("computer", "Computer control"), ("advanced", "Advanced"),
 ]
-# Listed in the sidebar only while advanced settings are shown.
-ADVANCED_CATEGORY = "advanced"
-# The Calendar & Email page: the account list (accounts_page.py) above its switches.
-ACCOUNTS_CATEGORY = "accounts"
-# The Smart Home page: its fields above the token, password, Test buttons and device list (smart_home_page.py).
-SMART_HOME_CATEGORY = "smarthome"
-# Window preference kept in config.json, written only while on.
-SHOW_ADVANCED_KEY = "settings_show_advanced"
+PROVIDERS = {"codex": "ChatGPT", "claude": "Claude", "api": "Custom API"}
+RECIPIENTS = {"codex": "OpenAI", "claude": "Anthropic", "api": "your API provider"}
+SHARING = {
+    "share_recent_dialogue": ("Recent conversation", "Send the last few redacted messages."),
+    "share_foreground_window": ("Current window", "Send the app, display, window identifier and state. Never its title."),
+    "share_desktop_referents": ("Recent desktop actions", "Send window and device details, media app and clipboard type."),
+    "share_long_term_memory": ("Diary, facts and meals", "Off by default. Search diary summaries and remembered facts. Read or change your meal log."),
+    "share_lists_reminders": ("Reminders, lists and notes", "Read or change timers, alarms, reminders, lists and notes."),
+    "share_calendar": ("Calendar", "Read events, times and locations."),
+    "share_email": ("Email", "Read senders, subjects and message text."),
+    "share_document_search": ("Documents", "Search passages, including file names and paths."),
+    "share_activity_log": ("Activity log", "Read app names, redacted window titles and times."),
+    "share_smarthome": ("Smart home", "See device names, rooms and states and control devices."),
+}
+SEARCH_ALIASES = {
+    "appearance": "theme colour colors night day match system light dark",
+    "reply_mode": "who answers chatgpt codex claude anthropic openai api offline provider",
+    "hot_window_enabled": "follow up conversation keep listening",
+    "voice_device": "mic audio input", "speaker_verification": "enrolment voiceprint recognise me",
+    "tts_engine": "speak speech voice output preview", "web_chat_port": "chat port localhost",
+    "fast_commands_enabled": "fast path shortcuts", "gesture_snap_enabled": "hand camera webcam",
+    "remote_access_enabled": "mobile phone pair tablet", "dictation_hotkey": "keyboard shortcut",
+    "calendar_enabled": "accounts sign in outlook google microsoft", "email_enabled": "gmail imap inbox accounts",
+    "document_search_enabled": "index folders files", "activity_log_enabled": "history tracking privacy",
+}
 
-# Windows features configured only in config.json (no rows), named on the General page.
+
+def fields_for_platform(fields, platform):
+    """Remove unavailable controls from the form, without touching the underlying values."""
+    store = {"win32": "Windows Credential Manager", "darwin": "Keychain"}.get(platform, "the system credential store")
+    result = []
+    for fm in fields:
+        if platform != "win32" and (fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
+                                    or fm.key.endswith(("_share_activity_log", "_share_foreground_window"))):
+            continue
+        description = fm.description.replace("Windows Credential Manager", store).replace("PC", "computer")
+        result.append(replace(fm, description=description))
+    return result
+
+
 CONFIG_ONLY_WINDOWS_KEYS = (
     "windows_workspaces",
     "routines",
@@ -222,62 +243,59 @@ def _build_field_metadata() -> List[FieldMeta]:
     ollama_embeddings = lambda get: _embedding_provider(get) == "ollama"  # noqa: E731
     openai_embeddings = lambda get: _embedding_provider(get) == "openai_compatible"  # noqa: E731
 
-    # --- General ---
-    heading("Reply mode")
-    f("reply_mode", "Reply Mode",
-      "Who answers when Jarvis starts. Local keeps everything on this PC and works offline. Switch at any "
-      "time from the tray or by saying \"use Claude\", \"use ChatGPT\", \"use API mode\" or \"go local\". A cloud mode must "
-      "also be allowed on Cloud Modes or API Replies, otherwise Jarvis stays local.",
-      "general", "choice",
-      choices=[("local", "Local (offline, default)"), ("codex", "ChatGPT through Codex (cloud)"),
-               ("claude", "Claude through Claude Code (cloud)"), ("api", "API (chosen provider)")])
+    heading("Appearance")
+    f("appearance", "Appearance", "Choose how Jarvis looks on this computer.", "general", "choice",
+      choices=[("light", "Light"), ("dark", "Dark"), ("system", "Match system")])
+    heading("Replies")
+    f("reply_mode", "Who answers", "Choose a provider to set it up, then select Use to switch.",
+      "assistant", "choice", choices=[("local", "Local"), *PROVIDERS.items()])
+    heading("Cloud requests")
     f("early_cloud_requests", "Send Voice Requests Early",
       "Let Codex, Claude or your API provider start answering while Jarvis checks a wake-word request. "
       "If you say Stop, keep talking or Jarvis revises the wording, the provider may already have received "
       "the first version. It can use your allowance or cost money. Off by default.",
-      "general", "bool")
+      "assistant", "bool")
     heading("Personality")
-    f("personality", "Personality",
+    f("personality", "Style",
       "How Jarvis talks, in every reply mode. Butler is dry and lightly witty, Plain gives the shortest "
       "useful answers with no wit, Friendly is warm and casual, and Custom follows your own description. "
       "Safety, confirmations and honesty stay the same whichever you pick. Switch at any time by saying "
       "\"switch to plain mode\", \"be friendly\" or \"switch to butler mode\".",
-      "general", "choice",
-      choices=[("butler", "Butler (dry wit, default)"), ("plain", "Plain (shortest answers)"),
-               ("friendly", "Friendly (warm and casual)"), ("custom", "Custom (your own description)")])
+      "assistant", "choice",
+      choices=[("butler", "Butler"), ("plain", "Plain"),
+               ("friendly", "Friendly"), ("custom", "Custom")])
     f("personality_custom_text", "Custom Personality",
       f"Describe how Jarvis should sound, for example \"a calm, encouraging coach who keeps it short\". "
       f"It sets the voice and style only and cannot change Jarvis's rules. Up to {MAX_CUSTOM_CHARS:,} "
       f"characters; empty uses the Butler.",
-      "general", "text", shown_when=_is("personality", "custom"))
-    heading("Windows control")
+      "assistant", "text", shown_when=_is("personality", "custom"))
+    heading("Quick commands and windows")
     f("fast_commands_enabled", "Quick Commands",
       "Run simple, unambiguous commands such as \"open Word\", \"set volume to 30%\" "
       "or \"what time is it\" instantly, without waiting for the AI model. "
       "Anything unclear still goes to the AI.",
-      "general", "bool")
+      "computer", "bool")
     f("windows_tools_enabled", "Windows Control Tools",
       "Let Jarvis open and arrange applications and windows, open folders, change the volume, control "
       "media and read system information. Off removes all of them.",
-      "general", "bool")
+      "computer", "bool")
     f("windows_fancyzones_enabled", "Use FancyZones Layouts",
       "Let window placement use the zone layouts you set up in Microsoft PowerToys FancyZones. "
-      "Jarvis only reads them from this PC and never changes them.",
-      "general", "bool")
+      "Jarvis only reads them from this computer and never changes them.",
+      "computer", "bool")
     heading("Web search")
     f("web_search_enabled", "Web Search",
       "Let Jarvis search the web when it needs current information. Only the search words are sent, "
       "to the search engine.",
-      "general", "bool")
+      "connections", "bool")
     f("wikipedia_fallback_enabled", "Wikipedia Fallback",
       "Use Wikipedia as a last-resort source when other search engines fail. "
       "No key, no account, privacy-light.",
-      "general", "bool", advanced=True, shown_when=_on("web_search_enabled"))
+      "connections", "bool", advanced=True, shown_when=_on("web_search_enabled"))
     f("brave_search_api_key", "Brave Search API Key",
       "Optional. When set, Brave is used as the primary fallback if DuckDuckGo "
-      "is blocked. Free tier: 2,000 queries/month at api.search.brave.com. Kept in Windows Credential "
-      "Manager, never in config.json; only whether one is stored is shown.",
-      "general", "secret", advanced=True, shown_when=_on("web_search_enabled"))
+      "is blocked. Free tier: 2,000 queries/month at api.search.brave.com. Kept in Windows Credential Manager, never in config.json; only whether one is stored is shown.",
+      "connections", "secret", advanced=True, shown_when=_on("web_search_enabled"))
     heading("Performance")
     f("low_power_mode", "Low Power Mode",
       "Use less memory and power: Jarvis skips loading AI models at start-up, and Ollama unloads them a "
@@ -287,74 +305,75 @@ def _build_field_metadata() -> List[FieldMeta]:
     # --- Listening ---
     heading("Microphone")
     f("voice_device", "Microphone",
-      "Which microphone Jarvis listens on. System Default follows Windows.",
-      "listening", "device")
+      "Which microphone Jarvis listens on. System default follows your computer.",
+      "voice", "device")
     f("sample_rate", "Sample Rate",
       "How often the microphone is sampled. 16000 Hz is what speech recognition expects; change it only "
       "if your microphone refuses that rate.",
-      "listening", "choice", advanced=True,
+      "voice", "choice", advanced=True,
       choices=[("16000", "16000 Hz"), ("44100", "44100 Hz"), ("48000", "48000 Hz")])
     heading("Wake word")
     f("wake_word", "Wake Word",
       "The word that gets Jarvis's attention. It cannot be left empty.",
-      "listening", "str", required=True)
+      "voice", "str", required=True)
     f("wake_fuzzy_ratio", "Wake Word Strictness",
       "How closely what you say must match the wake word, from 0.5 (loose) to 1.0 (exact). Raise it if "
       "Jarvis wakes by mistake; lower it if it misses you.",
-      "listening", "float", min_val=0.5, max_val=1.0, step=0.01)
+      "voice", "float", min_val=0.5, max_val=1.0, step=0.01)
     f("wake_sound_enabled", "React to the Sound of the Wake Word",
       "Light up as soon as the wake word is heard, before you finish speaking. What you said still "
       "decides whether Jarvis answers. Runs locally on the CPU. Takes effect after Jarvis restarts.",
-      "listening", "bool")
+      "voice", "bool")
     f("wake_sound_threshold", "Wake Sound Sensitivity",
       "Lower reacts more readily but also to sound-alike words, from 0.05 to 0.95. Takes effect after "
       "Jarvis restarts.",
-      "listening", "float", min_val=0.05, max_val=0.95, step=0.05, shown_when=_on("wake_sound_enabled"))
+      "voice", "float", min_val=0.05, max_val=0.95, step=0.05, shown_when=_on("wake_sound_enabled"))
     f("voice_wake_wait_seconds", "Wait After Wake Word",
       "How long Jarvis waits for your request when you say only the wake word and pause.",
-      "listening", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s")
-    heading("Conversation")
+      "voice", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s")
+    heading("Follow-up listening")
     f("voice_collect_seconds", "Pause Before Sending",
       "How long Jarvis waits after you stop talking before it answers. Raise it if Jarvis cuts you off "
       "mid-sentence.",
-      "listening", "float", min_val=0.5, max_val=30.0, step=0.1, suffix="s")
+      "voice", "float", min_val=0.5, max_val=30.0, step=0.1, suffix="s")
     f("hot_window_enabled", "Follow-up Listening",
       "Keep listening for a few seconds after each reply, so you can carry on without saying the wake "
       "word again.",
-      "listening", "bool")
+      "voice", "bool")
     f("hot_window_seconds", "Follow-up Time",
       "How long Jarvis keeps listening for a follow-up after a reply.",
-      "listening", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s",
+      "voice", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s",
       shown_when=_on("hot_window_enabled"))
+    heading("Wake screen effect")
     f("wake_overlay_enabled", "Wake Screen Effect",
       "Fill the edges of every screen with soft light that breathes and pulses while Jarvis is awake, "
       "from the wake word until the conversation ends. Click-through and never takes focus; screens showing a "
       "full-screen app are left alone.",
-      "listening", "bool")
-    heading("Your voice")
+      "general", "bool")
+    heading("Voice recognition")
     f("speaker_verification", "Speaker Verification",
       "Only respond to your own voice. Soft ignores voices that are confidently someone else; "
       "strict needs your voice. Requires an enrolled voice (see below).",
-      "listening", "choice",
+      "voice", "choice",
       choices=[("off", "Off"), ("soft", "Soft: ignore other voices"), ("strict", "Strict: owner only")])
     f("barge_in_enabled", "Talk Over Jarvis",
       "Lower Jarvis's voice as soon as your enrolled voice is heard over it.",
-      "listening", "bool", shown_when=_is("speaker_verification", "soft", "strict"))
+      "voice", "bool", shown_when=_is("speaker_verification", "soft", "strict"))
 
     # --- Speaking ---
-    heading("Voice")
+    heading("Jarvis’s voice")
     f("tts_enabled", "Speak Replies",
       "Read replies aloud. Off keeps Jarvis silent; replies still appear in the chat.",
-      "speaking", "bool")
+      "voice", "bool")
     f("tts_pc_speakers_enabled", "Voice on This PC",
-      "Play Jarvis's voice through this PC's speakers or headphones. Turn it off to speak only through "
+      "Play Jarvis's voice through this computer's speakers or headphones. Turn it off to speak only through "
       "another voice output, such as one added by an extension.",
-      "speaking", "bool", shown_when=_on("tts_enabled"))
+      "voice", "bool", shown_when=_on("tts_enabled"))
     f("tts_engine", "Voice Engine",
       "Piper is the lightest and fastest on any PC. Kokoro sounds more natural but uses more memory and "
       "starts speaking a little later on PCs without a graphics card; it is best with one. Chatterbox clones "
-      "a voice from a recording and needs a strong PC, ideally an NVIDIA graphics card. All run on this PC.",
-      "speaking", "choice",
+      "a voice from a recording and needs a strong PC, ideally an NVIDIA graphics card. All run on this computer.",
+      "voice", "choice",
       choices=[("piper", "Piper (lightest, default)"), ("kokoro", "Kokoro (more natural)"),
                ("chatterbox", "Chatterbox (voice cloning)")],
       shown_when=_on("tts_enabled"))
@@ -365,260 +384,194 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("tts_piper_voice", "Voice",
       "Which Piper voice speaks. A voice not used before downloads once (about 20 to 120 MB) when you "
       "preview it or when Jarvis starts.",
-      "speaking", "choice", choices=[(key, v.label) for key, v in piper_voices().items()], shown_when=piper)
+      "voice", "choice", choices=[(key, v.label) for key, v in piper_voices().items()], shown_when=piper)
     f("tts_piper_length_scale", "Speaking Speed",
       "Below 1.0 speaks faster, above 1.0 slower.",
-      "speaking", "float", min_val=0.1, max_val=3.0, step=0.05, shown_when=piper)
+      "voice", "float", min_val=0.1, max_val=3.0, step=0.05, shown_when=piper)
     f("tts_piper_sentence_silence", "Pause Between Sentences",
       "Silence after each sentence.",
-      "speaking", "float", min_val=0.0, max_val=2.0, step=0.05, suffix="s", shown_when=piper)
+      "voice", "float", min_val=0.0, max_val=2.0, step=0.05, suffix="s", shown_when=piper)
     f("tts_piper_noise_scale", "Expressiveness",
       "Higher varies the tone more; lower sounds flatter and steadier.",
-      "speaking", "float", min_val=0.0, max_val=2.0, step=0.05, advanced=True, shown_when=piper)
+      "voice", "float", min_val=0.0, max_val=2.0, step=0.05, advanced=True, shown_when=piper)
     f("tts_piper_noise_w", "Rhythm Variation",
       "Higher gives a livelier, less even rhythm.",
-      "speaking", "float", min_val=0.0, max_val=2.0, step=0.05, advanced=True, shown_when=piper)
+      "voice", "float", min_val=0.0, max_val=2.0, step=0.05, advanced=True, shown_when=piper)
     f("tts_piper_model_path", "Custom Voice File",
       "Full path to a Piper .onnx voice of your own. Leave empty to use the voice chosen above.",
-      "speaking", "str", nullable=True, advanced=True, shown_when=piper)
+      "voice", "str", nullable=True, advanced=True, shown_when=piper)
     f("tts_piper_speaker", "Speaker Number",
       "For voice files that contain several speakers: which one to use.",
-      "speaking", "int", min_val=0, max_val=99, nullable=True, advanced=True, shown_when=piper)
+      "voice", "int", min_val=0, max_val=99, nullable=True, advanced=True, shown_when=piper)
     heading("Kokoro voice")
     f("tts_kokoro_voice", "Voice",
       "Which Kokoro voice speaks. Kokoro's files (about 350 MB) download once, the first time you preview or "
       "use it; until then Piper speaks.",
-      "speaking", "choice", choices=list(KOKORO_VOICES.items()), shown_when=kokoro)
+      "voice", "choice", choices=list(KOKORO_VOICES.items()), shown_when=kokoro)
     f("tts_kokoro_speed", "Speaking Speed",
       "1.0 is natural; higher speaks faster, lower slower.",
-      "speaking", "float", min_val=KOKORO_SPEED_RANGE[0], max_val=KOKORO_SPEED_RANGE[1], step=0.05,
+      "voice", "float", min_val=KOKORO_SPEED_RANGE[0], max_val=KOKORO_SPEED_RANGE[1], step=0.05,
       shown_when=kokoro)
     f("tts_kokoro_device", "Runs On",
       "The graphics card starts speaking sooner; the processor uses no graphics memory. When the graphics "
       "card cannot be used, Kokoro runs on the processor.",
-      "speaking", "choice", choices=[("gpu", "Graphics card"), ("cpu", "Processor")], shown_when=kokoro)
+      "voice", "choice", choices=[("gpu", "Graphics card"), ("cpu", "Processor")], shown_when=kokoro)
     heading("Chatterbox voice")
     f("tts_chatterbox_audio_prompt", "Voice to Clone",
       "Full path to a short, clear recording of the voice to copy. Leave empty for Chatterbox's own voice. "
       "Only clone your own voice, or someone's who has given their consent.",
-      "speaking", "str", nullable=True, shown_when=chatterbox)
+      "voice", "str", nullable=True, shown_when=chatterbox)
     f("tts_chatterbox_exaggeration", "Emotion",
       "How much feeling goes into the voice. 0.5 is natural; higher is more dramatic.",
-      "speaking", "float", min_val=0.0, max_val=2.0, step=0.05, shown_when=chatterbox)
+      "voice", "float", min_val=0.0, max_val=2.0, step=0.05, shown_when=chatterbox)
     f("tts_chatterbox_cfg_weight", "Pacing",
       "How closely speech follows the text and the cloned voice. Lower gives slower, more deliberate "
       "speech; 0.5 suits most voices.",
-      "speaking", "float", min_val=0.0, max_val=2.0, step=0.05, advanced=True, shown_when=chatterbox)
+      "voice", "float", min_val=0.0, max_val=2.0, step=0.05, advanced=True, shown_when=chatterbox)
     f("tts_chatterbox_device", "Runs On",
       "Chatterbox runs best on an NVIDIA graphics card (CUDA). Auto picks the card when there is one.",
-      "speaking", "choice", choices=[("cuda", "Graphics card (CUDA)"), ("auto", "Auto"), ("cpu", "Processor")],
+      "voice", "choice", choices=[("cuda", "Graphics card (CUDA)"), ("auto", "Auto"), ("cpu", "Processor")],
       advanced=True, shown_when=chatterbox)
 
     # --- AI Models ---
-    heading("Provider")
+    heading("Model servers")
     f("llm_provider", "Provider",
       "Where the AI model runs. Ollama is the default. Choose an OpenAI-compatible server for LM Studio, "
       "llama.cpp, vLLM and similar.",
-      "models", "choice",
+      "advanced", "choice",
       choices=[("ollama", "Ollama (local)"),
                ("openai_compatible", "OpenAI-compatible server")])
     f("ollama_base_url", "Ollama Address",
-      "Where Ollama is running. The default is this PC.",
-      "models", "str", advanced=True, shown_when=lambda get: ollama_chat(get) or ollama_embeddings(get))
+      "Where Ollama is running. The default is this computer.",
+      "advanced", "str", advanced=True, shown_when=lambda get: ollama_chat(get) or ollama_embeddings(get))
     f("llm_base_url", "Server Address",
       "The server's API address, such as http://localhost:1234/v1 for LM Studio.",
-      "models", "str", nullable=True, shown_when=openai_chat)
+      "advanced", "str", nullable=True, shown_when=openai_chat)
     f("llm_api_key", "API Key",
       "Only if the server needs one. Kept in Windows Credential Manager, never in config.json; only whether "
       "one is stored is shown.",
-      "models", "secret", shown_when=openai_chat)
-    heading("Models")
+      "advanced", "secret", shown_when=openai_chat)
+    heading("Local")
     f("ollama_chat_model", "Chat Model",
       "The model that writes Jarvis's replies.",
-      "models", "choice", choices=model_choices + tool_use_choices, shown_when=ollama_chat)
+      "assistant", "choice", choices=model_choices + tool_use_choices, shown_when=ollama_chat)
     f("llm_chat_model", "Chat Model",
       "The name of the model on the server that writes Jarvis's replies. Leave empty to use the same name "
       "as the Ollama chat model.",
-      "models", "str", nullable=True, shown_when=openai_chat)
+      "assistant", "str", nullable=True, shown_when=openai_chat)
+    heading("Model servers")
     f("fast_model", "Fast Model",
       "A small, quick model for real-time work such as deciding whether you spoke to Jarvis and which "
       "tool fits. Automatic picks the right one for your provider.",
-      "models", "choice", choices=[("", "Automatic (recommended)")] + model_choices + tool_use_choices)
+      "advanced", "choice", choices=[("", "Automatic (recommended)")] + model_choices + tool_use_choices)
     f("tool_model", "Tool Model",
       "Optional separate model that chooses and calls tools while the chat model writes the reply. "
       "GPT-OSS 20B chose tools best in testing but needs about 13 GB, so the two models take turns in memory "
       "unless both fit on your graphics card. Off lets the chat model do both.",
-      "models", "choice",
+      "advanced", "choice",
       choices=[("", "Off (chat model uses tools)")] + tool_use_choices + model_choices)
+    heading("Local")
     f("llm_thinking_enabled", "Think Before Answering",
       "Let the chat model reason before it replies. Slower, sometimes better answers.",
-      "models", "bool")
+      "assistant", "bool")
+    heading("Time limits")
     f("llm_chat_timeout_sec", "Answer Time Limit",
       "How long to wait for the chat model's reply before giving up.",
-      "models", "float", min_val=10, max_val=600, step=10, suffix="s")
+      "advanced", "float", min_val=10, max_val=600, step=10, suffix="s")
     heading("Embeddings")
     f("embedding_provider", "Embedding Provider",
       "Embeddings let Jarvis search its memory. They use the chat provider unless you pick another, for "
       "example Ollama when your chat server has no embeddings.",
-      "models", "choice", advanced=True,
+      "advanced", "choice", advanced=True,
       choices=[("", "Same as chat provider"),
                ("ollama", "Ollama (local)"),
                ("openai_compatible", "OpenAI-compatible server")])
     f("ollama_embed_model", "Embedding Model",
       "The Ollama model used to search memory. Changing it makes older memories harder to find until "
       "they are processed again.",
-      "models", "str", advanced=True, shown_when=ollama_embeddings)
+      "advanced", "str", advanced=True, shown_when=ollama_embeddings)
     f("embedding_model", "Embedding Model",
       "The server's embedding model name. Leave empty to use the same name as the Ollama embedding model.",
-      "models", "str", nullable=True, shown_when=openai_embeddings)
+      "advanced", "str", nullable=True, shown_when=openai_embeddings)
     f("embedding_base_url", "Embedding Server Address",
       "Only if embeddings come from a different server than chat. Leave empty to use the chat server.",
-      "models", "str", nullable=True, shown_when=openai_embeddings)
+      "advanced", "str", nullable=True, shown_when=openai_embeddings)
     f("embedding_api_key", "Embedding API Key",
-      "Only if the embedding server needs a different key; without one the chat key is used. Kept in Windows "
-      "Credential Manager, never in config.json; only whether one is stored is shown.",
-      "models", "secret", shown_when=openai_embeddings)
+      "Only if the embedding server needs a different key; without one the chat key is used. Kept in Windows Credential Manager, never in config.json; only whether one is stored is shown.",
+      "advanced", "secret", shown_when=openai_embeddings)
 
-    def sharing_and_limits(mode, cloud, allowed):
-        heading("What it may see")
-        cloud("share_recent_dialogue", "Recent Conversation",
-              "Send the last few messages so follow-ups make sense. They are redacted and bounded. When off, "
-              "recent messages stay on this PC. Diary search has its own switch.",
-              "bool", shown_when=allowed)
-        cloud("recent_dialogue_messages", "Messages Shared",
-              "How many recent messages are shared.",
-              "int", min_val=0, max_val=20, step=1,
-              shown_when=_all(allowed, _on(f"{mode}_share_recent_dialogue")))
-        cloud("share_foreground_window", "The Window You're Looking At",
-              "With each request you make at the PC, send which window is in front (application, window handle, "
-              "display, state), so \"close this\" acts on it. Never its title, and never for requests from your "
-              "phone. When off, the model has to ask or look the window up with a tool.",
-              "bool", shown_when=allowed)
-        cloud("share_desktop_referents", "Recent Desktop Actions",
-              "Send Jarvis's own record of what it acted on in this conversation: the last few windows it "
-              "opened, focused or placed (application, window handle, display, zone, state), the device it "
-              "controlled, the media player and what kind of thing is on the clipboard, so \"move it\" or "
-              "\"pause it\" acts on the right thing. No window titles, paths, track names, clipboard contents "
-              "or conversation text. When off, follow-ups need the name of what they are about.",
-              "bool", shown_when=allowed)
-        provider = {"codex": "OpenAI", "claude": "Anthropic", "api": "your API provider"}[mode]
-        # The two CLI columns share one visible explanation.
-        recipient = provider if mode == "api" else "OpenAI for Codex or Anthropic for Claude"
-        cloud("share_long_term_memory", "Diary, Remembered Facts and Meal Log",
-              f"Off by default. Let {recipient} search your diary summaries and remembered facts, "
-              "and read, add or delete entries in your meal log. Jarvis sends tool results on request. "
-              "Changes apply from the next request.",
-              "bool", shown_when=allowed)
-        cloud("share_lists_reminders", "Timers, Reminders, Lists and Notes",
-              f"On by default: lets the model set and read your timers, reminders, lists and notes. Reading a "
-              f"list, a note or your reminders sends it to {provider}. When off, the model cannot use them; "
-              f"local mode is unaffected.",
-              "bool", shown_when=allowed)
-        for source, title, data in (
-            ("calendar", "Calendar", "events, times and locations"),
-            ("email", "Email", "senders, subjects and message text"),
-            ("document_search", "Documents", "passages, file names and paths"),
-            ("activity_log", "Activity log", "application names, window titles and times"),
-            ("smarthome", "Smart home", "device names, rooms and states"),
-        ):
-            f(f"{mode}_share_{source}", title, f"Send {data} to {provider} on request.",
-              "privacy", "bool", column=mode)
-        heading("Limits")
-        cloud("timeout_sec", "Answer Time Limit",
-              "How long to wait for a request to finish.",
-              "float", min_val=5, max_val=600, step=5, suffix="s", advanced=True, shown_when=allowed)
-        cloud("queue_limit", "Queued Requests",
-              "Requests allowed to wait behind the one in progress. More are refused as busy.",
-              "int", min_val=0, max_val=5, step=1, advanced=True, shown_when=allowed)
-        cloud("max_tool_calls", "Tool Calls per Request",
-              "The most tool calls the model may make for one request.",
-              "int", min_val=1, max_val=20, step=1, advanced=True, shown_when=allowed)
+    for mode, name in PROVIDERS.items():
+        heading(name)
+        selected = _is("reply_mode", mode)
+        recipient = RECIPIENTS[mode]
 
-    # --- Cloud Modes: Codex and Claude side by side, one description per row ---
-    for mode, name in (("codex", "Codex"), ("claude", "Claude")):
-        def cloud(key, label, desc, ftype, **kw):
-            f(f"{mode}_{key}", label, desc, "cloud", ftype, column=name, **kw)
+        def provider(key, label, desc, ftype, **kw):
+            f(f"{mode}_{key}", label, desc, "assistant", ftype, shown_when=selected, **kw)
 
-        allowed = _on(f"{mode}_enabled")
-        heading("Access")
-        cloud("enabled", "Allow",
-              "Lets Jarvis switch to this mode. A hidden Codex or Claude Code process then interprets requests and "
-              "uses Jarvis's tools: the request, the context switched on below and tool results are sent to "
-              "OpenAI (Codex, with your ChatGPT sign-in) or Anthropic (Claude, with your Claude subscription "
-              "sign-in, never an API key). Off means nothing can switch Jarvis to it.",
-              "bool")
-        heading("Model")
-        cloud("model", "Model",
-              "The model each mode answers with. Jarvis checks that your sign-in offers it and never substitutes "
-              "another model. A model set by hand in config.json is shown and kept.",
-              "choice", choices=CODEX_MODEL_CHOICES if mode == "codex" else CLAUDE_MODEL_CHOICES,
-              shown_when=allowed)
-        effort_choices = [("low", "Low (fastest)"), ("medium", "Medium"), ("high", "High"),
-                          ("xhigh", "Extra high"), ("max", "Maximum")]
-        effort_choices += [("ultra", "Ultra")] if mode == "codex" else [("", "Model default")]
-        cloud("reasoning_effort" if mode == "codex" else "effort", "Effort",
-              "Lower is faster. Jarvis checks that the model supports it and never substitutes another value; "
-              "Claude models without effort levels ignore it.",
-              "choice", choices=effort_choices, shown_when=allowed)
-        if mode == "codex":
-            f("codex_service_tier", "Codex Service Tier",
-              "Fast uses more of your Codex allowance and requires a model that offers it. "
-              "Takes effect after Jarvis restarts.", "cloud", "choice",
-              choices=[("", "Standard"), ("priority", "Fast")], shown_when=allowed)
-        sharing_and_limits(mode, cloud, allowed)
-        cloud("executable", "Program",
-              "Leave as codex or claude to use the installed program (on PATH, or where the Codex app or the "
-              "Claude Code installer put it), or enter the full path to codex.exe or claude.exe.",
-              "str", advanced=True, shown_when=allowed)
-
-    def api(key, label, desc, ftype, **kw):
-        f(f"api_{key}", label, desc, "api", ftype, **kw)
-
-    allowed = _on("api_enabled")
-    heading("Access")
-    api("enabled", "Allow API Replies",
-        "In API mode your chosen provider receives accepted requests, the context you allow and tool results. "
-        "It bills you separately from ChatGPT or Claude plans. Say \"use API mode\" or choose API in the tray.",
-        "bool")
-    heading("Connection")
-    api("display_name", "Display Name", "The name shown for this connection in chat.", "str", shown_when=allowed)
-    api("base_url", "Base Address",
-        "Enter the HTTPS address including any /v1 prefix, without /chat/completions. HTTP works only on "
-        "loopback. Changing the address requires the key again.", "str", shown_when=allowed)
-    api("model", "Model", "The provider's model identifier. It must support streaming Chat Completions and tools.",
-        "str", shown_when=allowed)
-    api("reasoning_effort", "Reasoning Effort",
-        "Lower effort can speed up replies. Choose Provider default if your model does not support this setting.",
-        "choice", choices=[("", "Provider default")] + [(v, v.title()) for v in API_REASONING_EFFORTS],
-        shown_when=allowed)
-    api("key", "API Key", "Save one key for this address in Windows Credential Manager. "
-        "A replacement or removal takes effect on Save.", "secret", shown_when=allowed)
-    sharing_and_limits("api", api, allowed)
+        cost = {"codex": "Uses your ChatGPT sign-in and allowance through Codex.",
+                "claude": "Uses your subscription and Claude Code sign-in.",
+                "api": "Your provider bills separately."}[mode]
+        provider("enabled", f"Allow {name}",
+                 f"{recipient[0].upper() + recipient[1:]} receives your requests, allowed context and tool results. {cost}",
+                 "bool")
+        if mode == "api":
+            provider("display_name", "Display name", "The name shown for this connection in chat.", "str")
+            provider("base_url", "Base address",
+                     "Use HTTPS including any /v1 prefix, without /chat/completions. HTTP works only on loopback. "
+                     "Changing the address requires the key again.", "str")
+            provider("model", "Model", "The model must support streaming Chat Completions and tools.", "str")
+            provider("reasoning_effort", "Effort", "Lower effort can speed up replies.", "choice",
+                     choices=[("", "Provider default")] + [(v, v.title()) for v in API_REASONING_EFFORTS])
+            provider("key", "API key", "Store a key for this address in Windows Credential Manager.", "secret")
+        else:
+            provider("model", "Model", "Jarvis checks that your account offers this model.", "choice",
+                     choices=CODEX_MODEL_CHOICES if mode == "codex" else CLAUDE_MODEL_CHOICES)
+            efforts = [("low", "Low"), ("medium", "Medium"), ("high", "High"),
+                       ("xhigh", "Extra high"), ("max", "Maximum")]
+            efforts += [("ultra", "Ultra")] if mode == "codex" else [("", "Model default")]
+            provider("reasoning_effort" if mode == "codex" else "effort", "Effort", "Lower is faster.",
+                     "choice", choices=efforts)
+            if mode == "codex":
+                provider("service_tier", "Speed", "Fast uses more of your ChatGPT allowance.", "choice",
+                         choices=[("", "Standard"), ("priority", "Fast")])
+            provider("executable", "Program", f"Use the installed {mode} program or enter its full path.",
+                     "str", advanced=True)
+        provider("timeout_sec", "Answer time limit", "How long to wait for a reply.",
+                 "float", min_val=5, max_val=600, step=5, suffix="s", advanced=True)
+        provider("queue_limit", "Queued requests", "Requests allowed to wait behind the current one.",
+                 "int", min_val=0, max_val=5, step=1, advanced=True)
+        provider("max_tool_calls", "Tool calls per request", "Limit the number of tools used for one answer.",
+                 "int", min_val=1, max_val=20, step=1, advanced=True)
+        heading("What each provider can see")
+        for suffix, (label, detail) in SHARING.items():
+            f(f"{mode}_{suffix}", label, f"{name} ({recipient}). {detail}", "privacy", "bool", column=mode)
+        f(f"{mode}_recent_dialogue_messages", "Recent messages", f"Maximum messages sent to {recipient}.",
+          "privacy", "int", min_val=0, max_val=20, step=1, column=mode)
 
     # --- Privacy ---
     heading("Screen and files")
     f("screen_awareness_enabled", "Screen Awareness",
       "Let Jarvis look at your screen when you ask about it (\"what's on my screen?\", \"what does this "
-      "error mean?\"). It captures the screen only for that request, reads its text on this PC and never "
+      "error mean?\"). It captures the screen only for that request, reads its text on this computer and never "
       "stores it. In a cloud mode the screen you asked about is sent to that model. Turn this off "
       "and Jarvis never looks at the screen. Takes effect after Jarvis restarts.",
-      "privacy", "bool")
+      "computer", "bool")
     f("file_delete_enabled", "Allow File Deletion",
       "Let Jarvis delete a file in your home folder when you ask, after you confirm it. Off means Jarvis "
       "cannot delete files at all, whatever is asked and in every reply mode. Moving, copying and "
       "renaming are not affected. Takes effect after Jarvis restarts.",
-      "privacy", "bool")
+      "computer", "bool")
     heading("Updates")
     f("update_check_on_startup", "Check for Updates at Start-up",
       "Off by default. When on, the installed app asks GitHub whether a newer version exists each time it "
       "starts. When off, nothing is sent until you choose Check for Updates in the tray menu.",
-      "privacy", "bool")
+      "general", "bool")
     heading("Activity log")
     logging = _on("activity_log_enabled")
     f("activity_log_enabled", "Record Activity",
       "Off by default. When on, Jarvis records which application is in the foreground and its window "
       "title (with emails, tokens and similar secrets removed), and when you are idle, so you can ask "
-      "what you were working on. It is stored only in Jarvis's database on this PC. It never records "
+      "what you were working on. It is stored only in Jarvis's database on this computer. It never records "
       "keystrokes, screen contents, files, or password managers and private browsing windows. Pause or "
       "delete it from the tray at any time. Takes effect after Jarvis restarts.",
       "privacy", "bool")
@@ -644,7 +597,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     documents = _on("document_search_enabled")
     f("document_search_enabled", "Search My Documents",
       "Off by default. When on, Jarvis reads the .txt, .md, .pdf and .docx files in the folders below and "
-      "builds a search index on this PC with your local embedding model, so you can ask what a document "
+      "builds a search index on this computer with your local embedding model, so you can ask what a document "
       "says (\"what did my lease say about pets?\"). The index is stored only in Jarvis's database on this "
       "PC. Hidden folders and files kept only in the cloud (OneDrive online-only files) are never read. "
       "Indexing runs in the background while Jarvis is idle. Rebuild or delete the index from the tray. "
@@ -660,23 +613,22 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("document_search_rescan_minutes", "Check for Changes Every",
       "How often the folders are checked for new or changed documents.",
       "privacy", "int", min_val=5, max_val=1440, step=5, suffix="min", advanced=True, shown_when=documents)
-    heading("Reading")
+    heading("Calendar and email")
     calendar_on = _on("calendar_enabled")
-    email_on = _on("email_enabled")
     f("calendar_enabled", "Read My Calendar",
       "Let Jarvis read your calendars when you ask (\"what's on today?\", \"when is my next meeting?\"). Read "
       "only: it never adds or changes events. Connecting a calendar above turns this on. Takes effect after Jarvis "
       "restarts.",
-      "accounts", "bool")
+      "connections", "bool")
     f("email_enabled", "Read My Email",
       "Let Jarvis check your inbox when you ask (\"any new emails?\", \"read me the latest email from Sam\"). "
       "Read only: it never sends, deletes or marks anything as read. Connecting a mailbox above turns this on. "
       "Takes effect after Jarvis restarts.",
-      "accounts", "bool")
+      "connections", "bool")
     f("calendar_cache_minutes", "Reuse Calendar Link For",
       "Minutes a calendar read from a link is reused before it is downloaded again. When offline, Jarvis answers "
       "from the last copy and says so.",
-      "accounts", "int", min_val=0, max_val=1440, step=5, suffix="min", advanced=True, shown_when=calendar_on)
+      "connections", "int", min_val=0, max_val=1440, step=5, suffix="min", advanced=True, shown_when=calendar_on)
     heading("Smart home")
     smart_home = _on("smarthome_enabled")
     f("smarthome_enabled", "Control My Smart Home",
@@ -684,45 +636,45 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Assistant or MQTT broker on your home network (\"turn off the kitchen lights\"). Jarvis never contacts a "
       "device maker. It always asks before unlocking, disarming, opening a garage door or gate, running a script "
       "or changing more than 10 devices. Restart Jarvis after changing it.",
-      "smarthome", "bool")
+      "connections", "bool")
     heading("Home Assistant")
     f("smarthome_ha_url", "Home Assistant Address",
       "Your Home Assistant's address on your home network, such as http://192.168.1.50:8123 or "
-      "http://homeassistant.local:8123. Only home-network addresses and this PC are accepted. Paste an access "
+      "http://homeassistant.local:8123. Only home-network addresses and this computer are accepted. Paste an access "
       "token below and press Test connection before saving.",
-      "smarthome", "str", nullable=True, shown_when=smart_home)
+      "connections", "str", nullable=True, shown_when=smart_home)
     f("smarthome_ha_verify_tls", "Check Home Assistant's Certificate",
       "For an https:// address. Leave on unless your Home Assistant uses its own self-signed certificate, which "
       "Jarvis can only accept with checking turned off.",
-      "smarthome", "bool", advanced=True, shown_when=smart_home)
+      "connections", "bool", advanced=True, shown_when=smart_home)
     heading("MQTT")
     f("smarthome_mqtt_host", "MQTT Broker Address",
       "Your MQTT broker's address on your home network, for devices that announce themselves in Home Assistant's "
       "MQTT discovery format (ESPHome, Tasmota, WLED, Zigbee2MQTT). Leave empty if you use only Home Assistant.",
-      "smarthome", "str", nullable=True, shown_when=smart_home)
+      "connections", "str", nullable=True, shown_when=smart_home)
     f("smarthome_mqtt_port", "MQTT Broker Port",
       "Usually 1883, or 8883 with TLS.",
-      "smarthome", "int", min_val=1024, max_val=65535, step=1, shown_when=smart_home)
+      "connections", "int", min_val=1024, max_val=65535, step=1, shown_when=smart_home)
     f("smarthome_mqtt_username", "MQTT User Name",
       "Leave empty if the broker needs no login. The password goes in the box below.",
-      "smarthome", "str", nullable=True, shown_when=smart_home)
+      "connections", "str", nullable=True, shown_when=smart_home)
     f("smarthome_mqtt_tls", "Use TLS",
       "Encrypt the connection to the broker.",
-      "smarthome", "bool", shown_when=smart_home)
+      "connections", "bool", shown_when=smart_home)
     f("smarthome_mqtt_discovery_prefix", "Discovery Prefix",
       "The topic devices announce themselves under. Home Assistant's default is homeassistant.",
-      "smarthome", "str", advanced=True, shown_when=smart_home)
+      "connections", "str", advanced=True, shown_when=smart_home)
     heading("Location")
     located = _on("location_enabled")
     f("location_enabled", "Use Location",
       "Let Jarvis use your approximate location for weather, local time and nearby answers. It is worked "
-      "out on this PC from your internet address, using the GeoLite2 location database you add in Setup.",
+      "out on this computer from your internet address, using the GeoLite2 location database you add in Setup.",
       "privacy", "bool")
     f("location_auto_detect", "Detect Automatically",
-      "Work out your location from this PC's internet address. Off uses only the address entered below.",
+      "Work out your location from this computer's internet address. Off uses only the address entered below.",
       "privacy", "bool", shown_when=located)
     f("location_ip_address", "Internet Address to Use",
-      "An internet (IP) address to locate instead of this PC's. Leave empty to use this PC's address while "
+      "An internet (IP) address to locate instead of this computer's. Leave empty to use this computer's address while "
       "Detect Automatically is on.",
       "privacy", "str", nullable=True, shown_when=located)
     f("location_cache_minutes", "Recheck Location Every",
@@ -738,99 +690,99 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("dialogue_memory_timeout", "Conversation Ends After",
       "Idle time after which a conversation is written to the diary and Jarvis forgets what \"it\" and "
       "\"that\" referred to.",
-      "memory", "float", min_val=30, max_val=3600, step=30, suffix="s")
+      "privacy", "float", min_val=30, max_val=3600, step=30, suffix="s")
     f("memory_enrichment_max_results", "Memories per Reply",
       "How many past memories are added to each reply.",
-      "memory", "int", min_val=1, max_val=50)
+      "privacy", "int", min_val=1, max_val=50)
     f("memory_enrichment_source", "Where Memories Come From",
       "The diary holds summaries of past conversations; the memory graph holds facts sorted by topic.",
-      "memory", "choice", advanced=True,
+      "privacy", "choice", advanced=True,
       choices=[("diary", "Diary only"), ("graph", "Memory graph only"), ("all", "Both")])
     heading("Dictation")
     dictating = _on("dictation_enabled")
     f("dictation_enabled", "Dictation",
       "Hold a hotkey to record speech, release to paste what you said into any app.",
-      "memory", "bool")
+      "voice", "bool")
     f("dictation_hotkey", "Dictation Hotkey",
       "Key combination to hold for dictation. Double-tap it for hands-free dictation.",
-      "memory", "choice", choices=_dictation_hotkey_choices(), shown_when=dictating)
+      "voice", "choice", choices=_dictation_hotkey_choices(), shown_when=dictating)
     f("dictation_custom_dictionary", "Custom Words",
       "Corrections applied to dictation, one per line as 'wrong -> right' (e.g. 'Jarvice -> Jarvis').",
-      "memory", "list", shown_when=dictating)
+      "voice", "list", shown_when=dictating)
     f("dictation_filler_removal", "Remove Filler Words",
       "Use the local AI model to remove filler words (um, uh, like) from dictation.",
-      "memory", "bool", shown_when=dictating)
+      "voice", "bool", shown_when=dictating)
     f("dictation_thinking_enabled", "Think While Cleaning Up",
       "Let the model reason while removing filler words. Better results, slower paste.",
-      "memory", "bool", shown_when=_all(dictating, _on("dictation_filler_removal")))
+      "voice", "bool", shown_when=_all(dictating, _on("dictation_filler_removal")))
 
     # --- Extras ---
     heading("Phone access")
     phone = _on("remote_access_enabled")
     f("remote_access_enabled", "Allow Phone Access",
       "Reach Jarvis from your phone: the orb, the conversation and desktop confirmations in your phone's "
-      "browser. Jarvis serves the page itself on this PC and answers only phones you pair, on your home "
+      "browser. Jarvis serves the page itself on this computer and answers only phones you pair, on your home "
       "network or your own VPN (such as Tailscale). Pair a phone from the tray: Phone Access. "
       "Restart Jarvis after changing it.",
-      "extras", "bool")
+      "connections", "bool")
     f("remote_access_allow_confirm", "Approve From the Phone",
       "Let a paired phone approve or deny actions that ask for confirmation on the desktop, such as "
-      "deleting a file. Off keeps those answers on this PC.",
-      "extras", "bool", shown_when=phone)
+      "deleting a file. Off keeps those answers on this computer.",
+      "connections", "bool", shown_when=phone)
     f("remote_access_quick_actions", "Quick Actions",
       "Commands shown as one-tap buttons on the phone, one per line. Each is sent as if typed.",
-      "extras", "list", shown_when=phone)
+      "connections", "list", shown_when=phone)
     f("remote_access_tls_cert", "HTTPS Certificate File",
       "Needed for talking to Jarvis from the phone (browsers allow the microphone only over HTTPS). "
       "Leave the three HTTPS settings to a command: python -m jarvis.remote cert --local makes a "
-      "certificate on this PC for phones on your home network, and python -m jarvis.remote cert gets one "
+      "certificate on this computer for phones on your home network, and python -m jarvis.remote cert gets one "
       "from your local Tailscale. Both fill them in.",
-      "extras", "str", advanced=True, shown_when=phone)
+      "connections", "str", advanced=True, shown_when=phone)
     f("remote_access_tls_key", "HTTPS Key File",
-      "The private key of the certificate above. Keep it on this PC.",
-      "extras", "str", advanced=True, shown_when=phone)
+      "The private key of the certificate above. Keep it on this computer.",
+      "connections", "str", advanced=True, shown_when=phone)
     f("remote_access_tls_host", "HTTPS Address",
       "The certificate's name, such as pc.tail1234.ts.net. The phone opens https://<this name>:8765/.",
-      "extras", "str", advanced=True, shown_when=phone)
+      "connections", "str", advanced=True, shown_when=phone)
     f("remote_access_host", "Listen Address",
-      "0.0.0.0 listens on every network of this PC; only private addresses are ever answered. Enter one "
-      "address, such as this PC's Tailscale address, to answer on that network only.",
-      "extras", "str", advanced=True, shown_when=phone)
+      "0.0.0.0 listens on every network of this computer; only private addresses are ever answered. Enter one "
+      "address, such as this computer's Tailscale address, to answer on that network only.",
+      "connections", "str", advanced=True, shown_when=phone)
     f("remote_access_port", "Phone Port",
-      "The port the phone connects to, as in http://<this PC>:8765/.",
-      "extras", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=phone)
+      "The port the phone connects to, as in http://<this computer>:8765/.",
+      "connections", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=phone)
     heading("Home Assistant voice")
     link = _on("voice_link_enabled")
     f("voice_link_enabled", "Answer Home Assistant Speakers",
       "Let Home Assistant's voice speakers, such as an Echo, use Jarvis to listen, answer and talk. Only a Home "
       "Assistant you pair can connect, over your home network or your own VPN (such as Tailscale). Anyone near the "
       "speaker can talk to it, so it can chat, search the web, tell the time and weather, calculate and control "
-      "lights, and nothing else: no files, email, calendar, memories or control of this PC. Pair with "
+      "lights, and nothing else: no files, email, calendar, memories or control of this computer. Pair with "
       "python -m jarvis.voice_link pair. Restart Jarvis after changing it.",
-      "extras", "bool")
+      "connections", "bool")
     f("voice_link_voice", "Speaker Voice",
-      "The voice the speaker answers in. Always a voice on this PC, whatever voice Jarvis uses here. A Kokoro or "
+      "The voice the speaker answers in. Always a voice on this computer, whatever voice Jarvis uses here. A Kokoro or "
       "Piper voice must already be downloaded.",
-      "extras", "choice", choices=voice_link_choices(), shown_when=link)
+      "connections", "choice", choices=voice_link_choices(), shown_when=link)
     f("voice_link_location", "Speaker Location",
       "The town the speaker is in, such as Leeds, UK, for its weather. Left blank, it asks which town.",
-      "extras", "str", shown_when=link)
+      "connections", "str", shown_when=link)
     f("voice_link_host", "Speaker Listen Address",
-      "0.0.0.0 listens on every network of this PC; only private addresses are ever answered. Enter this PC's "
+      "0.0.0.0 listens on every network of this computer; only private addresses are ever answered. Enter this computer's "
       "Tailscale address to answer on Tailscale only.",
-      "extras", "str", advanced=True, shown_when=link)
+      "connections", "str", advanced=True, shown_when=link)
     f("voice_link_port", "Speaker Port",
       "The port Home Assistant connects to.",
-      "extras", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=link)
+      "connections", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=link)
     heading("Web chat")
     f("web_chat_enabled", "Use Web Chat",
-      "A chat window with projects and a model picker. Jarvis serves the page itself on this PC, on the "
+      "A chat window with projects and a model picker. Jarvis serves the page itself on this computer, on the "
       "loopback address only, and keeps your chats (redacted text) in its own database. The tray's Chat "
       "entry opens it instead of the classic chat. Restart Jarvis after changing it.",
-      "extras", "bool")
-    f("web_chat_port", "Web Chat Port",
+      "general", "bool")
+    f("web_chat_port", "Web chat port",
       "The local port the page is served on (127.0.0.1 only).",
-      "extras", "int", min_val=1024, max_val=65535, step=1, advanced=True, shown_when=_on("web_chat_enabled"))
+      "general", "int", min_val=1024, max_val=65535, step=1, advanced=True)
     heading("TV")
     f("roku_host", "Roku TV Address",
       "The Roku TV's address on your home network, such as 192.168.1.50, to control it by voice. Empty turns TV "
@@ -838,7 +790,7 @@ def _build_field_metadata() -> List[FieldMeta]:
       "router so it does not change, and turn on Settings > System > Advanced system settings > Control by "
       "mobile apps > Network access (Default or Permissive) on the TV. To find the address, run "
       "python -m jarvis.devices.roku --discover. Restart Jarvis after changing it.",
-      "extras", "str", nullable=True)
+      "connections", "str", nullable=True)
     heading("Apple Music")
     f("apple_music_enabled", "Allow Apple Music",
       "Play songs, albums, artists and your own playlists in the Apple Music app by voice, such as \"play "
@@ -846,11 +798,11 @@ def _build_field_metadata() -> List[FieldMeta]:
       "and artists, the words you ask for are sent to Apple's public iTunes Search service (no account or "
       "key); your own playlists are found in the app without sending anything. Needs the Apple Music app "
       "from the Microsoft Store and an internet connection. Restart Jarvis after changing it.",
-      "extras", "bool")
+      "connections", "bool")
     f("apple_music_country", "Apple Music Store Country",
       "Two-letter country of your Apple Music store, such as GB, used for searches. Empty uses the Windows "
       "region.",
-      "extras", "str", nullable=True, advanced=True, shown_when=_on("apple_music_enabled"))
+      "connections", "str", nullable=True, advanced=True, shown_when=_on("apple_music_enabled"))
     heading("Gesture control")
     gestures = _on("gesture_snap_enabled")
     f("gesture_snap_enabled", "Allow Gesture Control",
@@ -861,53 +813,53 @@ def _build_field_metadata() -> List[FieldMeta]:
       "hands apart or together to zoom, and cross your wrists to turn it off. Gestures never click; say \"click\", "
       "\"double click\" or \"right click\" to click at the pointer. This only makes it available: say \"start "
       "gesture control\" to turn the camera on and \"stop gesture control\" to turn it off. Everything stays on "
-      "this PC. Takes effect after Jarvis restarts.",
-      "extras", "bool")
+      "this computer. Takes effect after Jarvis restarts.",
+      "computer", "bool")
     f("gesture_snap_camera", "Camera",
       "Which webcam to use: 0 is the first one. Run python -m jarvis.gestures --camera N --preview to try one.",
-      "extras", "int", min_val=0, max_val=16, shown_when=gestures)
+      "computer", "int", min_val=0, max_val=16, shown_when=gestures)
     f("gesture_snap_hand", "Hand",
       "Which hand aims. Any: whichever hand is in view, and the one already in use keeps control.",
-      "extras", "choice", choices=[("any", "Any hand"), ("right", "Right hand"), ("left", "Left hand")],
+      "computer", "choice", choices=[("any", "Any hand"), ("right", "Right hand"), ("left", "Left hand")],
       shown_when=gestures)
     f("gesture_snap_talk", "Raise Hand to Talk",
       "Hold an open hand up for a second while gesture control is on and Jarvis starts listening, as clicking the "
       "orb does. Snapping a window by opening your hand never starts it.",
-      "extras", "bool", shown_when=gestures)
+      "computer", "bool", shown_when=gestures)
     f("gesture_snap_two_hands", "Two-Hand Gestures",
       "Pull two open hands apart or together to zoom the window under the pointer, and cross your wrists to turn "
       "gesture control off. Tracking two hands takes a little more processing.",
-      "extras", "bool", shown_when=gestures)
+      "computer", "bool", shown_when=gestures)
     f("gesture_snap_pointer_ring", "Pointer Ring",
       "Show a small glowing ring round the mouse pointer while gesture control is on, so the pointer is easy to "
       "follow. Clicks pass through it and it never takes focus. Applies as soon as Settings are saved.",
-      "extras", "bool", shown_when=gestures)
+      "computer", "bool", shown_when=gestures)
     f("gesture_snap_comfort_box", "Reach",
       "How much of the camera's view stands for your whole desktop (all monitors), as a share of its width, "
       "centred where you raise your hand. Smaller means less arm movement but a more sensitive pointer.",
-      "extras", "float", min_val=0.15, max_val=1.0, step=0.05, shown_when=gestures)
+      "computer", "float", min_val=0.15, max_val=1.0, step=0.05, shown_when=gestures)
     f("gesture_snap_scroll_speed", "Scroll Speed",
       "How fast two-finger scrolling goes the further your hand moves from where the scroll started.",
-      "extras", "float", min_val=0.5, max_val=60.0, step=0.5, shown_when=gestures)
+      "computer", "float", min_val=0.5, max_val=60.0, step=0.5, shown_when=gestures)
     f("gesture_snap_finger_up", "Finger Raise Point",
       "How straight a finger must be to count as raised. A straight finger reads about 1.3; lower counts a "
       "finger as raised sooner.",
-      "extras", "float", min_val=0.8, max_val=2.0, step=0.01, advanced=True, shown_when=gestures)
+      "computer", "float", min_val=0.8, max_val=2.0, step=0.01, advanced=True, shown_when=gestures)
     f("gesture_snap_finger_down", "Finger Curl Point",
       "How curled a finger must be to count as lowered. A curled finger reads about 0.7. Must be below the "
       "raise point; between the two a finger keeps its last state, so it never flickers.",
-      "extras", "float", min_val=0.5, max_val=1.5, step=0.01, advanced=True, shown_when=gestures)
+      "computer", "float", min_val=0.5, max_val=1.5, step=0.01, advanced=True, shown_when=gestures)
     f("gesture_snap_debounce_ms", "Hold Before It Counts",
       "How long a gesture (one finger, two fingers, a fist or an open hand) must hold to count, so brief "
       "tracking glitches never grab, drop or scroll.",
-      "extras", "int", min_val=0, max_val=500, step=10, suffix="ms", advanced=True, shown_when=gestures)
+      "computer", "int", min_val=0, max_val=500, step=10, suffix="ms", advanced=True, shown_when=gestures)
     f("gesture_snap_smoothing", "Pointer Steadiness",
       "How much the pointer is smoothed while your hand is still. Lower is steadier but feels slower.",
-      "extras", "float", min_val=0.05, max_val=10.0, step=0.05, suffix="Hz", advanced=True, shown_when=gestures)
+      "computer", "float", min_val=0.05, max_val=10.0, step=0.05, suffix="Hz", advanced=True, shown_when=gestures)
     f("gesture_snap_speed_response", "Fast-Move Response",
       "How quickly smoothing gives way when you move fast. Higher keeps up with quick movements better but "
       "lets more shake through.",
-      "extras", "float", min_val=0.0, max_val=0.1, step=0.001, advanced=True, shown_when=gestures)
+      "computer", "float", min_val=0.0, max_val=0.1, step=0.001, advanced=True, shown_when=gestures)
 
     # --- Advanced (every field here is advanced) ---
     def adv(key, label, desc, ftype, **kw):
@@ -934,7 +886,7 @@ def _build_field_metadata() -> List[FieldMeta]:
         whisper_backend_choices.append(("mlx", "MLX (Apple Silicon)"))
     whisper_backend_choices.append(("faster-whisper", "Faster Whisper"))
     adv("whisper_backend", "Recognition Engine",
-        "Auto picks the right engine for this PC.",
+        "Auto picks the right engine for this computer.",
         "choice", choices=whisper_backend_choices)
     adv("whisper_device", "Recognition Runs On",
         "Auto uses an NVIDIA graphics card (CUDA) when there is one, otherwise the processor.",
@@ -1034,7 +986,16 @@ def _build_field_metadata() -> List[FieldMeta]:
         "How many characters of each remembered tool result are kept.",
         "int", min_val=200, max_val=8000, step=100)
 
-    return fields
+    order = ["Appearance", "Start-up", "Updates", "Web chat", "Wake screen effect", "Performance",
+             "Replies", "Local", *PROVIDERS.values(), "Personality", "Cloud requests",
+             "What each provider can see", "Memory", "Activity log", "Document search", "Location",
+             "Calendar and email", "Smart home", "Home Assistant", "MQTT", "TV", "Apple Music",
+             "Web search", "Phone access", "Home Assistant voice", "Speech recognition",
+             "When Jarvis stops listening", "Model servers", "Embeddings", "Local model", "Time limits"]
+    pages = dict(CATEGORIES)
+    def position(fm):
+        return (list(pages).index(fm.category), order.index(fm.section) if fm.section in order else len(order))
+    return sorted(fields, key=position)
 
 
 FIELD_METADATA = _build_field_metadata()
@@ -1158,286 +1119,423 @@ def get_input_devices() -> List[tuple[str, str]]:
 # Widget builders
 # ---------------------------------------------------------------------------
 
-class SettingsWindow(QDialog):
-    """Auto-generated settings UI driven by config field metadata."""
+def validate_field(fm, value):
+    from ipaddress import ip_address
+    from urllib.parse import urlsplit
+    from jarvis import api_connection
 
-    def __init__(self, parent=None):
+    if fm.required and not value:
+        return f"{fm.label} cannot be empty."
+    if not value:
+        return ""
+    if fm.key == "api_base_url" and not api_connection.base_address(value):
+        return "Use an HTTPS address without credentials, query or fragment. HTTP is allowed only on loopback."
+    if fm.key in ("ollama_base_url", "llm_base_url", "embedding_base_url"):
+        try:
+            address = urlsplit(value)
+            if address.scheme not in ("http", "https") or not address.hostname or address.port == 0 or address.username:
+                return "Enter a server address beginning with http:// or https://, without credentials."
+        except ValueError:
+            return "Enter a valid server address and port."
+    if fm.key == "personality_custom_text" and len(value) > MAX_CUSTOM_CHARS:
+        return f"Use at most {MAX_CUSTOM_CHARS:,} characters."
+    if fm.key == "apple_music_country" and not re.fullmatch("[A-Za-z]{2}", value):
+        return "Enter a two-letter country code."
+    if fm.key in ("location_ip_address", "roku_host", "remote_access_host", "voice_link_host"):
+        try:
+            addr = ip_address(value)
+        except ValueError:
+            return "Enter a valid IP address."
+        if fm.key == "roku_host" and not addr.is_private:
+            return "Enter the private address of your TV on the home network."
+    return ""
+
+
+class Switch(QCheckBox):
+    """A keyboard-operable checkbox with a position cue as well as colour."""
+    def sizeHint(self):
+        return QSize(44, 30)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def hitButton(self, point):
+        return self.rect().contains(point)
+
+    def paintEvent(self, event):
+        from desktop_app.themes import HUD_COLORS
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate((self.width() - 44) / 2, (self.height() - 30) / 2)
+        if not self.isEnabled():
+            painter.setOpacity(.55)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(HUD_COLORS["switch_on" if self.isChecked() else "switch_off"]))
+        painter.drawRoundedRect(QRectF(5, 5, 34, 20), 10, 10)
+        painter.setBrush(QColor(HUD_COLORS["switch_thumb"]))
+        painter.drawEllipse(QRectF(22 if self.isChecked() else 8, 8, 14, 14))
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(HUD_COLORS["focus"]), 2))
+            painter.drawRoundedRect(QRectF(2, 2, 40, 26), 13, 13)
+
+
+_SUMMARIES = {
+    "early_cloud_requests": "Your provider may receive unfinished requests, even if you stop. This can cost extra.",
+    "screen_awareness_enabled": "On request, send the screen image and text to the answering model, including cloud providers.",
+    "web_search_enabled": "Send search terms to a search engine when online information is needed.",
+    "wikipedia_fallback_enabled": "Send the search to Wikipedia if other searches fail.",
+    "brave_search_api_key": "Allow Brave to receive fallback searches. Usage limits or charges may apply.",
+    "apple_music_enabled": "Send song, album and artist searches to Apple. Playlist names stay on this computer.",
+    "low_power_mode": "Unload idle models sooner. The next reply may take longer.",
+    "activity_log_enabled": "Keep a local history of apps, redacted window titles and idle time.",
+    "document_search_enabled": "Index text, PDF and Word files from selected folders on this computer.",
+    "location_cgnat_resolve_public_ip": "Contact a public address service to discover this computer’s public IP address.",
+    "smarthome_enabled": "Share device commands with your local Home Assistant or MQTT hub. Sensitive changes need confirmation.",
+    "api_base_url": "Changing the provider address requires its key again. Use HTTPS except on loopback.",
+    "llm_provider": "The selected server receives local model requests, including background work.",
+    "embedding_provider": "The embedding server receives text for memory searches.",
+    "fast_commands_enabled": "Run clear, simple commands without waiting for a model.",
+    "wake_overlay_enabled": "Light the edges of the screen while Jarvis listens and replies.",
+    "tts_enabled": "Read voice replies aloud. Typed replies stay silent.",
+    "personality": "Choose the tone of replies in every mode.",
+    "file_delete_enabled": "Allow file deletion inside your home folder, subject to confirmation.",
+    "whisper_model": "Larger models can improve accuracy and need more memory.",
+    "remote_access_enabled": "Share chat with paired phones on your private network.",
+    "voice_link_enabled": "Accept voice requests from Home Assistant on your private network.",
+}
+
+
+def _summary(fm):
+    if fm.key in _SUMMARIES:
+        return _SUMMARIES[fm.key]
+    if fm.key in ("api_enabled", "codex_enabled", "claude_enabled"):
+        return fm.description
+    if len(fm.description) < 106:
+        return fm.description
+    return fm.description.partition(". ")[0].rstrip(".") + "."
+
+
+def needs_restart(key):
+    """The daemon holds startup settings except for the desktop and live controls."""
+    if key in {"appearance", "update_check_on_startup", "wake_overlay_enabled",
+               "gesture_snap_pointer_ring", "activity_log_paused", "reply_mode"}:
+        return False
+    if key.partition("_")[0] in PROVIDERS and ("_share_" in key or key.endswith("_recent_dialogue_messages")):
+        return False
+    return True
+
+
+class SettingsWindow(QDialog):
+    """One scroll area per page. Each edit commits only its own values."""
+    setting_changed = pyqtSignal(dict)
+    restart_requested = pyqtSignal()
+
+    def __init__(self, parent=None, *, running=False):
         super().__init__(parent)
         self.setWindowTitle("Jarvis Settings")
-        self.setMinimumSize(780, 560)
-        self.resize(840, 620)
-        self._widgets: Dict[str, Any] = {}  # key -> widget
+        self.setMinimumSize(720, 480)
+        self.resize(940, 690)
+        self._running = running
+        self._writing = True
+        self._widgets = {}
+        self._rows = {}
+        self._errors = {}
+        self._groups = []
+        self._more = {}
+        self._special = {}
+        self._reveal = None
         self._config_path = default_config_path()
-        self._current_config = _load_json(self._config_path)
-        # API keys still in the file move to the credential store before anything is shown.
-        if _move_secrets_to_store(self._current_config):
-            _save_json(self._config_path, self._current_config)
+        saved = read_migrated_config(self._config_path)
         self._defaults = get_default_config()
-        extension_fields, extension_pages, extension_defaults = _extension_settings(
-            {**self._defaults, **self._current_config})
-        fields = _reported_model_choices(FIELD_METADATA, self._config_path.parent)
-        self._fields: List[FieldMeta] = fields + extension_fields
-        self._categories = CATEGORIES + extension_pages
+        extension_fields, extension_pages, extension_defaults = _extension_settings({**self._defaults, **saved})
         self._defaults = {**extension_defaults, **self._defaults}
-        self._merged = {**self._defaults, **self._current_config}
-        self._field_by_key = {fm.key: fm for fm in self._fields}
-        self._show_advanced = self._current_config.get(SHOW_ADVANCED_KEY) is True
-        # Show or hide one field's row, and the headings and labels shared by several fields.
-        self._field_rows: Dict[str, Callable[[bool], None]] = {}
-        self._groups: List[tuple[List[str], Callable[[bool], None]]] = []
-
+        self._merged = {**self._defaults, **saved}
+        self._startup = dict(self._merged)
+        self._restart_keys = set()
+        self._fields = fields_for_platform(_reported_model_choices(FIELD_METADATA, self._config_path.parent),
+                                           sys.platform) + extension_fields
+        self._categories = CATEGORIES + extension_pages
+        self._field_by_key = {f.key: f for f in self._fields}
         apply_theme(self)
         self._build_ui()
-        # What each field showed on opening: Save writes only the fields the user changed, so values
-        # written meanwhile by voice or the tray (reply mode, activity pause) are not reverted.
-        self._initial_values = {fm.key: self._get_value(fm) for fm in self._fields if fm.field_type != "secret"}
-        # The fields the last Save changed, so the app can apply the ones that take effect at once.
-        self.changed_values: Dict[str, Any] = {}
-        # Whether a calendar or mailbox was added or removed (written at once, even if the window is cancelled).
-        self.accounts_changed = False
+        self._display = {f.key: self._get_value(f) for f in self._fields}
+        self._writing = False
+        self._refresh_visibility()
+        self._watch = QTimer(self)
+        self._watch.setInterval(750)
+        self._watch.timeout.connect(self._sync_external)
+        self._watch.start()
 
-    # -- UI construction ----------------------------------------------------
-
-    def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
-
-        # Header
-        heading, _, _ = window_heading("Settings",
-                                    "Changes are saved to config.json. Restart Jarvis to apply.")
-        layout.addWidget(heading)
-        layout.addWidget(divider())
-
-        # Sidebar + content area
-        content_layout = QHBoxLayout()
-        content_layout.setSpacing(16)
-
-        # Category sidebar
+    def _build_ui(self):
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(max(187, self.fontMetrics().horizontalAdvance("Computer control") + 56))
+        nav = QVBoxLayout(sidebar)
+        nav.setContentsMargins(10, 16, 10, 10)
+        nav.setSpacing(10)
+        self.search = QLineEdit()
+        self.search.setObjectName("settingsSearch")
+        self.search.setPlaceholderText("Search settings")
+        self.search.setAccessibleName("Search settings")
+        self.search.setClearButtonEnabled(True)
+        self.search.installEventFilter(self)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search.setFocus)
+        nav.addWidget(self.search)
         self._sidebar = QListWidget()
         self._sidebar.setObjectName("nav")
-        self._sidebar.setFixedWidth(220)
-        self._sidebar.setIconSize(QSize(0, 0))
-        content_layout.addWidget(self._sidebar)
-
-        # Stacked content pages
+        self._sidebar.setAccessibleName("Settings pages")
+        nav.addWidget(self._sidebar)
+        self.results = QListWidget()
+        self.results.setObjectName("searchResults")
+        self.results.setAccessibleName("Matching settings")
+        self.results.setWordWrap(True)
+        self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.results.hide()
+        nav.addWidget(self.results)
+        self.search.textChanged.connect(self._search)
+        self.search.returnPressed.connect(lambda: self._open_result(self.results.currentItem()))
+        self.results.itemClicked.connect(self._open_result)
+        self.results.itemActivated.connect(self._open_result)
+        layout.addWidget(sidebar)
+        main = QVBoxLayout()
+        main.setSpacing(0)
         self._pages = QStackedWidget()
-        content_layout.addWidget(self._pages, 1)
-
-        # Build pages from categories
-        fields_by_cat: Dict[str, List[FieldMeta]] = {}
-        for fm in self._fields:
-            fields_by_cat.setdefault(fm.category, []).append(fm)
-
-        self._page_items: Dict[str, QListWidgetItem] = {}
-        for cat_key, cat_label in self._categories:
-            if cat_key == "mcps":
-                page = self._build_mcp_page()
-            else:
-                cat_fields = fields_by_cat.get(cat_key, [])
-                if not cat_fields:
-                    continue
-                footer = header = None
-                if cat_key == "general":
-                    footer = self._build_windows_footer()
-                elif cat_key == "listening":
-                    footer = self._build_voice_footer()
-                elif cat_key == "speaking":
-                    footer = self._build_voice_panel()
-                elif cat_key == ACCOUNTS_CATEGORY:
-                    header = self._build_accounts_page()
-                elif cat_key == SMART_HOME_CATEGORY:
-                    footer = self._build_smart_home_page()
-                page = self._build_category_tab(cat_fields, footer, header)
-                if cat_key == "general":
-                    self._wire_windows_status()
-            self._pages.addWidget(page)
-
-            item = QListWidgetItem(cat_label)
-            item.setSizeHint(QSize(0, 38))
+        self._page_items = {}
+        for category, title in self._categories:
+            fields = [fm for fm in self._fields if fm.category == category]
+            if not fields:
+                continue
+            self._pages.addWidget(self._page(category, title, fields))
+            item = QListWidgetItem(title)
             self._sidebar.addItem(item)
-            self._page_items[cat_key] = item
-
+            self._page_items[category] = item
         self._sidebar.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._sidebar.setCurrentRow(0)
+        main.addWidget(self._pages, 1)
+        self.notice = QWidget()
+        bar = QHBoxLayout(self.notice)
+        bar.setContentsMargins(24, 8, 24, 12)
+        bar.addWidget(QLabel("Restart Jarvis to apply"), 1)
+        self.restart = QPushButton("Restart Jarvis")
+        self.restart.clicked.connect(lambda: self.restart_requested.emit())
+        bar.addWidget(self.restart)
+        self.notice.hide()
+        main.addWidget(self.notice)
+        layout.addLayout(main, 1)
+        self._wire_inputs()
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
 
-        layout.addLayout(content_layout, 1)
+    def _page(self, category, title, fields):
+        viewport = QScrollArea()
+        viewport.setWidgetResizable(True)
+        viewport.setFrameShape(QFrame.Shape.NoFrame)
+        viewport.setAccessibleName(title)
+        page = QWidget()
+        page.setObjectName("settingsPage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(26, 19, 26, 28)
+        layout.setSpacing(0)
+        heading = QLabel(title)
+        heading.setObjectName("title")
+        layout.addWidget(heading)
+        layout.addSpacing(10)
+        for section, members in groupby(fields, key=lambda f: f.section):
+            group = list(members)
+            if group[0].column:
+                self._privacy_table(layout, group)
+                continue
+            if section and section not in ("Appearance", "Replies") and category != "general":
+                header = self._section_heading(section)
+                header.setContentsMargins(0, 17, 0, 6)
+                layout.addWidget(header)
+                self._groups.append((header, group))
+            if section == "Calendar and email":
+                layout.addWidget(self._build_accounts_page())
+                self._special["Calendar and email accounts"] = (category, self.accounts_page)
+            basic, extra = [], []
+            for fm in group:
+                (extra if fm.advanced and category != "advanced" else basic).append(fm)
+            for fm in basic:
+                layout.addWidget(self._row(fm))
+            if section == "Replies":
+                box = QWidget()
+                line = QHBoxLayout(box)
+                line.setContentsMargins(0, 4, 0, 8)
+                self.active = self._hint("")
+                line.addWidget(self.active, 1)
+                self.use_provider = QPushButton()
+                self.use_provider.clicked.connect(self._activate_provider)
+                line.addWidget(self.use_provider)
+                layout.addWidget(box)
+            if extra:
+                more = QPushButton("More options")
+                more.setAccessibleName(f"More options for {section}")
+                more.setObjectName("disclosure")
+                more.setCheckable(True)
+                more.toggled.connect(lambda on, b=more: b.setText("Fewer options" if on else "More options"))
+                more.toggled.connect(self._refresh_visibility)
+                layout.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
+                self._groups.append((more, extra))
+                for fm in extra:
+                    self._more[fm.key] = more
+                    layout.addWidget(self._row(fm))
+            if section == "Voice recognition":
+                layout.addWidget(self._build_voice_footer())
+                self._special["Voice enrolment"] = (category, self._voice_status_label)
+            if section == "Chatterbox voice":
+                layout.addWidget(self._build_voice_panel())
+                self._special["Preview voice"] = (category, self.voice_panel)
+            if section == "MQTT":
+                layout.addWidget(self._build_smart_home_page())
+                self._groups.append((self.smart_home_page, group))
+        if category == "connections":
+            layout.addWidget(self._section_heading("Tool servers (MCP)"))
+            layout.addWidget(self._build_mcp_page())
+            self._special["Tool servers (MCP)"] = (category, self._mcp_list)
+        if category == "computer" and sys.platform == "win32":
+            layout.addWidget(self._build_windows_footer())
+            self._wire_windows_status()
+        if category == "advanced":
+            reset = QPushButton("Reset to defaults")
+            reset.setObjectName("danger")
+            reset.clicked.connect(self._on_reset)
+            layout.addSpacing(20)
+            layout.addWidget(reset, 0, Qt.AlignmentFlag.AlignLeft)
+            self._special["Reset to defaults"] = (category, reset)
+        layout.addStretch(1)
+        viewport.setWidget(page)
+        return viewport
 
-        # Button row
-        btn_layout = QHBoxLayout()
-        btn_layout.setContentsMargins(0, 0, 0, 0)
+    def _control(self, fm):
+        widget = self._create_widget(fm)
+        self._widgets[fm.key] = widget
+        name = fm.label if not fm.column else f"{fm.label}, {PROVIDERS[fm.column]}"
+        widget.setAccessibleName(name)
+        widget.setAccessibleDescription(fm.description)
+        if fm.field_type in ("choice", "device"):
+            widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            widget.setMinimumContentsLength(17)
+            widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        if fm.field_type == "list":
+            widget._list_widget.setAccessibleName(name)
+        if fm.field_type == "secret":
+            widget._edit.setAccessibleName(name)
+        if fm.field_type == "int" and fm.nullable:
+            widget._spin.setAccessibleName(name)
+            widget._check.setAccessibleName("Custom " + name)
+        return widget
 
-        reset_btn = QPushButton("Reset to Defaults")
-        reset_btn.setObjectName("danger")
-        reset_btn.clicked.connect(self._on_reset)
-        btn_layout.addWidget(reset_btn)
+    def _row(self, fm):
+        row = QWidget()
+        self._rows[fm.key] = row
+        outer = QVBoxLayout(row)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(divider())
+        inner = QWidget()
+        grid = QGridLayout(inner)
+        grid.setContentsMargins(0, 11, 0, 11)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(0, 1)
+        title = QLabel(fm.label)
+        title.setObjectName("settingName")
+        title.setWordWrap(True)
+        widget = self._control(fm)
+        title.setBuddy(widget)
+        grid.addWidget(title, 0, 0)
+        summary = _summary(fm)
+        hint = self._hint(summary)
+        grid.addWidget(hint, 1, 0)
+        if fm.field_type in ("list", "text", "secret") or (fm.field_type == "int" and fm.nullable):
+            grid.addWidget(widget, 3, 0, 1, 2)
+        else:
+            if fm.field_type in ("str", "choice", "device"):
+                widget.setFixedWidth(213)
+            elif fm.field_type in ("int", "float"):
+                widget.setMinimumWidth(113)
+            grid.addWidget(widget, 0, 1, 2, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if fm.description != summary and fm.description:
+            learn = QPushButton("Learn more")
+            learn.setObjectName("disclosure")
+            learn.setAccessibleName("Learn more about " + fm.label)
+            learn.setCheckable(True)
+            full = self._hint(fm.description)
+            full.hide()
+            learn.toggled.connect(full.setVisible)
+            learn.toggled.connect(lambda on: learn.setText("Show less" if on else "Learn more"))
+            grid.addWidget(learn, 2, 0, Qt.AlignmentFlag.AlignLeft)
+            grid.addWidget(full, 4, 0, 1, 2)
+        error = self._hint("")
+        error.setObjectName("settingError")
+        error.hide()
+        self._errors[fm.key] = error
+        grid.addWidget(error, 5, 0, 1, 2)
+        outer.addWidget(inner)
+        return row
 
-        self._advanced_toggle = QCheckBox("Show advanced settings")
-        self._advanced_toggle.setToolTip("Show the settings most people never need to change, and the Advanced page.")
-        self._advanced_toggle.setChecked(self._show_advanced)
-        self._advanced_toggle.toggled.connect(self._on_show_advanced)
-        btn_layout.addWidget(self._advanced_toggle)
+    def _privacy_table(self, layout, fields):
+        intro = self._hint("Only the answering provider (OpenAI, Anthropic or your API provider) receives these details. "
+                           "New providers have no access to your calendar, email, documents, activity log or smart home.")
+        layout.addWidget(intro)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 14, 0, 10)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.addWidget(self._section_heading("What each provider can see"), 0, 0)
+        for col, name in enumerate(PROVIDERS.values(), 1):
+            title = self._hint(name)
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            grid.addWidget(title, 0, col)
+        for suffix in (*SHARING, "recent_dialogue_messages"):
+            cells = [f for f in fields if f.key == f"{f.column}_{suffix}"]
+            if not cells:
+                continue
+            row = grid.rowCount()
+            grid.addWidget(divider(), row, 0, 1, 4)
+            text = QVBoxLayout()
+            text.setSpacing(2)
+            label = QLabel(cells[0].label)
+            label.setWordWrap(True)
+            text.addWidget(label)
+            if suffix in SHARING:
+                text.addWidget(self._hint(SHARING[suffix][1]))
+            grid.addLayout(text, row + 1, 0)
+            for col, fm in enumerate(cells, 1):
+                widget = self._control(fm)
+                self._rows[fm.key] = widget
+                grid.addWidget(widget, row + 1, col, Qt.AlignmentFlag.AlignCenter)
+                self._errors[fm.key] = self._hint("")
+                self._errors[fm.key].hide()
+                grid.addWidget(self._errors[fm.key], row + 2, col)
+        layout.addLayout(grid)
 
-        btn_layout.addStretch()
-
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(cancel_btn)
-
-        save_btn = QPushButton("Save")
-        save_btn.setObjectName("primary")
-        save_btn.clicked.connect(self._on_save)
-        btn_layout.addWidget(save_btn)
-
-        layout.addLayout(btn_layout)
-
-        # Rows that depend on another field follow it live, before saving.
-        for fm in self._fields:
-            w = self._widgets[fm.key]
-            if fm.field_type == "bool":
-                w.toggled.connect(self._refresh_visibility)
-            elif fm.field_type == "choice":
-                w.currentIndexChanged.connect(self._refresh_visibility)
-        self._refresh_visibility()
-        if hasattr(self, "voice_panel"):
-            for key in ("tts_enabled", "tts_engine", "tts_piper_voice", "tts_piper_model_path"):
-                widget = self._widgets.get(key)
-                signal = (getattr(widget, "toggled", None) or getattr(widget, "currentIndexChanged", None)
-                          or getattr(widget, "textChanged", None))
-                if signal is not None:
-                    signal.connect(self.voice_panel.refresh)
-            self.voice_panel.refresh()
-
-    def _section_heading(self, title: str) -> QLabel:
+    def _section_heading(self, title):
         label = QLabel(title)
         label.setObjectName("section_title")
-        return label
-
-    def _hint(self, text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("hint")
         label.setWordWrap(True)
         return label
 
-    def _build_category_tab(self, fields: List[FieldMeta],
-                            footer: Optional[QWidget] = None, header: Optional[QWidget] = None) -> QWidget:
-        """Build a scrollable page for a category's fields: a form under section headings, or a grid when the
-        fields sit in columns. An optional header (above the fields) and footer span the page width."""
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-
-        container = QWidget()
-        if any(fm.column for fm in fields):
-            outer = QVBoxLayout(container)
-            outer.setContentsMargins(16, 16, 16, 16)
-            outer.addLayout(self._build_column_grid(fields))
-            if footer is not None:
-                outer.addWidget(footer)
-            outer.addStretch(1)
-            scroll.setWidget(container)
-            return scroll
-
-        form = QFormLayout(container)
-        form.setContentsMargins(16, 16, 16, 16)
-        form.setSpacing(10)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        if header is not None:
-            form.addRow(header)
-
-        section = None
-        section_keys: List[str] = []
-        for fm in fields:
-            if fm.section and fm.section != section:
-                section = fm.section
-                title = self._section_heading(section)
-                form.addRow(title)
-                section_keys = []
-                self._groups.append((section_keys, lambda shown, w=title: form.setRowVisible(w, shown)))
-            widget = self._create_widget(fm)
-            self._widgets[fm.key] = widget
-
-            # Label with tooltip, and the explanation under the input
-            label = QLabel(fm.label)
-            label.setObjectName("field_label")
-            label.setToolTip(fm.description)
-            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-            cell = QWidget()
-            cell_layout = QVBoxLayout(cell)
-            cell_layout.setContentsMargins(0, 0, 0, 0)
-            cell_layout.setSpacing(2)
-            cell_layout.addWidget(widget)
-            cell_layout.addWidget(self._hint(fm.description))
-
-            form.addRow(label, cell)
-            self._field_rows[fm.key] = lambda shown, w=cell: form.setRowVisible(w, shown)
-            section_keys.append(fm.key)
-
-        if footer is not None:
-            form.addRow(footer)
-
-        # Spacer at bottom
-        form.addRow(QLabel(""), QLabel(""))
-
-        scroll.setWidget(container)
-        return scroll
-
-    def _build_column_grid(self, fields: List[FieldMeta]) -> QGridLayout:
-        """One row per setting with each column's field side by side (Codex and Claude), its explanation
-        underneath and section headings between."""
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(6)
-        columns = list(dict.fromkeys(fm.column for fm in fields if fm.column))
-        rows: Dict[tuple[str, str], List[FieldMeta]] = {}
-        for fm in fields:
-            rows.setdefault((fm.section, fm.label), []).append(fm)
-
-        for index, column in enumerate(columns, start=1):
-            title = QLabel(column)
-            title.setObjectName("heading")
-            grid.addWidget(title, 0, index)
-        line = 1
-        section = None
-        section_keys: List[str] = []
-        for (row_section, label_text), row_fields in rows.items():
-            if row_section != section:
-                section = row_section
-                title = self._section_heading(section)
-                grid.addWidget(title, line, 0, 1, len(columns) + 1)
-                section_keys = []
-                self._groups.append((section_keys, title.setVisible))
-                line += 1
-            label = QLabel(label_text)
-            label.setObjectName("field_label")
-            label.setToolTip(row_fields[0].description)
-            grid.addWidget(label, line, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            for fm in row_fields:
-                widget = self._create_widget(fm)
-                self._widgets[fm.key] = widget
-                if fm.column:
-                    grid.addWidget(widget, line, columns.index(fm.column) + 1)
-                else:
-                    grid.addWidget(widget, line, 1, 1, len(columns))
-                self._field_rows[fm.key] = widget.setVisible
-            hint = self._hint(row_fields[0].description)
-            grid.addWidget(hint, line + 1, 1, 1, len(columns))
-            keys = [fm.key for fm in row_fields]
-            section_keys.extend(keys)
-            self._groups.append((keys, label.setVisible))
-            self._groups.append((keys, hint.setVisible))
-            line += 2
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 1)
-        return grid
+    def _hint(self, text):
+        label = QLabel(text)
+        label.setObjectName("hint")
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        return label
 
     def _create_widget(self, fm: FieldMeta) -> QWidget:
         """Create the appropriate input widget for a field."""
         current = self._merged.get(fm.key)
 
         if fm.field_type == "bool":
-            w = QCheckBox()
-            w.setChecked(bool(current))
+            w = Switch()
+            w.setChecked(current is True)
             w.setToolTip(fm.description)
             return w
 
@@ -1509,7 +1607,7 @@ class SettingsWindow(QDialog):
         if fm.field_type == "text":
             w = QPlainTextEdit()
             w.setPlainText(str(current) if current not in (None, "") else "")
-            w.setFixedHeight(96)
+            w.setFixedHeight(max(96, self.fontMetrics().height() * 5))
             w.setToolTip(fm.description)
             return w
 
@@ -1521,88 +1619,60 @@ class SettingsWindow(QDialog):
         w.setToolTip(fm.description)
         return w
 
-    def _create_secret_widget(self, fm: FieldMeta) -> QWidget:
-        """Whether a key is stored (never the key), a field for a new one and a Remove button.
-
-        Changes reach the credential store on Save; nothing here is written to config.json."""
+    def _create_secret_widget(self, fm):
+        from jarvis import api_connection
         container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        status = QLabel()
-        edit = QLineEdit()
+        line = QHBoxLayout(container)
+        line.setContentsMargins(0, 0, 0, 0)
+        status, edit, store, remove = QLabel(), QLineEdit(), QPushButton("Store key"), QPushButton("Remove")
         edit.setEchoMode(QLineEdit.EchoMode.Password)
-        remove = QPushButton("Remove")
-        layout.addWidget(status)
-        layout.addWidget(edit, stretch=1)
-        layout.addWidget(remove)
-        container._status, container._edit, container._remove = status, edit, remove
-        if fm.key == "api_key":
-            from jarvis import api_connection
-            address = self._widgets["api_base_url"]
-            container._stored = bool(api_connection.read_key(address.text().strip()))
-        else:
-            container._stored = credentials.has_secret(fm.key)
-        container._remove_pending = False
+        edit.setPlaceholderText("Enter a key")
+        for control in (status, edit, store, remove):
+            line.addWidget(control, int(control is edit))
+        container._edit, container._status = edit, status
+        container._store, container._remove = store, remove
 
-        def refresh() -> None:
-            stored = container._stored and not container._remove_pending
-            status.setText("Stored" if stored else ("Removed on save" if container._remove_pending
-                                                   else "Not set"))
-            set_role(status, "status-success" if stored else
-                     "status-warning" if container._remove_pending else "status-muted")
-            edit.setPlaceholderText("Enter a new key to replace it" if stored else "Enter a key to store it")
-            remove.setEnabled(stored)
-
-        def remove_key() -> None:
-            container._remove_pending = True
+        def refresh(*_):
             edit.clear()
-            refresh()
+            stored = (bool(api_connection.read_key(self._current("api_base_url"))) if fm.key == "api_key"
+                      else credentials.has_secret(fm.key))
+            status.setText("Stored" if stored else "Not set")
+            set_role(status, "status-success" if stored else "status-muted")
+            remove.setEnabled(stored)
+            store.setEnabled(False)
+
+        def change(deleting):
+            text = edit.text().strip()
+            if deleting and QMessageBox.question(
+                self, "Remove key?", "Delete the stored key for this connection?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            if fm.key == "api_key":
+                address = self._current("api_base_url")
+                if not deleting and (not api_connection.base_address(address) or not api_connection.valid_key(text)
+                                     or address != self._merged.get("api_base_url")):
+                    self._error(fm.key, "Check the address and enter a valid key.")
+                    return
+                ok = api_connection.remove_key() if deleting else api_connection.store_key(address, text)
+            else:
+                ok = credentials.delete_secret(fm.key) if deleting else credentials.set_secret(fm.key, text)
+            if ok:
+                refresh()
+                self._error(fm.key, "")
+                self._restart_keys.add(fm.key)
+                self._refresh_visibility()
+            else:
+                self._error(fm.key, "Could not update the credential store. Check that it is unlocked.")
 
         if fm.key == "api_key":
-            def address_changed(value):
-                # A typed replacement belongs only to the address shown when it was entered.
-                edit.clear()
-                container._stored = bool(api_connection.read_key(value.strip()))
-                refresh()
-
-            address.textChanged.connect(address_changed)
-
-        remove.clicked.connect(remove_key)
+            self._widgets["api_base_url"].textChanged.connect(refresh)
+        edit.textChanged.connect(lambda value: store.setEnabled(bool(value.strip())))
+        store.clicked.connect(lambda: change(False))
+        remove.clicked.connect(lambda: change(True))
         container._refresh = refresh
         refresh()
-        container.setToolTip(fm.description)
         return container
-
-    def _apply_secret_changes(self) -> List[str]:
-        """Store new keys and remove the ones marked for removal. Returns the labels that failed."""
-        failed = []
-        for fm in FIELD_METADATA:
-            if fm.field_type != "secret":
-                continue
-            w = self._widgets[fm.key]
-            text = w._edit.text().strip()
-            if fm.key == "api_key":
-                from jarvis import api_connection
-                if text:
-                    ok = api_connection.store_key(self._widgets["api_base_url"].text().strip(), text)
-                elif w._remove_pending:
-                    ok = api_connection.remove_key()
-                else:
-                    continue
-            elif text:
-                ok = credentials.set_secret(fm.key, text)
-            elif w._remove_pending:
-                ok = credentials.delete_secret(fm.key)
-            else:
-                continue
-            if ok:
-                w._stored, w._remove_pending = bool(text), False
-                w._edit.clear()
-                w._refresh()
-            else:
-                failed.append(fm.label)
-        return failed
 
     def _create_nullable_int(self, fm: FieldMeta, current: Any) -> QWidget:
         """Create a combo + spinbox for an int field that can be None."""
@@ -1761,7 +1831,7 @@ class SettingsWindow(QDialog):
         layout.addWidget(self._voice_status_label)
         self._voice_hint_label = QLabel(
             "Enrol by running  python scripts/enrol_voice.py  and reading the prompts aloud. "
-            "The voiceprint stays on this PC next to config.json and is never sent anywhere."
+            "The voiceprint stays on this computer next to config.json and is never sent anywhere."
         )
         self._voice_hint_label.setWordWrap(True)
         self._voice_hint_label.setObjectName("hint")
@@ -1806,60 +1876,285 @@ class SettingsWindow(QDialog):
             self._widgets["windows_tools_enabled"].isChecked(),
         )))
 
-    # -- Visibility: advanced settings and rows that depend on other fields --
+    def _wire_inputs(self):
+        for fm in self._fields:
+            w = self._widgets[fm.key]
+            save = partial(self._edit, fm)
+            if fm.key == "reply_mode":
+                w.currentIndexChanged.connect(self._refresh_visibility)
+            elif fm.field_type == "bool":
+                w.toggled.connect(save)
+            elif fm.field_type in ("choice", "device"):
+                w.currentIndexChanged.connect(save)
+            elif fm.field_type in ("float", "int"):
+                spin = getattr(w, "_spin", w)
+                spin.setKeyboardTracking(False)
+                spin.valueChanged.connect(save)
+                if hasattr(w, "_check"):
+                    w._check.toggled.connect(save)
+            elif fm.field_type == "str":
+                w.editingFinished.connect(save)
+            elif fm.field_type == "text":
+                w.setProperty("setting", fm.key)
+                w.installEventFilter(self)
+                w.setTabChangesFocus(True)
+            elif fm.field_type == "list":
+                model = w._list_widget.model()
+                model.rowsInserted.connect(save)
+                model.rowsRemoved.connect(save)
+                model.dataChanged.connect(save)
+        for key in ("tts_enabled", "tts_engine", "tts_piper_voice", "tts_piper_model_path"):
+            widget = self._widgets[key]
+            signal = (getattr(widget, "toggled", None) or getattr(widget, "currentIndexChanged", None)
+                      or getattr(widget, "textChanged", None))
+            signal.connect(self.voice_panel.refresh)
+        self.voice_panel.refresh()
 
-    def _on_show_advanced(self, shown: bool) -> None:
-        self._show_advanced = bool(shown)
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.FocusOut and isinstance(widget, QPlainTextEdit):
+            self._edit(self._field_by_key[widget.property("setting")])
+        if widget is self.search and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Down and self.results.count():
+                self.results.setFocus()
+                return True
+            if event.key() == Qt.Key.Key_Escape and self.search.text():
+                self.search.clear()
+                return True
+        return super().eventFilter(widget, event)
+
+    def _search(self, text):
+        terms = text.casefold().split()
+        self._sidebar.setVisible(not terms)
+        self.results.setVisible(bool(terms))
+        self.results.clear()
+        if not terms:
+            return
+        entries = []
+        for fm in self._fields:
+            name = fm.label
+            if fm.column:
+                name += " · " + PROVIDERS[fm.column]
+            elif fm.section in PROVIDERS.values():
+                name = fm.section + " · " + name
+            entries.append((fm.key, name, " ".join((fm.description, fm.section, fm.key.replace("_", " "),
+                                                     SEARCH_ALIASES.get(fm.key, "")))))
+        entries.extend((key, key, "") for key in self._special)
+        for key, name, detail in entries:
+            if all(term in (name + " " + detail).casefold() for term in terms):
+                item = QListWidgetItem(name)
+                item.setData(Qt.ItemDataRole.UserRole, key)
+                self.results.addItem(item)
+        if self.results.count():
+            self.results.setCurrentRow(0)
+        else:
+            item = QListWidgetItem("No matching settings")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.results.addItem(item)
+
+    def _open_result(self, item):
+        if not item:
+            return
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if not key:
+            return
+        self.search.clear()
+        if key in self._special:
+            category, widget = self._special[key]
+        else:
+            fm = self._field_by_key[key]
+            category, widget = fm.category, self._widgets[key]
+            if category == "assistant" and fm.section in (*PROVIDERS.values(), "Local"):
+                mode = fm.key.partition("_")[0]
+                combo = self._widgets["reply_mode"]
+                combo.setCurrentIndex(combo.findData(mode if mode in PROVIDERS else "local"))
+            if key in self._more:
+                self._more[key].setChecked(True)
+            # Revealing a conditional row must never turn its parent feature on.
+            self._reveal = key
+        self._sidebar.setCurrentItem(self._page_items[category])
         self._refresh_visibility()
+        target = getattr(widget, "_edit", getattr(widget, "_list_widget", widget))
+        target.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        page = self._pages.currentWidget()
+        QTimer.singleShot(0, lambda: page.ensureWidgetVisible(widget, 8, 48))
 
-    def _current(self, key: str) -> Any:
-        """A field's value as the window shows it now, or the saved value for a key without a row."""
+    def _current(self, key):
         fm = self._field_by_key.get(key)
         if fm is not None and key in self._widgets:
             return self._get_value(fm)
         return self._merged.get(key)
 
-    def _field_shown(self, fm: FieldMeta) -> bool:
-        if fm.advanced and not self._show_advanced:
+    def _eligible(self, fm):
+        if fm.key == self._reveal:
+            return True
+        if fm.section == "Local" and self._current("reply_mode") != "local":
             return False
         return fm.shown_when is None or bool(fm.shown_when(self._current))
 
-    def _refresh_visibility(self, *_args) -> None:
-        shown = {fm.key: self._field_shown(fm) for fm in self._fields}
-        for key, show in self._field_rows.items():
-            show(shown.get(key, True))
-        for keys, show in self._groups:
-            show(any(shown.get(key, True) for key in keys))
-        advanced_item = self._page_items.get(ADVANCED_CATEGORY)
-        if advanced_item is not None:
-            advanced_item.setHidden(not self._show_advanced)
-            if advanced_item.isHidden() and self._sidebar.currentItem() is advanced_item:
-                self._sidebar.setCurrentRow(0)
+    def is_field_shown(self, key):
+        return key in self._rows and not self._rows[key].isHidden()
 
-    def is_field_shown(self, key: str) -> bool:
-        """Whether the field's row is shown on its page with the window's current values."""
-        fm = self._field_by_key.get(key)
-        return fm is not None and key in self._widgets and self._field_shown(fm)
+    def visible_pages(self):
+        return [item.text() for item in self._page_items.values() if not item.isHidden()]
 
-    def visible_pages(self) -> List[str]:
-        """The sidebar entries currently listed, in order."""
-        items = (self._sidebar.item(row) for row in range(self._sidebar.count()))
-        return [item.text() for item in items if not item.isHidden()]
+    def _refresh_visibility(self, *_):
+        if self._writing or not hasattr(self, "use_provider"):
+            return
+        if self.sender() is self._widgets.get("reply_mode"):
+            self._reveal = None
+        for fm in self._fields:
+            show = self._eligible(fm) and (fm.key not in self._more or self._more[fm.key].isChecked())
+            self._rows[fm.key].setVisible(show)
+        for group, fields in self._groups:
+            group.setVisible(any(self._eligible(fm) for fm in fields))
+        chosen = self._current("reply_mode")
+        allowed = chosen == "local" or self._current(f"{chosen}_enabled") is True
+        current = self._merged.get("reply_mode", "local")
+        if current != "local" and self._merged.get(f"{current}_enabled") is not True:
+            current = "local"
+        label = PROVIDERS.get(chosen, "Local")
+        self.active.setText("Selected for replies · " + PROVIDERS.get(current, "Local"))
+        self.use_provider.setText("Use " + label)
+        self.use_provider.setVisible(chosen != current)
+        self.use_provider.setEnabled(allowed and chosen != current)
+        self.notice.setVisible(self._running and bool(self._restart_keys))
 
-    def set_show_advanced(self, shown: bool) -> None:
-        self._advanced_toggle.setChecked(shown)
+    def _activate_provider(self):
+        mode = self._current("reply_mode")
+        if mode == "local" or self._merged.get(f"{mode}_enabled") is True:
+            self._commit({"reply_mode": mode}, "reply_mode")
 
-    def grid_row(self, key: str) -> int:
-        """The grid row a field in a column page sits on."""
-        widget = self._widgets[key]
-        grid = widget.parentWidget().layout()
-        for index in range(grid.count()):
-            item = grid.itemAt(index)
-            if isinstance(item.layout(), QGridLayout):
-                grid = item.layout()
-                break
-        row, _column, _rows, _columns = grid.getItemPosition(grid.indexOf(widget))
-        return row
+    def _error(self, key, text):
+        if key in self._errors:
+            self._errors[key].setText(text)
+            self._errors[key].setVisible(bool(text))
+            self._widgets[key].setAccessibleDescription(text or self._field_by_key[key].description)
+        elif text:
+            QMessageBox.warning(self, "Settings", text)
+
+    def _restore(self, key, value):
+        if key not in self._field_by_key:
+            return
+        self._writing = True
+        try:
+            fm = self._field_by_key[key]
+            self._set_widget_value(fm, value)
+            self._display[key] = self._get_value(fm)
+        finally:
+            self._writing = False
+
+    def _sync_external(self):
+        if self._writing or not self.isVisible():
+            return
+        data = _load_json(self._config_path)
+        refreshed = False
+        for fm in self._fields:
+            key = fm.key
+            if fm.field_type == "secret":
+                continue
+            value = data.get(key, self._defaults.get(key))
+            if value == self._merged.get(key):
+                continue
+            if key == "reply_mode" and self._current(key) != self._merged[key]:
+                self._merged[key] = value
+            elif not self._widgets[key].hasFocus() and self._get_value(fm) == self._display[key]:
+                self._merged[key] = value
+                self._restore(key, value)
+            else:
+                continue
+            refreshed = True
+        if refreshed:
+            self._refresh_visibility()
+
+    def _edit(self, fm, *_):
+        if self._writing:
+            return
+        key = fm.key
+        value = self._get_value(fm)
+        self._error(key, "")
+        if value == self._display.get(key):
+            return
+        problem = validate_field(fm, value)
+        if problem:
+            self._error(key, problem)
+            return
+        if key.startswith(("smarthome_ha_", "smarthome_mqtt_")):
+            self._save_connection(key)
+            return
+        if fm.column and (value is True or (fm.field_type == "int" and value > self._display[key])):
+            if QMessageBox.question(
+                self, "Share with " + PROVIDERS[fm.column] + "?",
+                fm.description + "\n\nAllow this for future requests?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
+                self._restore(key, self._merged[key])
+                return
+        changes = {key: value}
+        if key == f"{self._merged['reply_mode']}_enabled" and not value:
+            changes["reply_mode"] = "local"
+        self._commit(changes, key)
+
+    def _save_connection(self, key):
+        prefix = "smarthome_ha_" if key.startswith("smarthome_ha_") else "smarthome_mqtt_"
+        page = self.smart_home_page
+        pending = page.connection_problem(prefix)
+        fields = [f for f in self._fields if f.key.startswith(prefix)]
+        changes = {f.key: self._current(f.key) for f in fields if self._current(f.key) != self._display[f.key]}
+        for fm in fields:
+            self._error(fm.key, "")
+        if pending:
+            self._error(key, pending)
+        elif changes and self._commit(changes, key):
+            page.update_saved_connection(prefix)
+
+    def _commit(self, changes, key):
+        from desktop_app.themes import set_appearance
+        updates = {k: self._defaults[k] if k in self._defaults and _is_default_value(v, self._defaults[k]) else v
+                   for k, v in changes.items()}
+        expected = {k: self._merged.get(k) for k in updates}
+        if key == "reply_mode" and updates[key] != "local":
+            expected[f"{updates[key]}_enabled"] = True
+        if not update_config_values(updates, self._config_path, expected=expected, defaults=self._defaults):
+            latest = _load_json(self._config_path)
+            for k in changes:
+                self._merged[k] = latest.get(k, self._defaults.get(k))
+                self._restore(k, self._merged[k])
+            self._error(key, "Could not save. Check the latest value and try again.")
+            self._refresh_visibility()
+            return False
+        self._merged.update(updates)
+        for k, v in updates.items():
+            if k in self._field_by_key:
+                self._display[k] = self._current(k)
+                self._error(k, "")
+            if needs_restart(k) and v != self._startup.get(k):
+                self._restart_keys.add(k)
+            else:
+                self._restart_keys.discard(k)
+        if "appearance" in updates:
+            set_appearance(updates["appearance"])
+        self.setting_changed.emit(updates)
+        self._refresh_visibility()
+        return True
+
+    def _on_reset(self):
+        if QMessageBox.question(
+            self, "Reset to defaults?",
+            "Reset these settings and remove configured MCP servers? This also resets sharing permissions. "
+            "Connected accounts, stored keys, history and files are kept.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        changes = {f.key: self._defaults[f.key] for f in self._fields
+                   if f.field_type != "secret" and f.key in self._defaults}
+        changes["mcps"] = {}
+        if not self._commit(changes, "reset"):
+            return
+        for fm in self._fields:
+            self._restore(fm.key, self._defaults.get(fm.key))
+        self._mcp_configs = {}
+        self._refresh_mcp_list()
+        self._refresh_visibility()
 
     def _build_accounts_page(self) -> QWidget:
         """The connected calendars and mailboxes and the ways to add one (``accounts_page.py``)."""
@@ -1872,10 +2167,18 @@ class SettingsWindow(QDialog):
         """The Home Assistant token, MQTT password, Test buttons and device list (``smart_home_page.py``)."""
         from desktop_app.smart_home_page import SmartHomePage
         self.smart_home_page = SmartHomePage(self._current, dict(self._merged))
+        self.smart_home_page.test_passed.connect(self._save_connection)
+        self.smart_home_page.devices_changed.connect(self._save_devices)
         return self.smart_home_page
 
+    def _save_devices(self):
+        values = {}
+        self.smart_home_page.apply(values)
+        changed = {key: list(values.get(key, [])) for key in ("smarthome_mqtt_hidden", "smarthome_confirm_devices")}
+        self._commit(changed, "smarthome_enabled")
+
     def done(self, result: int) -> None:
-        """Closing (Save, Cancel or the title bar) stops a sign-in still waiting in the browser."""
+        """Closing the window stops a sign-in still waiting in the browser."""
         page = getattr(self, "accounts_page", None)
         if page is not None:
             page.shutdown()
@@ -1883,12 +2186,12 @@ class SettingsWindow(QDialog):
 
     def _on_accounts_changed(self) -> None:
         """An account was added or removed: show the calendar and email switches as the file now has them."""
-        self.accounts_changed = True
+        self._restart_keys.add("accounts")
         written = _load_json(self._config_path) or {}
         for key in ("calendar_enabled", "email_enabled"):
             value = written.get(key, self._defaults.get(key)) is True
             self._merged[key] = value
-            self._initial_values[key] = value
+            self._display[key] = value
             widget = self._widgets.get(key)
             if widget is not None:
                 widget.setChecked(value)
@@ -1896,13 +2199,9 @@ class SettingsWindow(QDialog):
 
     def _build_mcp_page(self) -> QWidget:
         """Build the MCP servers management page."""
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(0, 8, 0, 10)
         layout.setSpacing(12)
 
         # Header
@@ -1916,7 +2215,7 @@ class SettingsWindow(QDialog):
 
         # Server list
         self._mcp_list = QListWidget()
-        self._mcp_list.setMinimumHeight(180)
+        self._mcp_list.setMinimumHeight(115)
         self._mcp_list.setMaximumHeight(300)
         layout.addWidget(self._mcp_list)
 
@@ -1960,8 +2259,7 @@ class SettingsWindow(QDialog):
         self._refresh_mcp_list()
 
         layout.addStretch()
-        scroll.setWidget(container)
-        return scroll
+        return container
 
     def _refresh_mcp_list(self) -> None:
         """Refresh the MCP server list widget from the in-memory dict."""
@@ -1995,13 +2293,18 @@ class SettingsWindow(QDialog):
             f"<b>Env vars:</b> {env_keys}"
         )
 
+    def _save_servers(self):
+        self._commit({"mcps": dict(self._mcp_configs)}, "mcps")
+        self._mcp_configs = dict(self._merged["mcps"])
+        self._refresh_mcp_list()
+
     def _on_mcp_add_catalogue(self) -> None:
         """Show a dialog to pick from the curated catalogue."""
         dlg = _MCPCatalogueDialog(self._mcp_configs, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             for entry, extra_env in dlg.selected_entries_with_env():
                 self._mcp_configs[entry.name] = entry.to_config(extra_env=extra_env)
-            self._refresh_mcp_list()
+            self._save_servers()
 
     def _on_mcp_add_custom(self) -> None:
         """Show a dialog to manually add an MCP server."""
@@ -2010,7 +2313,7 @@ class SettingsWindow(QDialog):
             name, cfg = dlg.get_result()
             if name:
                 self._mcp_configs[name] = cfg
-                self._refresh_mcp_list()
+                self._save_servers()
 
     def _on_mcp_edit(self) -> None:
         """Edit the selected MCP server."""
@@ -2026,7 +2329,7 @@ class SettingsWindow(QDialog):
                 if new_name != name:
                     del self._mcp_configs[name]
                 self._mcp_configs[new_name] = new_cfg
-                self._refresh_mcp_list()
+                self._save_servers()
 
     def _on_mcp_remove(self) -> None:
         """Remove the selected MCP server."""
@@ -2042,7 +2345,7 @@ class SettingsWindow(QDialog):
         )
         if reply == QMessageBox.StandardButton.Yes:
             del self._mcp_configs[name]
-            self._refresh_mcp_list()
+            self._save_servers()
 
     # -- Value extraction ---------------------------------------------------
 
@@ -2092,132 +2395,6 @@ class SettingsWindow(QDialog):
             return None
         return text
 
-    # -- Actions ------------------------------------------------------------
-
-    def _on_save(self) -> None:
-        """Collect values from widgets and save to config.json."""
-        # A required text field left blank (the wake word) is refused before anything is written.
-        blank = [fm for fm in self._fields if fm.required and fm.field_type == "str"
-                 and not self._widgets[fm.key].text().strip()]
-        if blank:
-            item = self._page_items.get(blank[0].category)
-            if item is not None:
-                self._sidebar.setCurrentItem(item)
-            debug_log(f"settings not saved: {blank[0].key} is blank", "settings")
-            QMessageBox.warning(self, "Settings not saved",
-                                f"{blank[0].label} cannot be empty. Enter a value, then save again.")
-            return
-
-        from jarvis import api_connection
-        address = self._widgets["api_base_url"].text().strip()
-        new_key = self._widgets["api_key"]._edit.text().strip()
-        if (address or new_key) and not api_connection.base_address(address):
-            self._sidebar.setCurrentItem(self._page_items["api"])
-            QMessageBox.warning(self, "Settings not saved",
-                                "Enter a valid HTTPS API base address without credentials, a query or a fragment. "
-                                "HTTP is allowed only on loopback.")
-            return
-        if new_key and not api_connection.valid_key(new_key):
-            QMessageBox.warning(self, "Settings not saved", "Enter a valid API key.")
-            return
-
-        # Smart home connection settings are saved only once a test with those values has passed.
-        smart_home = getattr(self, "smart_home_page", None)
-        untested = smart_home.save_problem() if smart_home is not None else None
-        if untested:
-            item = self._page_items.get(SMART_HOME_CATEGORY)
-            if item is not None:
-                self._sidebar.setCurrentItem(item)
-            debug_log("settings not saved: smart home connection untested", "settings")
-            QMessageBox.warning(self, "Settings not saved", untested)
-            return
-
-        # Start from the file as it is now (keys the UI does not show, and values written while the
-        # window was open by voice or the tray), and apply only the fields the user changed.
-        config = _load_json(self._config_path) or {}
-        self.changed_values = {}
-        failed_secrets = self._apply_secret_changes()
-
-        for fm in self._fields:
-            if fm.field_type == "secret":
-                # API keys never go into config.json (see _apply_secret_changes); one that could not
-                # move to the store stays where it is rather than being lost.
-                if fm.key == "api_key":
-                    config.pop(fm.key, None)
-                else:
-                    credentials.drop_stored_plaintext(config, fm.key)
-                continue
-            val = self._get_value(fm)
-            if fm.key in self._initial_values and val == self._initial_values[fm.key]:
-                continue
-            self.changed_values[fm.key] = val
-            default_val = self._defaults.get(fm.key)
-
-            # Only write non-default values to keep config.json clean.
-            if _is_default_value(val, default_val):
-                config.pop(fm.key, None)
-            else:
-                config[fm.key] = val
-
-        if smart_home is not None:
-            smart_home.apply(config)
-
-        if self._show_advanced:
-            config[SHOW_ADVANCED_KEY] = True
-        else:
-            config.pop(SHOW_ADVANCED_KEY, None)
-
-        # Save MCP configs (empty dict = no MCPs, omit from config)
-        if self._mcp_configs:
-            config["mcps"] = dict(self._mcp_configs)
-        else:
-            config.pop("mcps", None)
-
-        if failed_secrets:
-            QMessageBox.warning(
-                self, "Credential store",
-                "These keys could not be saved to Windows Credential Manager, so they were not saved:\n"
-                + "\n".join(failed_secrets)
-            )
-
-        if _save_json(self._config_path, config):
-            debug_log("settings saved to config.json", "settings")
-            QMessageBox.information(
-                self, "Settings saved",
-                "Settings saved. Restart Jarvis for changes to take effect."
-            )
-            self.accept()
-        else:
-            QMessageBox.warning(
-                self, "Settings not saved",
-                f"Could not save settings to:\n{self._config_path}"
-            )
-
-    def _on_reset(self) -> None:
-        """Reset all fields to defaults."""
-        reply = QMessageBox.question(
-            self, "Reset to Defaults",
-            "Reset all settings to their default values?\n\n"
-            "This will overwrite your config.json.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-
-        self._merged = dict(self._defaults)
-        self._current_config = {}
-
-        # Refresh all widgets
-        for fm in self._fields:
-            self._set_widget_value(fm, self._defaults.get(fm.key))
-
-        # Clear MCP configs
-        self._mcp_configs = {}
-        self._refresh_mcp_list()
-
-        debug_log("settings reset to defaults", "settings")
-
     def _set_widget_value(self, fm: FieldMeta, value: Any) -> None:
         """Set a widget's value from a config value."""
         w = self._widgets.get(fm.key)
@@ -2225,7 +2402,7 @@ class SettingsWindow(QDialog):
             return
 
         if fm.field_type == "bool":
-            w.setChecked(bool(value))
+            w.setChecked(value is True)
 
         elif fm.field_type == "int" and fm.nullable:
             has_val = value is not None
@@ -2256,8 +2433,6 @@ class SettingsWindow(QDialog):
 
         elif fm.field_type == "secret":
             # Reset clears typed input only; stored keys are removed with Remove.
-            w._edit.clear()
-            w._remove_pending = False
             w._refresh()
 
         elif fm.field_type == "list":

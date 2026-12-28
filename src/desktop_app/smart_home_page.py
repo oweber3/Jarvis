@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -38,6 +38,9 @@ def _guide_path() -> Optional[Path]:
 
 class SmartHomePage(QWidget):
     """``get(key)`` reads a field as the window shows it now; ``saved`` is the file's current values."""
+
+    test_passed = pyqtSignal(str)
+    devices_changed = pyqtSignal()
 
     def __init__(self, get: Callable[[str], Any], saved: Dict[str, Any], parent: Optional[QWidget] = None,
                  runner: Callable = run_in_thread):
@@ -129,10 +132,16 @@ class SmartHomePage(QWidget):
             label.setText("Saved" if stored else "Not saved")
             set_role(label, "status-success" if stored else "status-muted")
 
-    def save_problem(self) -> Optional[str]:
-        """Why the window must not save yet, or None."""
-        # Whether or not the feature is on: turning it on later must not skip the test.
-        return self.gate.problem(self._ha_key(self._get), self._mqtt_key(self._get))
+    def connection_problem(self, prefix: str) -> Optional[str]:
+        if prefix == "smarthome_ha_":
+            return self.gate.problem(self._ha_key(self._get), self.gate.saved["mqtt"])
+        return self.gate.problem(self.gate.saved["ha"], self._mqtt_key(self._get))
+
+    def update_saved_connection(self, prefix: str) -> None:
+        if prefix == "smarthome_ha_":
+            self.gate.saved["ha"] = self._ha_key(self._get)
+        else:
+            self.gate.saved["mqtt"] = self._mqtt_key(self._get)
 
     def apply(self, config: Dict[str, Any]) -> None:
         """Write the device list's hide and always-confirm choices into the config about to be saved."""
@@ -156,6 +165,7 @@ class SmartHomePage(QWidget):
             if result.ok:
                 self.gate.passed_with(key)
                 self.token.clear()
+                self.test_passed.emit("smarthome_ha_url")
             self._show(self.ha_result, result)
             self._refresh_secret_status()
 
@@ -174,6 +184,7 @@ class SmartHomePage(QWidget):
             if result.ok:
                 self.gate.passed_with(key)
                 self.password.clear()
+                self.test_passed.emit("smarthome_mqtt_host")
             self._show(self.mqtt_result, result)
             self._refresh_secret_status()
 
@@ -234,9 +245,9 @@ class SmartHomePage(QWidget):
             self.table.setCellWidget(index, 6, confirm)
         self.table.setVisible(bool(rows))
 
-    @staticmethod
-    def _toggle(values: List[str], device_id: str, on: bool) -> None:
+    def _toggle(self, values: List[str], device_id: str, on: bool) -> None:
         if on and device_id not in values:
             values.append(device_id)
         elif not on and device_id in values:
             values.remove(device_id)
+        self.devices_changed.emit()

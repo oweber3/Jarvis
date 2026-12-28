@@ -45,18 +45,18 @@ def saved(win):
 
 @pytest.mark.unit
 def test_the_page_is_listed_and_its_fields_follow_the_switch(window):
-    assert "Smart Home" in window.visible_pages()
+    assert "Connections" in window.visible_pages()
     assert not window.is_field_shown("smarthome_ha_url")
     window._widgets["smarthome_enabled"].setChecked(True)
-    assert window.is_field_shown("smarthome_ha_url") and window.is_field_shown("smarthome_share_with_cloud")
+    assert window.is_field_shown("smarthome_ha_url") and window.is_field_shown("codex_share_smarthome")
 
 
 @pytest.mark.unit
 def test_an_untested_address_is_not_saved(window, ha):
     window._widgets["smarthome_enabled"].setChecked(True)
     window._widgets["smarthome_ha_url"].setText(ha.url)
-    window._on_save()
-    assert window.warnings and "Test the Home Assistant connection" in window.warnings[-1]
+    window._widgets["smarthome_ha_url"].editingFinished.emit()
+    assert window._errors["smarthome_ha_url"].text() and "Test the Home Assistant connection" in window._errors["smarthome_ha_url"].text()
     assert "smarthome_ha_url" not in saved(window)
 
 
@@ -70,7 +70,6 @@ def test_a_passing_test_stores_the_token_and_lets_the_address_save(window, ha):
     assert "2 exposed devices" in page.ha_result.text()
     assert credentials.get_secret(HA_TOKEN_KEY) == "tok"
     assert page.token.text() == "" and page.token_status.text() == "Saved"
-    window._on_save()
     written = saved(window)
     assert written["smarthome_ha_url"] == ha.url and written["smarthome_enabled"] is True
     assert "tok" not in window.cfg_path.read_text(encoding="utf-8")
@@ -100,7 +99,6 @@ def test_the_device_list_writes_always_confirm_choices(window, ha):
     lamp = names.index("Lamp")
     assert not page.table.cellWidget(lamp, 5).isEnabled()   # Home Assistant devices are chosen with Expose
     page.table.cellWidget(lamp, 6).setChecked(True)
-    window._on_save()
     assert saved(window)["smarthome_confirm_devices"] == ["ha:light.lamp"]
 
 
@@ -119,5 +117,5 @@ def test_a_device_list_that_crashes_shows_a_message_instead(window, monkeypatch)
 @pytest.mark.unit
 def test_an_address_changed_while_smart_home_is_off_still_needs_a_test(window, ha):
     window._widgets["smarthome_ha_url"].setText(ha.url)
-    window._on_save()
-    assert window.warnings and "smarthome_ha_url" not in saved(window)
+    window._widgets["smarthome_ha_url"].editingFinished.emit()
+    assert window._errors["smarthome_ha_url"].text() and "smarthome_ha_url" not in saved(window)

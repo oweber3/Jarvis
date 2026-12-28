@@ -206,19 +206,18 @@ def test_the_window_lists_the_page_and_follows_an_added_calendar(qapp, tmp_path,
     monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: cfg)
     monkeypatch.setattr("desktop_app.settings_window.QMessageBox.information", lambda *a, **k: None)
     from desktop_app.settings_window import SettingsWindow
-    win = SettingsWindow()
+    win = SettingsWindow(running=True)
     try:
-        assert "Calendar & Email" in win.visible_pages()
-        assert not win.accounts_changed and not win._widgets["calendar_enabled"].isChecked()
+        assert "Connections" in win.visible_pages()
+        assert win.notice.isHidden() and not win._widgets["calendar_enabled"].isChecked()
         server = FakeIcsServer("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n")
         try:
             page = win.accounts_page
             page._finish(page._store.add_ics("Uni", server.url), changed=True)
         finally:
             server.stop()
-        assert win.accounts_changed and win._widgets["calendar_enabled"].isChecked()
-        assert win.is_field_shown("calendar_share_with_cloud")
-        win._on_save()
+        assert not win.notice.isHidden() and win._widgets["calendar_enabled"].isChecked()
+        assert win.is_field_shown("codex_share_calendar")
         saved = json.loads(cfg.read_text(encoding="utf-8"))
         assert saved["calendar_sources"] == [{"name": "Uni", "type": "ics"}] and saved["calendar_enabled"] is True
     finally:

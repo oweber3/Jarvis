@@ -16,7 +16,7 @@ def field(key):
 class TestFields:
     def test_personality_offers_every_builtin_and_custom_with_the_default(self):
         fm = field("personality")
-        assert fm.field_type == "choice" and fm.category == "general"
+        assert fm.field_type == "choice" and fm.category == "assistant"
         values = [value for value, _ in fm.choices]
         assert set(values) == set(BUILTIN_PERSONALITIES) | {"custom"}
         assert get_default_config()["personality"] in values
@@ -56,7 +56,9 @@ class TestWindow:
         combo.setCurrentIndex(combo.findData("custom"))
         assert win.is_field_shown("personality_custom_text")
         win._widgets["personality_custom_text"].setPlainText("Speak like a calm\nship's captain.")
-        win._on_save()
+        from PyQt6.QtCore import QCoreApplication, QEvent
+        from PyQt6.QtGui import QFocusEvent
+        QCoreApplication.sendEvent(win._widgets["personality_custom_text"], QFocusEvent(QEvent.Type.FocusOut))
         saved = json.loads(cfg.read_text())
         assert saved["personality"] == "custom"
         assert saved["personality_custom_text"] == "Speak like a calm\nship's captain."
@@ -64,19 +66,18 @@ class TestWindow:
     def test_saved_text_is_shown_again_and_kept_unchanged(self, open_window):
         win, cfg = open_window({"personality": "custom", "personality_custom_text": "Line one.\nLine two."})
         assert win._widgets["personality_custom_text"].toPlainText() == "Line one.\nLine two."
-        win._on_save()
+        win._widgets["low_power_mode"].click()
         assert json.loads(cfg.read_text())["personality_custom_text"] == "Line one.\nLine two."
 
     def test_the_default_personality_is_not_written(self, open_window):
         win, cfg = open_window({"personality": "plain"})
         combo = win._widgets["personality"]
         combo.setCurrentIndex(combo.findData("butler"))
-        win._on_save()
         assert "personality" not in json.loads(cfg.read_text())
 
     def test_a_voice_switch_while_the_window_is_open_survives_saving(self, open_window):
         from jarvis.config import update_config_values
         win, cfg = open_window({})
         update_config_values({"personality": "friendly"})  # "be friendly" said while Settings is open
-        win._on_save()
+        win._widgets["low_power_mode"].click()
         assert json.loads(cfg.read_text())["personality"] == "friendly"

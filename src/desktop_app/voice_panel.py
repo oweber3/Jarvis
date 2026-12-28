@@ -54,7 +54,7 @@ class VoicePanel(QGroupBox):
         self.result_label = QLabel()
         self.result_label.setWordWrap(True)
         layout.addWidget(self.result_label)
-        privacy = QLabel("Voices run on this PC. Voice files download once from fixed addresses, are checked "
+        privacy = QLabel("Voices run on this computer. Voice files download once from fixed addresses, are checked "
                          "before use and then work offline; nothing you say is sent anywhere.")
         privacy.setObjectName("hint")
         privacy.setWordWrap(True)

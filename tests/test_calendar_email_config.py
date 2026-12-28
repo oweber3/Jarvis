@@ -49,13 +49,13 @@ def test_entries_are_validated_and_only_known_keys_kept(tmp_path, monkeypatch):
     assert cfg.codex_share_email is False  # only a real true shares
 
 
-def test_the_switches_sit_on_the_calendar_and_email_page_with_the_accounts():
+def test_the_switches_sit_in_connections_with_the_accounts():
     from desktop_app import settings_window
     fields = {field.key: field for field in settings_window.FIELD_METADATA}
     for key in ("calendar_enabled", "calendar_cache_minutes",
                 "email_enabled"):
-        assert fields[key].category == settings_window.ACCOUNTS_CATEGORY, key
-    assert (settings_window.ACCOUNTS_CATEGORY, "Calendar & Email") in settings_window.CATEGORIES
+        assert fields[key].category == "connections", key
+    assert ("connections", "Connections") in settings_window.CATEGORIES
     assert fields["codex_share_calendar"].category == "privacy"
     # The OAuth client IDs are for whoever builds Jarvis, not a setting people change.
     assert not any(key.endswith(("_oauth_client_id", "_oauth_client_secret")) for key in fields)

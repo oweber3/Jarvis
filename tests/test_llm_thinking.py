@@ -250,11 +250,11 @@ class TestSettingsWindowThinking:
         keys = [fm.key for fm in FIELD_METADATA]
         assert "llm_thinking_enabled" in keys
 
-    def test_chat_thinking_field_is_bool_on_the_models_page(self):
+    def test_chat_thinking_field_is_bool_on_the_assistant_page(self):
         from desktop_app.settings_window import FIELD_METADATA
         field = next(fm for fm in FIELD_METADATA if fm.key == "llm_thinking_enabled")
         assert field.field_type == "bool"
-        assert field.category == "models"
+        assert field.category == "assistant"
 
     def test_field_metadata_includes_intent_judge_thinking(self):
         from desktop_app.settings_window import FIELD_METADATA
@@ -272,11 +272,11 @@ class TestSettingsWindowThinking:
         keys = [fm.key for fm in FIELD_METADATA]
         assert "dictation_thinking_enabled" in keys
 
-    def test_dictation_thinking_field_is_bool_on_the_memory_page(self):
+    def test_dictation_thinking_field_is_bool_on_the_voice_page(self):
         from desktop_app.settings_window import FIELD_METADATA
         field = next(fm for fm in FIELD_METADATA if fm.key == "dictation_thinking_enabled")
         assert field.field_type == "bool"
-        assert field.category == "memory"
+        assert field.category == "voice"
 
 
 # ---------------------------------------------------------------------------

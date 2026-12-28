@@ -120,10 +120,10 @@ class TestLLMProviderFields:
                 return fm
         return None
 
-    def test_models_category_present(self):
-        """The 'AI Models' page holds the provider and its connection."""
+    def test_advanced_category_present(self):
+        """Advanced holds model server connections."""
         cat_keys = [k for k, _ in CATEGORIES]
-        assert "models" in cat_keys
+        assert "advanced" in cat_keys
 
     def test_provider_fields_present(self):
         """All eight provider-aware config keys are surfaced."""
@@ -136,17 +136,15 @@ class TestLLMProviderFields:
         missing = expected - present
         assert not missing, f"Provider fields missing from settings UI: {missing}"
 
-    def test_provider_fields_live_on_the_models_page(self):
-        """The provider connection/credential fields sit on the 'AI Models' page."""
+    def test_provider_fields_are_under_advanced_and_assistant(self):
+        """The everyday model choice is under Assistant."""
         for key in (
             "llm_provider", "llm_base_url", "llm_api_key", "llm_chat_model",
             "embedding_provider", "embedding_base_url", "embedding_api_key",
             "embedding_model",
         ):
             fm = self._field(key)
-            assert fm is not None and fm.category == "models", (
-                f"'{key}' should be on the 'models' page"
-            )
+            assert fm.category == ("assistant" if key == "llm_chat_model" else "advanced")
 
     def test_llm_provider_choices_match_config(self):
         """The provider dropdown offers exactly the values the config loader
@@ -244,10 +242,10 @@ class TestCategories:
                 f"Category '{key}' ({label}) has no fields"
             )
 
-    def test_mcps_category_exists(self):
-        """The MCP Servers category must be present in the sidebar."""
+    def test_connections_category_exists(self):
+        """Connections must be present in the sidebar."""
         cat_keys = [k for k, _ in CATEGORIES]
-        assert "mcps" in cat_keys
+        assert "connections" in cat_keys
 
 
 class TestInputDevices:
@@ -525,13 +523,13 @@ class TestWindowsControlSettings:
     """The Windows Control page exposes the routing and Windows toggles, a
     capability status panel and the confirmation policy summary."""
 
-    def test_toggles_live_on_the_general_page(self):
+    def test_toggles_live_on_the_computer_page(self):
         from desktop_app.settings_window import CATEGORIES
         assert "general" in {key for key, _ in CATEGORIES}
         for key in ("fast_commands_enabled", "windows_tools_enabled"):
             field = next((fm for fm in FIELD_METADATA if fm.key == key), None)
             assert field is not None, key
-            assert field.category == "general"
+            assert field.category == "computer"
             assert field.field_type == "bool"
 
     def test_fast_commands_label_avoids_internal_terms(self):
@@ -595,7 +593,6 @@ class TestWindowsControlPage:
         monkeypatch.setattr("desktop_app.settings_window.QMessageBox.information", lambda *a, **k: None)
         win._widgets["fast_commands_enabled"].setChecked(True)  # default
         win._widgets["windows_tools_enabled"].setChecked(False)
-        win._on_save()
         saved = json.loads(cfg.read_text())
         assert "fast_commands_enabled" not in saved
         assert saved["windows_tools_enabled"] is False
@@ -631,13 +628,17 @@ class TestSettingsWindowLook:
         secret = next(fm for fm in FIELD_METADATA if fm.field_type == "secret")
         container = window._widgets[secret.key]
         window.show()
-        container._stored, container._remove_pending = True, False
+        from jarvis import credentials
+        from PyQt6.QtWidgets import QMessageBox
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        container = window._widgets["llm_api_key"]
+        assert credentials.set_secret("llm_api_key", "stored-key")
         container._refresh()
         assert container._status.text() == "Stored"
         assert container._status.palette().windowText().color().name() == QColor(HUD_COLORS["success_light"]).name()
         container._remove.click()
-        assert container._status.text() == "Removed on save"
-        assert container._status.palette().windowText().color().name() == QColor(HUD_COLORS["warning_light"]).name()
+        assert container._status.text() == "Not set"
+        assert not container._remove.isEnabled()
 
     def test_windows_status_lines_are_plain_text(self):
         from desktop_app.settings_window import windows_status_lines
@@ -736,11 +737,9 @@ def test_speech_detector_choice_round_trips_in_advanced_speech_recognition(setti
     combo = win._widgets[field.key]
     assert combo.currentData() == "webrtc"
     _choose(combo, "silero")
-    win._on_save()
     assert load_settings().speech_detector == "silero"
     reopened, cfg, _ = settings_on(json.loads(cfg.read_text()))
     _choose(reopened._widgets[field.key], "webrtc")
-    reopened._on_save()
     assert field.key not in json.loads(cfg.read_text())
 
 
@@ -751,7 +750,6 @@ class TestOfferedEmptyChoices:
         from jarvis.config import load_settings
         win, cfg, _ = settings_on({"claude_enabled": True})
         _choose(win._widgets["claude_effort"], "")
-        win._on_save()
         assert json.loads(cfg.read_text())["claude_effort"] == ""
         assert load_settings().claude_effort == ""
 
@@ -763,7 +761,6 @@ class TestOfferedEmptyChoices:
     def test_an_empty_choice_that_is_the_default_is_left_out_of_the_file(self, settings_on, key, chosen):
         win, cfg, _ = settings_on({key: chosen})
         _choose(win._widgets[key], "")
-        win._on_save()
         assert key not in json.loads(cfg.read_text())
 
     def test_every_offered_empty_choice_saves_as_empty_text(self, settings_on):
@@ -786,15 +783,13 @@ class TestRequiredFields:
         win, cfg, warnings = settings_on({"wake_word": "friday"})
         before = cfg.read_text()
         win._widgets["wake_word"].setText(blank)
-        win._on_save()
+        win._widgets["wake_word"].editingFinished.emit()
         assert cfg.read_text() == before
-        assert len(warnings) == 1 and "Wake Word" in warnings[0] and "empty" in warnings[0]
-        assert "—" not in warnings[0]
-        assert win._sidebar.currentItem().text() == "Listening"
+        assert not warnings and "empty" in win._errors["wake_word"].text()
         assert win.result() != win.DialogCode.Accepted
 
     def test_a_new_wake_word_is_saved(self, settings_on):
         win, cfg, warnings = settings_on({})
         win._widgets["wake_word"].setText("Friday")
-        win._on_save()
+        win._widgets["wake_word"].editingFinished.emit()
         assert warnings == [] and json.loads(cfg.read_text())["wake_word"] == "Friday"

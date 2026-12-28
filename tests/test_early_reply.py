@@ -271,7 +271,7 @@ def test_only_explicit_boolean_opts_in(tmp_path, monkeypatch):
         path.write_text(json.dumps({} if value is None else {"early_cloud_requests": value}))
         assert load_settings().early_cloud_requests is (value is True)
     field = next(f for f in FIELD_METADATA if f.key == "early_cloud_requests")
-    assert field.field_type == "bool" and field.category == "general"
+    assert field.field_type == "bool" and field.category == "assistant"
     warning = field.description.lower()
     assert all(word in warning for word in ("stop", "provider", "allowance", "money"))
 

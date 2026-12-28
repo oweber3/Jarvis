@@ -102,19 +102,20 @@ def test_voice_cloning_asks_for_your_own_voice_or_consent():
 
 
 @pytest.mark.unit
-def test_preview_speaks_the_unsaved_choice(window_with, previews, qapp):
+def test_preview_speaks_the_chosen_voice_without_writing_again(window_with, previews, qapp):
     asked, _ = previews
     win, cfg = window_with({})
     _choose(win._widgets["tts_engine"], "kokoro")
     _choose(win._widgets["tts_kokoro_voice"], "bf_emma")
     win._widgets["tts_kokoro_speed"].setValue(1.3)
+    before = cfg.read_text()
     win.voice_panel.preview_button.click()
     _wait_for(qapp, lambda: asked and win.voice_panel.preview_button.isEnabled())
     values, text = asked[-1]
     assert (values["tts_engine"], values["tts_kokoro_voice"]) == ("kokoro", "bf_emma")
     assert values["tts_kokoro_speed"] == pytest.approx(1.3)
     assert text.strip()
-    assert "tts_engine" not in json.loads(cfg.read_text()), "previewing never saves"
+    assert cfg.read_text() == before and json.loads(before)["tts_engine"] == "kokoro"
 
 
 @pytest.mark.unit
@@ -155,7 +156,6 @@ def test_saving_a_kokoro_voice_writes_plain_keys(window_with):
     win, cfg = window_with({})
     _choose(win._widgets["tts_engine"], "kokoro")
     _choose(win._widgets["tts_kokoro_voice"], "af_heart")
-    win._on_save()
     saved = json.loads(cfg.read_text())
     assert saved["tts_engine"] == "kokoro" and saved["tts_kokoro_voice"] == "af_heart"
     assert "tts_kokoro_speed" not in saved, "an unchanged default is not written"

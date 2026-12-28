@@ -23,7 +23,7 @@ def test_an_unlisted_chat_model_is_shown_and_survives_saving(window_with):
     try:
         combo = win._widgets["ollama_chat_model"]
         assert combo.currentData() == "my-custom-model:7b"
-        win._on_save()
+        win._widgets["low_power_mode"].click()
         assert json.loads(cfg.read_text()).get("ollama_chat_model") == "my-custom-model:7b"
     finally:
         win.close()

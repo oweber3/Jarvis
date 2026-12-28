@@ -844,7 +844,7 @@ _THEME_TEMPLATE = Template("""
     }
     QPushButton#disclosure:hover { color: $text_primary; }
     QLineEdit#settingsSearch { background: $bg_primary; }
-    QWidget#settingsPage QComboBox { min-width: 0; padding: 5px 9px; }
+    QWidget#settingsPage QComboBox { padding: 5px 9px; }
     QWidget#settingsPage QSpinBox, QWidget#settingsPage QDoubleSpinBox { min-width: 68px; }
     QComboBox:focus, QPushButton:focus, QPushButton#disclosure:focus, QCheckBox:focus,
     QRadioButton:focus, QLineEdit:focus, QListWidget:focus::item:selected {

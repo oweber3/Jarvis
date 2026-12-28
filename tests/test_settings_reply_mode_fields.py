@@ -1,7 +1,7 @@
 """Reply-mode, Codex and Claude settings appear in the metadata-driven settings window."""
 import pytest
 
-from desktop_app.settings_window import CATEGORIES, FIELD_METADATA
+from desktop_app.settings_window import FIELD_METADATA, PROVIDERS, RECIPIENTS
 from jarvis.config import get_default_config
 
 MODE_KEYS = {"reply_mode", "codex_enabled", "claude_enabled"}
@@ -25,18 +25,14 @@ class TestReplyModeSettingsFields:
             if fm.key.startswith("codex_"):
                 assert "bind" not in text and "dedicated chat" not in text and "model picker" not in text
 
-    def test_the_cloud_page_holds_codex_and_claude_in_their_own_columns(self):
-        assert "cloud" in {key for key, _ in CATEGORIES}
-        assert field("reply_mode").category == "general"
+    def test_reply_controls_are_in_assistant_and_grants_in_privacy(self):
+        assert field("reply_mode").category == "assistant"
         for fm in FIELD_METADATA:
-            if fm.key == "codex_service_tier":
-                assert (fm.category, fm.column) == ("cloud", "")
-                assert {value for value, _ in fm.choices} == {"", "priority"}
-                assert "more of your codex allowance" in fm.description.lower()
-            elif fm.key.startswith("codex_"):
-                assert (fm.category, fm.column) == ("cloud", "Codex"), fm.key
-            elif fm.key.startswith("claude_"):
-                assert (fm.category, fm.column) == ("cloud", "Claude"), fm.key
+            if fm.key.split("_")[0] in PROVIDERS:
+                assert fm.category == ("privacy" if fm.column else "assistant")
+        speed = field("codex_service_tier")
+        assert {value for value, _ in speed.choices} == {"", "priority"}
+        assert "more of your chatgpt allowance" in speed.description.lower()
 
     def test_all_reply_modes_are_offered(self):
         fm = field("reply_mode")
@@ -85,14 +81,14 @@ def open_window(qapp, tmp_path, monkeypatch):
 
 @pytest.mark.unit
 class TestSaveKeepsChangesMadeElsewhere:
-    """Voice and the tray write settings while the window is open; Save writes only what the user changed."""
+    """Edits from elsewhere survive an unrelated change."""
 
     def test_a_voice_switch_to_local_survives_saving_settings(self, open_window):
         import json
         from jarvis.config import update_config_values
         win, cfg = open_window
         update_config_values({"reply_mode": "local", "activity_log_paused": True})  # "go local", tray pause
-        win._on_save()
+        win._widgets["low_power_mode"].click()
         saved = json.loads(cfg.read_text())
         assert saved.get("reply_mode", "local") == "local"
         assert saved.get("activity_log_paused") is True
@@ -104,7 +100,8 @@ class TestSaveKeepsChangesMadeElsewhere:
         combo = win._widgets["reply_mode"]
         combo = combo if isinstance(combo, QComboBox) else combo.findChild(QComboBox)
         combo.setCurrentIndex(combo.findData("codex"))
-        win._on_save()
+        win._widgets["codex_enabled"].click()
+        win.use_provider.click()
         assert json.loads(cfg.read_text())["reply_mode"] == "codex"
 
 
@@ -135,7 +132,7 @@ class TestBridgeModelSelectors:
         win = SettingsWindow()
         try:
             assert win._widgets[key].currentData() == custom
-            win._on_save()
+            win._widgets["low_power_mode"].click()
             assert json.loads(cfg.read_text()).get(key) == custom
         finally:
             win.close()
@@ -158,7 +155,9 @@ def test_api_key_is_masked_bound_to_the_address_replaced_and_removed(open_window
     key = window._widgets["api_key"]
     assert key._edit.echoMode() == QLineEdit.EchoMode.Password
     key._edit.setText(FAKE_KEY)
-    window._on_save()
+    for name in ("api_base_url", "api_model", "api_display_name"):
+        window._widgets[name].editingFinished.emit()
+    key._store.click()
     assert FAKE_KEY not in path.read_text() and "api_key" not in path.read_text()
     cfg = load_settings()
     assert cfg.api_enabled and cfg.api_model == "test/model" and FAKE_KEY not in repr(cfg)
@@ -171,25 +170,24 @@ def test_api_key_is_masked_bound_to_the_address_replaced_and_removed(open_window
     assert not key._edit.text() and key._status.text() != "Stored"
     assert not api_connection.read_key("https://other.invalid")
     key._edit.setText("replacement")
-    second._on_save()
+    second._widgets["api_base_url"].editingFinished.emit()
+    key._store.click()
     assert not api_connection.read_key(address)
     assert api_connection.read_key("https://other.invalid") == "replacement"
     third = SettingsWindow()
+    from PyQt6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     third._widgets["api_key"]._remove.click()
-    third._on_save()
     assert not api_connection.read_key("https://other.invalid")
 
 
 @pytest.mark.unit
-def test_shared_switches_name_the_recipient_for_each_mode():
-    switches = [fm for fm in FIELD_METADATA if fm.key.endswith("_share_with_cloud")]
-    assert len(switches) == 5
-    for fm in switches:
-        for term in ("Codex", "OpenAI", "Claude", "Anthropic", "API mode", "provider"):
-            assert term in fm.description, fm.key
-    description = field("api_enabled").description.lower()
-    for term in ("already", "calendar", "email", "documents", "activity log", "smart home", "provider"):
-        assert term in description
+@pytest.mark.parametrize("mode", PROVIDERS)
+@pytest.mark.parametrize("source", ["calendar", "email", "document_search", "activity_log", "smarthome"])
+def test_private_source_switch_names_the_recipient(mode, source):
+    control = field(f"{mode}_share_{source}")
+    assert control.column == mode
+    assert RECIPIENTS[mode] in control.description
 
 
 @pytest.mark.unit
@@ -203,12 +201,10 @@ def test_api_effort_defaults_to_provider_and_round_trips(open_window):
         "Provider default", "None", "Minimal", "Low", "Medium", "High"]
     assert load_settings().api_reasoning_effort == ""
     choice.setCurrentIndex(choice.findData("none"))
-    window._on_save()
     assert load_settings().api_reasoning_effort == "none"
     second = SettingsWindow()
     assert second._widgets["api_reasoning_effort"].currentText() == "None"
     second._widgets["api_reasoning_effort"].setCurrentIndex(0)
-    second._on_save()
     assert load_settings().api_reasoning_effort == ""
 
 
@@ -220,8 +216,8 @@ def test_memory_disclosure_names_the_recipient_and_all_three_sources(mode, provi
         assert phrase in row.description.lower()
 
 
-def test_shared_cloud_memory_hint_identifies_both_columns(open_window):
+def test_shared_cloud_memory_hint_identifies_all_columns(open_window):
     from PyQt6.QtWidgets import QLabel
     window, _ = open_window
-    hints = [label.text() for label in window.findChildren(QLabel) if "diary summaries" in label.text()]
-    assert any("OpenAI" in hint and "Anthropic" in hint for hint in hints)
+    hints = [label.text() for label in window.findChildren(QLabel) if "OpenAI" in label.text()]
+    assert any("API" in hint and "Anthropic" in hint for hint in hints)
