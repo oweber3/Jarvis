@@ -35,6 +35,29 @@ def _run(runner, req, call_id="c1"):
     return runner.execute(req.id, call_id, envelope, THREAD, TURN, None, "en", True, "delete the draft")
 
 
+def test_unknown_action_is_reported_to_the_model_and_never_repeated():
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    calls = []
+
+    def execute(*args, **kwargs):
+        calls.append(args[3])
+        return unknown_outcome()
+
+    broker, store = Broker(limits=BrokerLimits()), ConfirmationStore()
+    req = _active(broker)
+    runner = ToolCallRunner(broker, store, execute, cfg=None)
+    data, question, images = _run(runner, req)
+    assert data["status"] == "uncertain" and question is None and not images
+    assert "may still complete" in data["text"] and "Do not repeat" in data["text"]
+    assert _run(runner, req, "c2")[0]["status"] == "uncertain"
+    alternative = {"request_id": req.id, "tool_name": "deleteFile", "arguments": {"path": "./draft.txt"}}
+    assert runner.execute(req.id, "c3", alternative, THREAD, TURN, None, "en", True, "")[0]["status"] == "uncertain"
+    assert calls == [{"path": "draft.txt"}]
+    delivered = broker.finish_turn(req.id, TURN, "completed", answer=("completed", "I deleted the draft."))
+    assert delivered.deliver and delivered.reply == unknown_outcome().reply_text
+
+
 def test_a_confirmation_for_a_live_request_waits_for_the_user():
     broker, store = Broker(limits=BrokerLimits()), ConfirmationStore()
     req = _active(broker)

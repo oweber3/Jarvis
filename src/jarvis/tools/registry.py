@@ -33,7 +33,7 @@ from ..config import Settings
 from ..debug import debug_log
 from ..routines.definitions import NEVER_STEPS
 from ..routines.journal import get_journal
-from .step_log import STATUS_DECLINED, STATUS_DONE, STATUS_FAILED, STATUS_WAITING, get_step_log
+from .step_log import STATUS_DECLINED, STATUS_DONE, STATUS_FAILED, STATUS_UNKNOWN, STATUS_WAITING, get_step_log
 
 # The MCP client class, imported on first use: the ``mcp`` package (with pydantic, anyio and httpx)
 # costs about 0.3 s to import and is never used when no MCP server is configured.
@@ -728,7 +728,8 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         result = _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt,
                           redacted_text, max_retries, language, quiet or silent or policy is not None)
     if _is_known_tool(raw_name, tool_obj, cfg):
-        _step(name, STATUS_DONE if result.success else STATUS_FAILED, tool_obj, tool_args, result)
+        status = STATUS_UNKNOWN if result.outcome_unknown else (STATUS_DONE if result.success else STATUS_FAILED)
+        _step(name, status, tool_obj, tool_args, result)
     return result
 
 
@@ -786,7 +787,7 @@ def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, origi
             user_print=_user_print,
             language=language,
         )
-        if result.success:
+        if result.success and not result.outcome_unknown:
             _record(name, tool_args, tool.inputSchema)
         return result
 

@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from ....platform.windows._bounded import ActionOutcomeUnknown
 from ...base import ToolContext
-from ...types import ToolExecutionResult
+from ...types import OUTCOME_UNKNOWN_REPLY, ToolExecutionResult
 
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
@@ -40,7 +40,5 @@ def failure(message: str) -> ToolExecutionResult:
     return ToolExecutionResult(success=False, reply_text=message, error_message=message)
 
 
-def unknown_outcome(exc: ActionOutcomeUnknown) -> ToolExecutionResult:
-    # The tool has a terminal report. Marking this as a failed call would
-    # invite the planner to try the same action while it is still running.
-    return ToolExecutionResult(success=True, reply_text=str(exc))
+def unknown_outcome() -> ToolExecutionResult:
+    return ToolExecutionResult(success=False, reply_text=OUTCOME_UNKNOWN_REPLY, outcome_unknown=True)

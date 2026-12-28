@@ -182,6 +182,34 @@ def test_a_player_timeout_is_a_failure_not_a_crash(cfg, player, http, monkeypatc
     assert not result.success and "in time" in result.reply_text
 
 
+def test_a_player_worker_timeout_reports_an_unknown_outcome(cfg, http, monkeypatch):
+    import threading
+    from jarvis.platform.windows import ui_automation
+
+    release = threading.Event()
+    finished = threading.Event()
+
+    def late_play(_desktop, _target):
+        release.wait(2)
+        finished.set()
+        return am.PlayOutcome("playing")
+
+    monkeypatch.setattr(am, "installed", lambda: True)
+    monkeypatch.setattr(am, "windows_region", lambda: "US")
+    monkeypatch.setattr(am, "TOTAL_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(am, "WORKER_GRACE_SEC", 0)
+    monkeypatch.setattr(ui_automation, "with_session", lambda operation: operation(None))
+    monkeypatch.setattr(am, "play_target_with", late_play)
+    try:
+        result = run(cfg, kind="song", query="fake song")
+        assert not result.success and result.outcome_unknown
+        assert "may still complete" in result.reply_text
+        assert "Do not repeat" not in result.reply_text
+    finally:
+        release.set()
+        assert finished.wait(1)
+
+
 def test_a_control_failure_is_not_reported_as_a_timeout(cfg, player, http, monkeypatch):
     def broken(target):
         raise OSError("control went away")

@@ -102,8 +102,8 @@ class SystemSettingsTool(Tool):
                 return self._power_plan(args, context)
             if action == 'audio_output':
                 return self._audio_output(args, context)
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (ValueError, OSError, brightness.BrightnessError, power.PowerError,
                 audio_outputs.AudioOutputError) as exc:
             debug_log(f'systemSettings {action} failed ({type(exc).__name__}).', 'windows')

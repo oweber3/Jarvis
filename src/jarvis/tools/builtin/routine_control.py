@@ -213,6 +213,8 @@ class RoutineControlTool(Tool):
             user_print=context.user_print, allowed_tools=call.allowed_tools, request_ref=call.request_ref,
             original_prompt=context.redacted_text, grants=runner.approved_grants(routine, call.approval))
         text = redact(result.text)
+        if result.outcome_unknown and not result.question:
+            return ToolExecutionResult(success=False, reply_text=text, outcome_unknown=True)
         if routine.report == "results" and result.outputs:
             # A briefing: what the steps found goes to the model, which reads it out.
             text += "\n\n" + "\n\n".join(f"{label}:\n{output}" for label, output in result.outputs)

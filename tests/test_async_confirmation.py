@@ -219,6 +219,36 @@ def test_confirm_executes_exactly_once_off_the_calling_thread(dialogs, dialog_to
     assert not get_confirmation_store().has_pending()
 
 
+def test_confirmed_dialog_delivers_an_unknown_outcome_once(dialogs, dialog_tool, results, monkeypatch):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    runs = []
+
+    def run(args, context):
+        runs.append(args)
+        return unknown_outcome()
+
+    monkeypatch.setattr(dialog_tool, "run", run)
+    _call("dialogTool")
+    _request, resolve = dialogs.shown[0]
+    resolve(True)
+    resolve(True)
+    assert results.event.wait(1)
+    assert results.items == [(unknown_outcome().reply_text, None)]
+    assert runs == [{"target": "thing"}]
+
+
+@pytest.mark.parametrize(("outcome", "icon"), [(True, "✅"), (False, "❌"), (None, "⚠️")])
+def test_confirmed_voice_output_uses_the_action_outcome_icon(outcome, icon, capsys):
+    from jarvis.listening.listener import VoiceListener
+
+    heard = []
+    listener = SimpleNamespace(_speak_reply=heard.append)
+    VoiceListener._deliver_confirmed_result(listener, "Action report.", outcome)
+    assert capsys.readouterr().out.strip() == f"{icon} Action report."
+    assert heard == ["Action report."]
+
+
 def test_cancel_never_executes(dialogs, dialog_tool, results):
     _call("dialogTool")
     _, resolve = dialogs.shown[0]

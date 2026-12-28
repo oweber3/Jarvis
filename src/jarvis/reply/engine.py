@@ -1093,7 +1093,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             else:
                 # Runs on this query's own thread, never the voice listener's.
                 _exec_res = _conf_store.run_approved(_approved, db=db, cfg=cfg)
-                _reply = _exec_res.reply_text or ("Action completed." if _exec_res.success else (_exec_res.error_message or "Action failed."))
+                if _exec_res.outcome_unknown:
+                    from ..tools.types import OUTCOME_UNKNOWN_REPLY
+                    _reply = _exec_res.reply_text or OUTCOME_UNKNOWN_REPLY
+                else:
+                    _reply = _exec_res.reply_text or (
+                        "Action completed." if _exec_res.success else (_exec_res.error_message or "Action failed.")
+                    )
             return _deliver_reply(redact(_reply), redacted, cfg, tts, dialogue_memory, quiet)
         elif _conf_status == VoiceResponseStatus.NEGATIVE:
             _conf_store.clear_pending()
@@ -2136,7 +2142,21 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         print(f"    ✋ {tool_name} is waiting for your confirmation", flush=True)
         return question
 
+    def _unknown_action(tool_name: str, tool_call_id: str, result, text_mode: bool) -> str:
+        """Record the terminal result in the active calling protocol."""
+        from ..tools.types import OUTCOME_UNKNOWN_REPLY
+        message = {"tool_name": tool_name, "tool_failed": False}
+        model_text = redact(result.model_text)
+        if text_mode:
+            message.update(role="user", content=f"[Tool result: {tool_name}]\n{model_text}")
+        else:
+            message.update(role="tool", tool_call_id=tool_call_id, content=model_text)
+        messages.append(message)
+        debug_log(f"{tool_name} outcome unknown; tool execution ends", "planning")
+        return redact(result.reply_text or OUTCOME_UNKNOWN_REPLY)
+
     reply: Optional[str] = None
+    unknown_reply: Optional[str] = None
     # The latest plausible natural-language candidate. Used by the max-turns
     # digest backstop when the loop exhausts without producing a reply.
     last_candidate_reply: Optional[str] = None
@@ -2185,6 +2205,26 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         turn += 1
         debug_log(f"🔁 messages loop turn {turn}", "planning")
         print(f"  🔁 Turn {turn}/{max_turns}", flush=True)
+
+        if unknown_reply is not None:
+            # The model receives the tool result without any tool schema. Delivery
+            # uses the tool's own wording even if the model attempts another call.
+            try:
+                response = chat_with_messages(
+                    cfg=cfg, messages=messages, tools=None,
+                    timeout_sec=float(getattr(cfg, "llm_chat_timeout_sec", 45.0)),
+                    extra_options=None, thinking=getattr(cfg, "llm_thinking_enabled", False),
+                )
+                _dump_turn(
+                    session_id=_dump_session_id, turn=turn, query=text, model=cfg.llm_chat_model,
+                    messages=messages, tools_schema=None, use_text_tools=use_text_tools, response=response,
+                )
+            except RequestCancelled:
+                raise
+            except Exception as exc:
+                debug_log(f"unknown outcome acknowledgement unavailable ({type(exc).__name__})", "planning")
+            check_cancelled()
+            break
 
         # Plan-driven direct-exec. When a pre-loop action plan exists and
         # has more tool steps than tool results seen so far, resolve the
@@ -2295,6 +2335,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                             if _question:
                                 reply = _question
                                 break
+                            if _plan_result.outcome_unknown:
+                                reply = unknown_reply = _unknown_action(_name, _plan_call_id, _plan_result, True)
+                                continue
                             if _plan_result.reply_text:
                                 _plan_text = _maybe_digest_tool_result(
                                     cfg=cfg,
@@ -2666,6 +2709,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             if _question:
                 reply = _question
                 break
+            if result.outcome_unknown:
+                reply = unknown_reply = _unknown_action(tool_name, tool_call_id, result, use_text_tools)
+                continue
 
             # Handle stop tool - end conversation without response
             if result.reply_text == STOP_SIGNAL:

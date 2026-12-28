@@ -232,6 +232,18 @@ def test_failed_application_action_returns_error_not_success_template(mock_confi
     assert dispatch(route, None, mock_config, 'Open Word') == 'Application launch was refused.'
 
 
+@pytest.mark.parametrize("silent", [False, True])
+def test_unknown_action_is_spoken_even_with_a_template_or_silent_rule(mock_config, silent):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    route = FastMatch("app.open", "apps", "appControl", {"action": "open", "target": "Word"},
+                      "Opened Word.", silent=silent)
+    result = unknown_outcome()
+    reply = dispatch(route, None, mock_config, "Open Word", executor=lambda **kwargs: result)
+    assert "outcome is unknown" in reply
+    assert "do not repeat" not in reply.lower()
+
+
 def test_a_tool_that_raises_gives_an_honest_failure_and_the_turn_is_recorded(mock_config, db, dialogue_memory,
                                                                              monkeypatch):
     from jarvis.reply import engine

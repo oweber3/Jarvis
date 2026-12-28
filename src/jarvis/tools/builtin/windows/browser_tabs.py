@@ -113,8 +113,8 @@ class BrowserTabsTool(Tool):
         except ValueError as exc:
             debug_log(f'{self.name} could not act ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (OSError, TimeoutError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))

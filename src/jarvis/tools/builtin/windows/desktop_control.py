@@ -225,8 +225,8 @@ class WindowsTool(Tool):
             debug_log(f'{self.name} found several matches ({len(exc.data["candidates"])}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=json.dumps(_redact_data(exc.data), ensure_ascii=False),
                                        error_message=redact(str(exc)))
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (OSError, ValueError, TypeError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             message = redact(str(exc))
@@ -546,8 +546,8 @@ class OpenWebsiteTool(Tool):
             _remember_safely('', {**exc.data, 'application': exc.data.get('browser', '')})
             return ToolExecutionResult(success=False, reply_text=json.dumps(_redact_data(exc.data), ensure_ascii=False),
                                        error_message=redact(str(exc)))
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (OSError, ValueError, TypeError) as exc:
             debug_log(f'openWebsite failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))

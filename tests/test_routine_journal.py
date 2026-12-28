@@ -93,6 +93,19 @@ def test_failures_refusals_and_pending_confirmations_record_nothing(tools, mock_
     assert recorded() == []
 
 
+def test_an_unknown_action_is_not_saved_as_executed(tools, mock_config, monkeypatch):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+    from jarvis.tools.step_log import StepLog
+
+    steps = StepLog()
+    monkeypatch.setattr("jarvis.tools.step_log._LOG", steps)
+    tools("appControl", behaviour=lambda args: unknown_outcome())
+    call(mock_config, "appControl", {"action": "open", "target": "Fake"})
+    assert not recorded()
+    (step,) = steps.since(0)
+    assert (step.status, step.label, step.summary) == ("unknown", "App control", None)
+
+
 def test_an_approved_confirmation_is_recorded_once_it_runs(tools, mock_config):
     tools("localFiles", tiers={"delete": SafetyTier.CONFIRM_VOICE})
     call(mock_config, "localFiles", {"action": "delete", "target": "a.pdf"})

@@ -144,8 +144,8 @@ class InputControlTool(Tool):
                 _remember_clipboard('text')
                 context.user_print('📋 Clipboard updated')
                 return ToolExecutionResult(True, json.dumps({'action': 'clipboard_written', **written}))
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (ValueError, OSError) as exc:
             debug_log(f'inputControl {action} failed ({type(exc).__name__}).', 'windows')
             context.user_print('⚠️ Could not complete that input action.')

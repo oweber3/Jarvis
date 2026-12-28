@@ -104,8 +104,8 @@ class PdfNavigateTool(Tool):
                 {'file': Path(path).name, 'folder': str(Path(path).parent), 'path': path} for path in candidates]},
                 ensure_ascii=False) if candidates else None
             return ToolExecutionResult(success=False, reply_text=text, error_message=redact(str(exc)))
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (OSError, TypeError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))

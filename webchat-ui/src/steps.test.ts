@@ -33,6 +33,13 @@ describe("expandedLines", () => {
 })
 
 describe("stepTone", () => {
+  it("shows an unknown outcome with a warning and no success tick", () => {
+    const outcome = step({ status: "unknown" })
+    expect(stepEnding(outcome)).toBe("Outcome unknown")
+    expect(stepTone(outcome)).toBe("pending")
+    expect(stepsSummary([step(), outcome])).toBe("2 steps · 1 outcome unknown")
+  })
+
   it("calls a failed or refused step a problem, a waiting step pending, the rest fine", () => {
     expect(stepTone(step({ status: "done" }))).toBe("ok")
     expect(stepTone(step({ status: "failed" }))).toBe("problem")

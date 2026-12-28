@@ -128,8 +128,8 @@ class MediaControlTool(Tool):
                 )
 
             outcome = media.control(action)
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except media.MediaError as exc:
             context.user_print("⚠️ Could not reach media controls.")
             return failure(str(exc))

@@ -117,8 +117,8 @@ class SystemVolumeTool(Tool):
                 return ToolExecutionResult(
                     True, f"System audio {'muted' if state.muted else 'unmuted'}; volume {_describe(state)}"
                 )
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except audio.AudioError as exc:
             context.user_print("⚠️ Could not control the volume.")
             return failure(str(exc))

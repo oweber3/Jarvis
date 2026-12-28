@@ -250,8 +250,8 @@ class UiControlTool(Tool):
             data = {**data, 'window': window_data}
             context.user_print(f'🧭 UI Automation {action} completed.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
-        except ActionOutcomeUnknown as exc:
-            return unknown_outcome(exc)
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except PermissionError as exc:
             debug_log(f'{self.name} refused a password field.', 'safety')
             return ToolExecutionResult(success=False, reply_text=None,

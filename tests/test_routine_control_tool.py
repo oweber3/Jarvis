@@ -88,6 +88,17 @@ def test_an_unknown_action_fails_with_the_actions(mock_config):
     assert not result.success and "run" in result.error_message
 
 
+def test_a_routine_with_an_unknown_step_returns_an_unknown_outcome(tools, mock_config):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    tools("appControl", behaviour=lambda args: unknown_outcome())
+    store.load({"movie mode": {"steps": [{"tool": "appControl"}]}})
+    result = call(mock_config, action="run", name="movie mode")
+    assert not result.success and result.outcome_unknown
+    assert "appControl) unknown" in result.reply_text
+    assert "Do not repeat" in result.model_text
+
+
 def test_the_routine_report_is_the_result(tools, mock_config):
     tools("tvControl")
     store.load({"movie mode": {"steps": [{"tool": "tvControl", "args": {"action": "launch"}}]}})

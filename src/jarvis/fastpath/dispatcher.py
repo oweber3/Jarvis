@@ -100,6 +100,9 @@ def dispatch(result: FastMatch, db, cfg, text, language=None, *, executor=None, 
         # The message can carry paths or device details, so only its type is logged and none of it is said.
         debug_log(f'FAST_ROUTE {result.command_id} raised {type(exc).__name__}; reporting failure.', 'routing')
         return UNEXPECTED_FAILURE
+    if outcome.outcome_unknown:
+        from ..tools.types import OUTCOME_UNKNOWN_REPLY
+        return redact(outcome.reply_text or OUTCOME_UNKNOWN_REPLY)
     if not outcome.success:
         # A tool whose failure text carries data for the model (fenced device lists) says its short error
         # message instead.

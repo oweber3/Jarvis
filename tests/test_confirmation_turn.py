@@ -144,6 +144,67 @@ def _answer_yes(cfg, db, dialogue_memory):
                                        dialogue_memory=dialogue_memory, quiet=True)
 
 
+@pytest.mark.parametrize("route", ["native", "planner", "tool model"])
+def test_an_unknown_action_ends_tool_execution_even_if_the_model_repeats_it(
+    cfg, db, dialogue_memory, monkeypatch, route,
+):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    tool = HeldTool("fakeAction", SafetyTier.SAFE)
+    result = unknown_outcome()
+    runs = []
+
+    def run(args, context):
+        runs.append(args["target"])
+        return result
+
+    monkeypatch.setattr(tool, "run", run)
+    monkeypatch.setitem(BUILTIN_TOOLS, tool.name, tool)
+    cfg.llm_chat_model = "gemma4:e2b" if route == "planner" else "gpt-oss:20b"
+    if route == "tool model":
+        cfg.llm_chat_model, cfg.tool_model = "qwen3.5:9b", "gpt-oss:20b"
+    seen = []
+    models = []
+
+    def chat(*args, messages, tools, model=None, **kwargs):
+        models.append(model or cfg.llm_chat_model)
+        note = [m for m in messages if m.get("tool_name") == tool.name]
+        if note:
+            seen.append((note[-1]["content"], tools))
+        return _tool_call(tool.name, "draft")
+
+    reply, _ = _run(
+        cfg, db, dialogue_memory, "perform the first action and then a second one", chat=chat,
+        tools=(tool.name, "stop"),
+        plan=["fakeAction target='draft'", "fakeAction target='other'"] if route == "planner" else (),
+        resolve=(lambda *a, **k: (tool.name, {"target": "draft"})) if route == "planner" else None,
+    )
+    assert runs == ["draft"]
+    assert len(seen) == 1 and seen[0][1] is None
+    assert "may still complete" in seen[0][0] and "Do not repeat" in seen[0][0]
+    assert reply == result.reply_text
+    if route == "tool model":
+        assert models == [cfg.tool_model, cfg.llm_chat_model]
+
+
+def test_confirmed_action_reports_the_unknown_outcome_once(held_tool, cfg, db, dialogue_memory, monkeypatch):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    result = unknown_outcome()
+    runs = []
+
+    def run(args, context):
+        runs.append(args["target"])
+        return result
+
+    monkeypatch.setattr(held_tool, "run", run)
+    cfg.llm_chat_model = "gpt-oss:20b"
+    _run(cfg, db, dialogue_memory, "delete the draft", chat=[_tool_call(held_tool.name, "draft")])
+    reply = _answer_yes(cfg, db, dialogue_memory)
+    assert runs == ["draft"] and not get_confirmation_store().has_pending_voice()
+    assert "outcome is unknown" in reply and "Do not repeat" not in reply
+
+
 def test_first_held_action_ends_the_reply_with_its_own_question(held_tool, cfg, db, dialogue_memory):
     cfg.ollama_chat_model = cfg.llm_chat_model = "gpt-oss:20b"  # native tool calling
     model_turns = [

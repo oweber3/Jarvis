@@ -302,11 +302,12 @@ def test_a_clipboard_held_by_a_hung_app_returns_in_time(monkeypatch, args):
         started = time.monotonic()
         result, _ = run(InputControlTool(), args)
         assert time.monotonic() - started < 2
+        assert not result.success
         if args['action'] == 'clipboard_write':
-            assert result.success
+            assert result.outcome_unknown
             assert 'outcome is unknown' in result.reply_text
         else:
-            assert not result.success
+            assert not result.outcome_unknown
             assert 'did not finish' in result.reply_text
     finally:
         release.set()

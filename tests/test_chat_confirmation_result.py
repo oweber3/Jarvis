@@ -142,6 +142,19 @@ def _assistant_texts(win):
     return [m["text"] for m in win._messages if m["kind"] == "assistant"]
 
 
+def test_chat_posts_an_unknown_confirmation_result_as_an_assistant_message(
+    qapp, chat, dialogs, tool, memory, monkeypatch,
+):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    result = unknown_outcome()
+    monkeypatch.setattr(tool, "run", lambda args, context: result)
+    _chat_request()
+    dialogs.resolves[0](True)
+    assert _pump(qapp, lambda: result.reply_text in _assistant_texts(chat))
+    assert {"role": "assistant", "content": result.reply_text}.items() <= memory.all_messages()[-1].items()
+
+
 def test_chat_dialog_confirm_posts_the_result_in_chat(qapp, chat, dialogs, tool, memory):
     assert _chat_request().success is False
 

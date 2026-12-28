@@ -779,7 +779,7 @@ def remove_chat_result_listener(callback) -> None:
             _chat_result_listeners.remove(callback)
 
 
-def deliver_chat_confirmed_result(reply: str, success: bool, private_sources: Iterable[str] = ()) -> None:
+def deliver_chat_confirmed_result(reply: str, success: Optional[bool], private_sources: Iterable[str] = ()) -> None:
     """Report the outcome of a confirmed action that text chat requested.
 
     The redacted outcome joins the shared conversation (so follow-up questions

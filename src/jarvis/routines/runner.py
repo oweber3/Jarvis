@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 from ..debug import debug_log
+from ..tools.types import OUTCOME_UNKNOWN_REPLY
 from ..utils.redact import redact
 from .definitions import NEVER_STEPS, Routine, Step, fingerprint, step_label
 
@@ -40,7 +41,7 @@ class PlannedStep:
 class StepResult:
     position: int
     label: str
-    status: str  # done | failed | skipped
+    status: str  # done | failed | unknown | skipped
     reason: str = ""
     # The step's own confirmation question when it stopped the routine; never part of the report.
     question: str = ""
@@ -58,6 +59,10 @@ class RoutineResult:
     @property
     def success(self) -> bool:
         return self.error is None and all(step.status == "done" for step in self.steps)
+
+    @property
+    def outcome_unknown(self) -> bool:
+        return any(step.status == "unknown" for step in self.steps)
 
     @property
     def question(self) -> str:
@@ -288,7 +293,10 @@ def run_routine(routine: Routine, cfg, *, db=None, language: Optional[str] = Non
                 results.append(outcome)
                 debug_log(f"routine step {step.position} of {len(steps)} ({step.tool}): {outcome.status}",
                           "routines")
-                user_print(f"✅ {step.label}" if outcome.status == "done" else f"❌ {step.label}: {outcome.reason}")
+                if outcome.status == "unknown":
+                    user_print(f"⚠️ {step.label}: {outcome.reason}")
+                else:
+                    user_print(f"✅ {step.label}" if outcome.status == "done" else f"❌ {step.label}: {outcome.reason}")
                 if outcome.reason.startswith(NEEDS_CONFIRMATION):
                     halted = f"step {step.position} needs confirmation"
         if stop.is_set():
@@ -319,6 +327,8 @@ def _run_step(step: PlannedStep, executor, *, cfg, db, language, quiet, allowed_
     except Exception as exc:  # noqa: BLE001 - one step never stops the others
         debug_log(f"routine step {step.position} raised {type(exc).__name__}", "routines")
         return StepResult(step.position, step.label, "failed", "The step could not be completed.")
+    if result.outcome_unknown:
+        return StepResult(step.position, step.label, "unknown", OUTCOME_UNKNOWN_REPLY)
     if result.success:
         if not keep_output:
             return StepResult(step.position, step.label, "done")

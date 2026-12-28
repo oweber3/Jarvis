@@ -131,6 +131,19 @@ def test_a_failed_step_is_never_retried(tools, mock_config):
     assert len(app.calls) == 1
 
 
+def test_an_unknown_step_is_reported_and_the_next_step_runs(tools, mock_config):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    unknown = tools("appControl", behaviour=lambda args: unknown_outcome())
+    next_tool = tools("systemVolume")
+    outcome = run(routine(("appControl", {"action": "open"}), ("systemVolume", {"action": "get"})),
+                  mock_config)
+    assert [step.status for step in outcome.steps] == ["unknown", "done"]
+    assert "may still complete" in outcome.text
+    assert not outcome.success
+    assert len(unknown.calls) == len(next_tool.calls) == 1
+
+
 def test_steps_not_started_by_the_deadline_are_skipped(tools, mock_config):
     now = [0.0]
 

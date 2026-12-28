@@ -139,9 +139,9 @@ def test_late_clipboard_action_reports_unknown(monkeypatch):
         result = input_control.InputControlTool().run(
             {"action": "clipboard_write", "text": "fake"}, context,
         )
-        assert result.success
+        assert not result.success and result.outcome_unknown
         assert "outcome is unknown" in result.reply_text.lower()
-        assert "do not repeat" in result.reply_text.lower()
+        assert "do not repeat" not in result.reply_text.lower()
         assert not writes
     finally:
         release.set()
