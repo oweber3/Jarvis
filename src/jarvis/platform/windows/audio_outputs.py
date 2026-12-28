@@ -12,7 +12,7 @@ import re
 from typing import Callable, Protocol, TypeVar
 
 from ...debug import debug_log
-from ._bounded import run_bounded
+from ._bounded import ActionOutcomeUnknown, run_bounded
 
 CALL_TIMEOUT_SEC = 6.0
 T = TypeVar('T')
@@ -53,7 +53,7 @@ def _endpoints() -> Endpoints:
     return _PycawEndpoints()
 
 
-def _on_com_thread(action: Callable[[Endpoints], T]) -> T:
+def _on_com_thread(action: Callable[[Endpoints], T], *, mutating: bool = False) -> T:
     def call() -> T:
         com = None
         try:
@@ -71,7 +71,9 @@ def _on_com_thread(action: Callable[[Endpoints], T]) -> T:
                 com.CoUninitialize()
 
     try:
-        return run_bounded(call, CALL_TIMEOUT_SEC)
+        return run_bounded(call, CALL_TIMEOUT_SEC, mutating=mutating)
+    except ActionOutcomeUnknown:
+        raise
     except TimeoutError as exc:
         raise AudioOutputError('The audio devices did not respond in time.') from exc
     except (ValueError, AudioOutputError):
@@ -122,6 +124,6 @@ def set_default_output(query: str, aliases: dict) -> OutputDevice:
             raise AudioOutputError('Windows did not switch the default audio output.')
         return now
 
-    device = _on_com_thread(switch)
+    device = _on_com_thread(switch, mutating=True)
     debug_log('Default audio output changed.', 'windows')
     return device

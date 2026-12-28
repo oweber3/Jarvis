@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..debug import debug_log
 from ..tools.schema_validation import validate_arguments
-from ..tools.types import ToolImage
+from ..tools.types import OUTCOME_UNKNOWN_REPLY, ToolImage
 from ..utils.redact import redact
 from .broker import Broker
 
@@ -62,7 +62,7 @@ class ToolCallRunner:
             self.broker.record_uncertain(rid, call_id)
             return ({"status": "uncertain", "text": "The action failed part way; its outcome is uncertain."},
                     None, ())
-        text = redact(result.reply_text or result.error_message or "")
+        text = redact(result.model_text)
         pending = None if result.success else self.store.pending_for_ref(rid)
         if pending is not None:
             if self.broker.mark_awaiting_confirmation(rid, call_id, pending.request.id):
@@ -72,8 +72,9 @@ class ToolCallRunner:
             self.store.discard_pending(pending.request.id, "cancelled")
             debug_log("confirmation for an ended request discarded", self.log_tag)
             return {"status": "refused", "reason": "not_active"}, None, ()
-        if self.broker.record_result(rid, call_id, "ok" if result.success else "error", text):
-            images = tuple(getattr(result, "images", ()) or ()) if result.success else ()
-            return ({"status": "ok" if result.success else "error", "text": self.broker.result_text(rid, call_id)},
-                    None, images)
+        status = "uncertain" if result.outcome_unknown else ("ok" if result.success else "error")
+        unknown_reply = redact(result.reply_text or OUTCOME_UNKNOWN_REPLY) if result.outcome_unknown else None
+        if self.broker.record_result(rid, call_id, status, text, unknown_reply=unknown_reply):
+            images = tuple(result.images or ()) if status == "ok" else ()
+            return {"status": status, "text": self.broker.result_text(rid, call_id)}, None, images
         return {"status": "uncertain", "text": "The request ended before the action reported."}, None, ()

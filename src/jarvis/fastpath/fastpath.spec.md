@@ -154,6 +154,8 @@ error (none of the exception's text, which can hold paths or device details),
 the turn is delivered and recorded like any other, and only the exception type
 is logged.
 
+An unknown outcome speaks the tool's short report directly, even for a silent or templated rule. It makes no further tool or model call.
+
 Successful application/window/folder actions use short locale templates.
 Read-only, volume and media commands use the existing tool result. Output uses
 the ordinary console/TTS path; quiet text entry suppresses tool output as well

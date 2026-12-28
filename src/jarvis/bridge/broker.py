@@ -102,6 +102,7 @@ class Request:
     calls: Dict[str, _Call] = field(default_factory=dict)
     by_key: Dict[str, str] = field(default_factory=dict)
     confirmation_id: Optional[str] = None
+    unknown_reply: Optional[str] = None
     # The request's desktop context (``foreground_window``, ``desktop_referents``, ``other_referents``,
     # ``desktop_referents_note``), each present only when shared and non-empty.
     desktop: Dict[str, Any] = field(default_factory=dict)
@@ -373,8 +374,11 @@ class Broker:
                     return refuse("awaiting_confirmation")
                 if prior.status == "uncertain":
                     return ExecDecision("uncertain", status="uncertain",
-                                        text="The outcome of this action is uncertain; it was not repeated.")
+                                        text=prior.text or "The outcome of this action is uncertain; it was not repeated.")
                 return ExecDecision("stored", status=prior.status, text=prior.text)
+            for prior in req.calls.values():
+                if prior.status == "uncertain" and prior.text:
+                    return ExecDecision("uncertain", status="uncertain", text=prior.text)
             if len(req.calls) >= lim.max_tool_calls:
                 return refuse("too_many_calls")
 
@@ -382,14 +386,17 @@ class Broker:
             req.by_key[key] = call_id
             return ExecDecision("run")
 
-    def record_result(self, request_id: str, call_id: str, status: str, text: str) -> bool:
+    def record_result(self, request_id: str, call_id: str, status: str, text: str, *,
+                      unknown_reply: Optional[str] = None) -> bool:
         with self._lock:
             req = self._requests.get(request_id)
             call = req.calls.get(call_id) if req else None
             if call is None or call.status != "inflight":
                 return False
-            call.status = "ok" if status == "ok" else "error"
+            call.status = status if status in ("ok", "uncertain") else "error"
             call.text = _bound_result(text or "", self._limits.max_result_chars)
+            if call.status == "uncertain" and unknown_reply:
+                req.unknown_reply = _bound(unknown_reply, self._limits.max_reply_chars)
             return True
 
     def result_text(self, request_id: str, call_id: str) -> str:
@@ -452,6 +459,9 @@ class Broker:
             if answer_status not in _COMPLETION_STATUSES or not text:
                 self._to_terminal(req, State.FAILED, "no_answer")
                 return TurnOutcome(reason="no_answer")
+            if req.unknown_reply:
+                self._to_terminal(req, State.COMPLETED)
+                return TurnOutcome(True, req.unknown_reply)
             text = _bound(text, self._limits.max_reply_chars)
             if answer_status == "failed":
                 self._to_terminal(req, State.FAILED, "reported_failure")

@@ -23,9 +23,10 @@ SUMMARY_MAX_CHARS = 160
 
 STATUS_DONE = "done"
 STATUS_FAILED = "failed"
+STATUS_UNKNOWN = "unknown"
 STATUS_DECLINED = "declined"
 STATUS_WAITING = "waiting"
-STATUSES = (STATUS_DONE, STATUS_FAILED, STATUS_DECLINED, STATUS_WAITING)
+STATUSES = (STATUS_DONE, STATUS_FAILED, STATUS_UNKNOWN, STATUS_DECLINED, STATUS_WAITING)
 
 # Text that names a place or a person rather than an action: drive and network paths, absolute paths,
 # addresses, e-mail addresses. A tool's words that match are dropped, so a careless note cannot leak one.

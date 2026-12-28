@@ -6,6 +6,7 @@ import type { ToolStep } from "@/api"
 const ENDED: Record<string, string> = {
   done: "Done",
   failed: "Didn't work",
+  unknown: "Outcome unknown",
   declined: "Not allowed",
   waiting: "Waiting for your confirmation",
 }
@@ -14,7 +15,7 @@ export type StepTone = "ok" | "problem" | "pending"
 
 export function stepTone(step: Pick<ToolStep, "status">): StepTone {
   if (step.status === "failed" || step.status === "declined") return "problem"
-  return step.status === "waiting" ? "pending" : "ok"
+  return step.status === "waiting" || step.status === "unknown" ? "pending" : "ok"
 }
 
 // How a step ended, said beside its label; nothing for one that worked, whose tick says it.
@@ -26,9 +27,12 @@ export function stepEnding(step: Pick<ToolStep, "status">): string | null {
 export function stepsSummary(steps: readonly Pick<ToolStep, "status">[]): string {
   const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`
   const problems = steps.filter((s) => stepTone(s) === "problem").length
-  if (problems > 0) return `${count} · ${problems} didn't work or weren't allowed`
-  if (steps.some((s) => s.status === "waiting")) return `${count} · waiting for your confirmation`
-  return count
+  const unknown = steps.filter((s) => s.status === "unknown").length
+  const details = [count]
+  if (problems > 0) details.push(`${problems} didn't work or weren't allowed`)
+  if (unknown > 0) details.push(`${unknown} outcome${unknown === 1 ? "" : "s"} unknown`)
+  if (steps.some((s) => s.status === "waiting")) details.push("waiting for your confirmation")
+  return details.join(" · ")
 }
 
 // A step of the request in flight, as the poll carries it: what was found arrives with the reply.

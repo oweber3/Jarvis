@@ -13,6 +13,7 @@ from ....debug import debug_log
 from ....utils.redact import redact
 from ...request_scope import from_phone
 from .desktop_control import _redact_data
+from ._common import ActionOutcomeUnknown, unknown_outcome
 
 ACTIONS = ('snapshot', 'click', 'set_text', 'select', 'toggle', 'expand', 'menu', 'read', 'scroll')
 _ALIASES = {'invoke': 'click'}
@@ -241,7 +242,7 @@ class UiControlTool(Tool):
                 data = snapshot_result(run_bounded(lambda: ui.snapshot(window), _TIMEOUT_SEC))
             else:
                 data = run_bounded(lambda: ui.act(action, window, element, value, refuse_item=_reached_by_part),
-                                   _TIMEOUT_SEC)
+                                   _TIMEOUT_SEC, mutating=True)
             window_data = dict(data.get('window') or {})
             if action in _REMEMBERED:
                 _record_window(window_data, window)
@@ -249,6 +250,8 @@ class UiControlTool(Tool):
             data = {**data, 'window': window_data}
             context.user_print(f'🧭 UI Automation {action} completed.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except PermissionError as exc:
             debug_log(f'{self.name} refused a password field.', 'safety')
             return ToolExecutionResult(success=False, reply_text=None,

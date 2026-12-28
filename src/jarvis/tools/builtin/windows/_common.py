@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from ....platform.windows._bounded import ActionOutcomeUnknown
 from ...base import ToolContext
-from ...types import ToolExecutionResult
+from ...types import OUTCOME_UNKNOWN_REPLY, ToolExecutionResult
 
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
@@ -37,3 +38,7 @@ def parse_number(value: Any) -> Optional[float]:
 
 def failure(message: str) -> ToolExecutionResult:
     return ToolExecutionResult(success=False, reply_text=message, error_message=message)
+
+
+def unknown_outcome() -> ToolExecutionResult:
+    return ToolExecutionResult(success=False, reply_text=OUTCOME_UNKNOWN_REPLY, outcome_unknown=True)

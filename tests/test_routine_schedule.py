@@ -224,6 +224,25 @@ def test_a_scheduled_briefing_speaks_what_its_steps_found(tools, mock_config):
     assert "light rain" in seen["outputs"][0][1]
 
 
+def test_a_scheduled_briefing_announces_unknown_steps_and_keeps_known_findings(tools, mock_config):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    tools("appControl", behaviour=lambda args: unknown_outcome())
+    tools("getTime", behaviour=lambda args: ToolExecutionResult(True, "07:00"))
+    store.load({"morning briefing": {"report": "results", "steps": [{"tool": "appControl"}, {"tool": "getTime"}]}})
+    said = Announcements()
+
+    def compose(cfg, name, outputs, language):
+        assert outputs == [("getTime", "07:00")]
+        return "It is seven o'clock."
+
+    run_scheduled_routine(store.current(mock_config)["morning briefing"], mock_config, announce=said,
+                          compose=compose)
+    (reply,) = said.said
+    assert "appControl) unknown" in reply and "may still complete" in reply
+    assert "It is seven o'clock." in reply
+
+
 def test_a_briefing_that_cannot_be_composed_says_so_instead_of_staying_silent(tools, mock_config):
     _briefing(tools)
     said = Announcements()

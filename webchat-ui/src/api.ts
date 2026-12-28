@@ -18,7 +18,7 @@ export type Chat = {
 // One tool call made for a reply. The words are the tool's own and never hold a path, address or window title.
 export type ToolStep = {
   tool: string
-  status: "done" | "failed" | "declined" | "waiting"
+  status: "done" | "failed" | "unknown" | "declined" | "waiting"
   label: string
   summary: string | null
 }

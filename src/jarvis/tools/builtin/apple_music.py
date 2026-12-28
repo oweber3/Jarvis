@@ -10,8 +10,10 @@ from typing import Any, Dict, Optional
 from ...apple_music import catalogue
 from ...debug import debug_log
 from ...platform.windows import apple_music as player
+from ...platform.windows._bounded import ActionOutcomeUnknown, WorkerUnavailable
 from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
+from .windows._common import unknown_outcome
 
 _KINDS = ["song", "album", "artist", "playlist"]
 _NOT_INSTALLED = "The Apple Music app is not installed. Install Apple Music from the Microsoft Store."
@@ -106,6 +108,10 @@ class AppleMusicTool(Tool):
                 context.user_print(f"🎵 Opening {target.track or target.page_title} in Apple Music")
                 outcome = player.play_target(target)
                 what = kind
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
+        except WorkerUnavailable as exc:
+            return _fail(str(exc))
         except TimeoutError:
             debug_log("playMusic gave up waiting for the app", "music")
             context.user_print("⚠️ Apple Music did not respond in time")
