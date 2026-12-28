@@ -248,7 +248,7 @@ Jarvis answers with its local model by default. If you allow them in **Settings 
 
 The tray shows which mode is active, and the orb and chat window show a small badge for a cloud mode. A mode you have not allowed cannot be switched to, so a misheard command never sends anything to the cloud. "Go local" always runs on your PC. Your choice is remembered for the next start.
 
-**Send Voice Requests Early** in **Settings → General** is off by default. Turning it on lets Codex, Claude or your API provider start answering while Jarvis checks whether you were talking to it. Speech Jarvis later rejects may already have reached the provider and used your allowance or cost money. Tools and replies still wait for acceptance.
+**Send Voice Requests Early** in **Settings → General** is off by default. Turning it on lets Codex, Claude or your API provider start answering while Jarvis checks a wake-word request. If you say Stop, keep talking or Jarvis revises the wording, the first version may already have reached the provider and used your allowance or cost money. A revised request can cost extra. Tools and replies still wait for the final request. Local mode always waits.
 
 ### API mode (optional)
 

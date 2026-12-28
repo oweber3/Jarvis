@@ -83,14 +83,41 @@ def unchanged(voice):
     assert not live_referents(voice.cfg) and not live_others(voice.cfg)
 
 
-def test_local_prepares_but_never_competes_for_model(voice, monkeypatch):
+@pytest.mark.parametrize("mode", [modes.LOCAL, *modes.CLOUD_MODES])
+@pytest.mark.parametrize("origin", ["chat", "phone"])
+def test_default_judgement_leaves_typed_requests_free(voice, monkeypatch, mode, origin):
+    monkeypatch.setattr(daemon, "_global_cfg", voice.cfg)
+    monkeypatch.setattr(daemon, "_global_db", voice.db)
+    monkeypatch.setattr(daemon, "_global_dialogue_memory", voice.dialogue_memory)
+    monkeypatch.setattr(daemon, "is_stop_requested", lambda: False)
+    monkeypatch.setattr(modes, "active_mode", lambda: mode)
+    original = engine.run_reply_engine
+
+    def reply(*args, **kwargs):
+        if kwargs.get("quiet"):
+            return ANSWER
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "run_reply_engine", reply)
+    ask(voice)
+    time.sleep(.04)
+    outcomes = []
+    daemon.submit_text_query("typed question", origin=origin, on_complete=outcomes.append,
+                             on_busy=lambda: outcomes.append("busy"))
+    until(voice, lambda: bool(outcomes), .5)
+    assert outcomes == [ANSWER]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_local_waits_for_judgement_even_when_cloud_opted_in(voice, monkeypatch, enabled):
+    voice.cfg.early_cloud_requests = enabled
     calls = []
     monkeypatch.setattr(engine, "select_tools", lambda **kwargs: calls.append(kwargs["query"]) or [])
     monkeypatch.setattr(engine, "plan_query", lambda **kw: ["Reply to the user."])
     monkeypatch.setattr(engine, "chat_with_messages", lambda *a, **kw: {"message": {"content": ANSWER}})
     ask(voice, "Jervis, " + QUERY)
-    until(voice, daemon.is_query_running, .5)
     time.sleep(.04)
+    assert not daemon.is_query_running()
     assert not calls
     unchanged(voice)
     voice.release.set()
@@ -99,10 +126,10 @@ def test_local_prepares_but_never_competes_for_model(voice, monkeypatch):
     assert voice.tts.speak.call_args.args[0] == ANSWER
 
 
-def test_default_cloud_prepares_locally_and_sends_only_final_text(voice, cloud):
+def test_default_cloud_waits_and_sends_only_final_text(voice, cloud):
     ask(voice)
-    until(voice, daemon.is_query_running, .5)
     time.sleep(.04)
+    assert not daemon.is_query_running()
     assert not cloud.models
     unchanged(voice)
     voice.release.set()
@@ -111,12 +138,14 @@ def test_default_cloud_prepares_locally_and_sends_only_final_text(voice, cloud):
 
 
 @pytest.mark.parametrize("approve", [True, False])
-def test_cloud_tool_waits_for_approval_and_rejection_is_final(voice, cloud, approve, monkeypatch):
+def test_cloud_tool_waits_for_approval_and_rejection_discards_the_first_turn(voice, cloud, approve, monkeypatch):
     voice.cfg.early_cloud_requests = True
     output = io.StringIO()
     output.isatty = lambda: True
     monkeypatch.setattr(sys, "stdout", output)
     voice.verdict = _make_judgment(directed=approve, query=QUERY if approve else "")
+    if not approve:
+        voice.state_manager.voice_collect_seconds = 30
 
     def answer(model):
         model.execute("one", {})
@@ -128,7 +157,8 @@ def test_cloud_tool_waits_for_approval_and_rejection_is_final(voice, cloud, appr
     time.sleep(.06)
     assert not cloud.executor.calls
     unchanged(voice)
-    assert QUERY not in output.getvalue() and ANSWER not in output.getvalue()
+    assert output.getvalue().count(f'📝 Heard: "Jarvis, {QUERY}"') == 1
+    assert "Working on it" not in output.getvalue() and ANSWER not in output.getvalue()
     voice.release.set()
     if approve:
         until(voice, lambda: voice.tts.speak.called)
@@ -137,11 +167,13 @@ def test_cloud_tool_waits_for_approval_and_rejection_is_final(voice, cloud, appr
     else:
         until(voice, lambda: not daemon.is_query_running() and not cloud.service.is_busy(), .3)
         assert not cloud.executor.calls
-        assert not voice.state_manager.is_collecting()
-        assert QUERY not in output.getvalue()
-        assert not voice._transcript_buffer.get_all()
+        assert voice.state_manager.get_pending_query() == QUERY
         assert cloud.service.broker.request_of(cloud.models[0].request_id) is None
         unchanged(voice)
+        voice.state_manager.voice_collect_seconds = 0
+        until(voice, lambda: voice.tts.speak.called)
+        assert [m.request["utterance"] for m in cloud.models] == [QUERY, QUERY]
+        assert [call[0] for call in cloud.executor.calls] == ["one"]
 
 
 def test_fast_cloud_answer_cannot_escape_before_collection_finishes(voice, cloud, capsys):
@@ -194,7 +226,8 @@ def test_expired_tool_cannot_run_on_late_approval(voice, cloud):
 
 @pytest.mark.parametrize("case", ["hot", "speaking", "collection", "stop", "unknown", "rejected",
                                   "middle", "fast", "bare", "fuzzy", "backlog"])
-def test_ineligible_speech_cannot_start_an_early_reply(voice, monkeypatch, case):
+def test_ineligible_speech_cannot_start_an_early_reply(voice, cloud, monkeypatch, case):
+    voice.cfg.early_cloud_requests = True
     text = "jarvis " + QUERY
     verdict = Verdict.UNKNOWN
     if case == "hot":
@@ -225,6 +258,7 @@ def test_ineligible_speech_cannot_start_an_early_reply(voice, monkeypatch, case)
     hear(voice, text, verdict=verdict)
     time.sleep(.04)
     assert not daemon.is_query_running()
+    assert not cloud.models
     assert bool(dispatched) == (case == "fast")
 
 
@@ -238,13 +272,16 @@ def test_only_explicit_boolean_opts_in(tmp_path, monkeypatch):
         assert load_settings().early_cloud_requests is (value is True)
     field = next(f for f in FIELD_METADATA if f.key == "early_cloud_requests")
     assert field.field_type == "bool" and field.category == "general"
+    warning = field.description.lower()
+    assert all(word in warning for word in ("stop", "provider", "allowance", "money"))
 
 
 @pytest.mark.parametrize("reason", ["manual", "dictation", "voice", "stop"])
-def test_preparation_during_collection_is_cancelled(voice, reason):
+def test_preparation_during_collection_is_cancelled(voice, cloud, reason):
+    voice.cfg.early_cloud_requests = True
     voice.state_manager.voice_collect_seconds = 30
     ask(voice)
-    until(voice, daemon.is_query_running, .5)
+    until(voice, lambda: bool(cloud.models))
     voice.release.set()
     until(voice, voice.state_manager.is_collecting)
     if reason == "manual":
@@ -260,21 +297,26 @@ def test_preparation_during_collection_is_cancelled(voice, reason):
     unchanged(voice)
 
 
-def test_verified_owner_can_prepare(voice):
+def test_verified_owner_can_prepare(voice, cloud):
+    voice.cfg.early_cloud_requests = True
     voice.cfg.speaker_verification = "strict"
     ask(voice, verdict=Verdict.OWNER)
-    until(voice, daemon.is_query_running, .5)
+    until(voice, lambda: bool(cloud.models))
     unchanged(voice)
 
 
-def test_default_cloud_rejection_sends_nothing(voice, cloud):
+def test_default_cloud_waits_for_wake_fallback_and_collection(voice, cloud):
+    voice.state_manager.voice_collect_seconds = 30
     voice.verdict = _make_judgment(directed=False)
     ask(voice)
-    until(voice, daemon.is_query_running, .5)
     voice.release.set()
-    until(voice, lambda: not daemon.is_query_running(), .3)
+    until(voice, voice.state_manager.is_collecting)
     assert not cloud.models
     unchanged(voice)
+    assert voice.state_manager.get_pending_query() == QUERY
+    voice.state_manager.voice_collect_seconds = 0
+    until(voice, lambda: voice.tts.speak.called)
+    assert [m.request["utterance"] for m in cloud.models] == [QUERY]
 
 
 def test_shared_local_server_keeps_the_judge_first(voice, monkeypatch):
@@ -294,8 +336,8 @@ def test_shared_local_server_keeps_the_judge_first(voice, monkeypatch):
     voice.cfg.ollama_base_url = "http://localhost:11434"
     voice.cfg.early_cloud_requests = True
     ask(voice)
-    until(voice, daemon.is_query_running, .5)
     assert not sent.wait(.05)
+    assert not daemon.is_query_running()
     voice.release.set()
     until(voice, sent.is_set)
 

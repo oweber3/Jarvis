@@ -150,6 +150,9 @@ def test_voice_benchmark_measures_overlap_by_route(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "local" in result.stdout and "cloud off" in result.stdout and "cloud on" in result.stdout
     import re
+    assert re.search(r"local .*?early calls 0/2", result.stdout)
+    assert re.search(r"cloud off .*?early calls 0/2", result.stdout)
+    assert re.search(r"cloud on .*?early calls 2/2", result.stdout)
     penalty = re.search(r"serial server.*?judge delay ([.\d]+) ms", result.stdout)
     assert penalty and float(penalty.group(1)) > 50
     gain = re.search(r"cloud on.*?start gain ([-.\d]+) ms", result.stdout)

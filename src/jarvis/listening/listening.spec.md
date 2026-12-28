@@ -211,9 +211,9 @@ Wake word detection operates on the rolling transcript buffer. When Whisper prod
 
 One worker runs one cancellable judgement at a time. The listener keeps processing audio and holds up to eight later transcripts in speech order. It warns and drops excess transcripts. Only the listener applies verdicts and resumes collection, including speech heard during judgement. A spoken Stop during playback or an addressed Stop bypasses this queue. Stop, the manual toggle, dictation and shutdown cancel pending judgement and discard queued speech and late verdicts.
 
-Only an interactive terminal shows the `Heard:` transcript. It waits for any pending judgement and omits rejected leading wake requests. Redirected output and listening diagnostics omit speech, extracted queries and judge reasoning.
+The console and desktop log window show one `📝 Heard:` line per non-empty current transcript, before judgement, including speech held in the queue. It marks the start of a voice turn for issue-report filtering. Console feedback includes echo and marginal-confidence previews, the intent decision or unavailability reason, and the collected query. Private hints suppress marginal-confidence previews. Debug logs omit transcripts, queries and judge reasoning.
 
-A new PC voice request beginning with a literal wake word or alias may start one reply while the judge decides. It needs request text, no playback, collection, further speech or busy reply, and either disabled speaker verification or an accepted owner. Bare wakes, Stop phrases, fast commands, shared speakers and unaddressed follow-ups never start one. For a leading wake request outside playback and the hot window, an explicit negative judgement discards the request. Judge failure or timeout uses the ordinary fallback.
+Only a cloud mode with `early_cloud_requests` explicitly true can start a reply while the judge decides. An API sharing the judge's host and port always waits. One new PC voice request beginning with a literal wake word or alias is eligible. It needs request text, no playback, collection, further speech or busy reply, and either disabled speaker verification or an accepted owner. Bare wakes, Stop phrases, fast commands, shared speakers and unaddressed follow-ups never start one. A negative judgement cancels preparation. The ordinary wake-word fallback still accepts a request addressed to Jarvis, including when judgement fails or times out.
 
 The candidate drops the leading name, its separating punctuation and surrounding whitespace. The extracted query and final collection must match it exactly, including case, punctuation and internal spacing. Continued speech, a different query or mode, Stop, dictation or shutdown cancels preparation. Changed requests use normal dispatch with the final text. The collection pause still applies.
 
@@ -496,7 +496,7 @@ Jarvis plays no listening or thinking sound; the orb is the only acknowledgement
 - **Hot window:** If voice started during an active (or pending) hot window, set face state to LISTENING.
 - **No trigger:** If neither condition is met, no feedback is given.
 
-If the intent judge later rejects the query (and no hot window override applies), face state reverts to IDLE. This brief false-positive acknowledgement is acceptable — users prefer immediate acknowledgement over delayed but perfect accuracy.
+If the listener discards the utterance after the judge and the wake-word and hot-window checks, the face returns to IDLE. This brief false-positive acknowledgement is acceptable — users prefer immediate acknowledgement over delayed but perfect accuracy.
 
 While an engagement is already in progress (a request being collected or its reply generated), speech heard meanwhile leaves the face as it is, and speech that is not taken never ends that engagement or returns its face to idle: only an utterance that started the engagement ends it.
 

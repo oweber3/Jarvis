@@ -231,3 +231,14 @@ def test_callback_that_starts_dictation_suppresses_remaining_events(make_listene
         segment("hello", threshold),
     ]) == []
     assert [event.transcript for event in events] == ["first unclear"]
+
+
+@pytest.mark.parametrize("hints", [False, True])
+def test_marginal_speech_preview_respects_private_hints(make_listener, transcribe, capsys, hints):
+    listener = make_listener()
+    listener.cfg.whisper_hints_enabled = hints
+    assert transcribe(listener, [segment("silver hummingbird", .25)]) == []
+    console = capsys.readouterr().out
+    assert ('Low confidence (0.25): "silver hummingbird..."' in console) == (not hints)
+    if hints:
+        assert "silver hummingbird" not in console

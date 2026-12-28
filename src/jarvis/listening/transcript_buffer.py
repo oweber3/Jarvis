@@ -312,12 +312,6 @@ class TranscriptBuffer:
 
         return True
 
-    def discard_last(self) -> None:
-        """Drop rejected speech before the next transcript enters the buffer."""
-        with self._lock:
-            if self._segments:
-                self._segments.pop()
-
     def clear(self) -> None:
         """Clear all segments from the buffer."""
         with self._lock:

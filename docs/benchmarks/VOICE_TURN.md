@@ -19,17 +19,19 @@ Both benchmark commands write UTF-8 to the console, pipes and redirected files.
 & .mamba_env/python.exe scripts/benchmark_voice_turn.py --turns 10 --judge-delay-ms 500
 ```
 
-The paired run passes synthetic transcripts through the listener and reply engine. It alternates ordinary dispatch and early preparation, excluding a warm-up pair per route. The transcript arrives after the collection pause. The judge and the first local routing call or fake cloud request each take the supplied delay. The listener ticks every millisecond. Delivery marks the hand-off to speech. There is no live provider, model, microphone or playback. Each gain is the median of paired differences.
+The paired run passes synthetic transcripts through the listener and reply engine. It alternates the baseline (early sending disabled) and the selected configuration, excluding a warm-up pair per route. Local mode and cloud mode with the setting off use ordinary dispatch in both halves. They show timing noise. Only cloud mode with the setting on can start early. The early call count records how often the first reply model call started before the judge finished.
+
+The transcript arrives after the collection pause. The judge and the first local routing call or fake cloud request each take the supplied delay. The listener ticks every millisecond. Delivery marks the hand-off to speech. There is no live provider, model, microphone or playback. Each gain is the median of paired differences.
 
 With 500 ms per simulated call, ten pairs per route on Windows gave these times in milliseconds from transcript arrival.
 
-| Route | Ordinary first call | Prepared first call | Start gain | Delivery gain | Judge, ordinary | Judge, prepared |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Local | 502.0 | 502.0 | 0.0 | -0.3 | 500.6 | 500.8 |
-| Cloud, early sending off | 502.0 | 501.8 | 0.2 | 0.2 | 500.8 | 500.8 |
-| Cloud, early sending on | 502.3 | 0.8 | 501.6 | 500.7 | 500.8 | 500.8 |
+| Route | Early calls | Baseline first call | Selected first call | Start gain | Delivery gain | Judge, baseline | Judge, selected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local | 0/10 | 501.9 | 502.1 | -0.1 | -0.1 | 500.8 | 500.5 |
+| Cloud, early sending off | 0/10 | 501.6 | 502.1 | -0.5 | -0.7 | 500.7 | 500.8 |
+| Cloud, early sending on | 10/10 | 502.2 | 0.8 | 501.4 | 500.3 | 500.7 | 500.9 |
 
-A separate simulation queues a reply first on a single worker. It added 500.3 ms to judgement. Local inference therefore waits for dispatch. The default paths saved less than a millisecond here. The opt-in result assumes identical wording, independent servers and no further speech. Live latency also depends on model loading, transport, listener ticks and remaining collection time.
+A separate simulation queues a reply first on a single worker. It added 500.2 ms to judgement. Local mode and an API sharing the judge's host and port always wait for dispatch. The opt-in result assumes identical wording, independent servers and no further speech. Live latency also depends on model loading, transport, listener ticks and remaining collection time.
 
 ## Local timing traces
 

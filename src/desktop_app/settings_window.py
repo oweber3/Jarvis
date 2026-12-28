@@ -232,9 +232,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       choices=[("local", "Local (offline, default)"), ("codex", "ChatGPT through Codex (cloud)"),
                ("claude", "Claude through Claude Code (cloud)"), ("api", "API (chosen provider)")])
     f("early_cloud_requests", "Send Voice Requests Early",
-      "Let Codex, Claude or your API provider start answering before Jarvis finishes checking the wake word. "
-      "Speech Jarvis decides was meant for someone else may already have reached the provider, "
-      "used your allowance or cost money. Off by default.",
+      "Let Codex, Claude or your API provider start answering while Jarvis checks a wake-word request. "
+      "If you say Stop, keep talking or Jarvis revises the wording, the provider may already have received "
+      "the first version. It can use your allowance or cost money. Off by default.",
       "general", "bool")
     heading("Personality")
     f("personality", "Personality",
