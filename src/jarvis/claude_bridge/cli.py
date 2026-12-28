@@ -29,7 +29,8 @@ _AUTH_TIMEOUT_SEC = 20.0
 # The only sign-in Claude mode uses: a Claude subscription, never an API key.
 SUBSCRIPTION_AUTH = "claude.ai"
 
-# Analytics, error reporting, update checks, memory files and auto-memory are off for the child only;
+# Analytics, error reporting, update checks, memory files and auto-memory are off for the child only, and the
+# answer streams as it is written;
 # the user's Claude Code settings are never changed.
 CHILD_ENVIRONMENT = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
@@ -38,6 +39,7 @@ CHILD_ENVIRONMENT = {
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING": "1",
     "NO_COLOR": "1",
 }
 # Session-scoped settings: other Claude sessions on the PC cannot message this one.
