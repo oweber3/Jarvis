@@ -44,6 +44,7 @@ class Node:
     password: bool = False
     offscreen: bool = False
     state: str = ''
+    cut: bool = False   # children were left unread
     children: List['Node'] = field(default_factory=list)
 
 
@@ -60,6 +61,8 @@ class Control:
 class VisibleControls:
     controls: Tuple[Control, ...] = ()
     texts: Tuple[str, ...] = ()
+    protected: Tuple[Rect, ...] = ()   # where password fields are, to be hidden from any picture
+    complete: bool = True              # the whole tree was read, so ``protected`` misses none
 
 
 def _clip(value: object, limit: int) -> str:
@@ -68,13 +71,17 @@ def _clip(value: object, limit: int) -> str:
 
 def flatten(root: Node, window: Rect) -> VisibleControls:
     """The controls worth listing and the static texts, in reading order: with a size, their centre inside
-    ``window``, and never a password field's name or anything inside one."""
+    ``window``, and never a password field's name or anything inside one: only where it is."""
+    protected: List[Rect] = []
+    complete = not root.cut
     controls: List[Control] = []
     texts: List[str] = []
     stack = list(reversed(root.children))
     while stack:
         node = stack.pop()
+        complete = complete and not node.cut
         if node.password:
+            protected.append(node.rect)
             continue
         stack.extend(reversed(node.children))
         left, top, right, bottom = node.rect
@@ -93,7 +100,8 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
         if name or node.kind in _FIELDS:
             controls.append(Control(node.kind, name, node.rect, node.enabled, node.state))
     names = {control.name for control in controls}
-    return VisibleControls(tuple(controls), tuple(text for text in texts if text not in names))
+    return VisibleControls(tuple(controls), tuple(text for text in texts if text not in names),
+                           tuple(protected), complete)
 
 
 def _get(element, prop: str, default=None):
@@ -118,15 +126,19 @@ def _node(element, depth: int, budget: List[int]) -> Node:
     budget[0] -= 1
     box = element.CachedBoundingRectangle
     kind = uia.CONTROL_TYPES.get(int(element.CachedControlType), 'custom')
-    password = bool(_get(element, 'password', False))
+    password = bool(_get(element, 'password', True))  # one that cannot say is treated as a password field
     node = Node(kind, '' if password else str(element.CachedName or ''), (box.left, box.top, box.right, box.bottom),
                 automation_id=str(_get(element, 'automation_id', '') or ''), enabled=bool(_get(element, 'enabled', True)),
                 password=password, offscreen=bool(_get(element, 'offscreen', False)), state=_state(element, kind))
-    if password or depth >= MAX_DEPTH:
+    if password:
         return node
     children = element.GetCachedChildren()
+    if depth >= MAX_DEPTH:
+        node.cut = bool(children and children.Length)
+        return node
     for index in range(children.Length if children else 0):
         if budget[0] <= 0:
+            node.cut = True
             break
         node.children.append(_node(children.GetElement(index), depth + 1, budget))
     return node

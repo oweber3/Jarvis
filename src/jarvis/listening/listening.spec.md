@@ -327,10 +327,12 @@ While TTS is playing, echo rejection and stop commands are handled with fast tex
 
 While an Autopilot session is on (`autopilot/autopilot.spec.md`), speech needs no wake word. An utterance outside the hot window is treated as engaged: it gets the early echo check, the fast commands and the intent judge, and the wake word is still recognised. It is not a hot window in two ways:
 
-- When the judge says with high confidence that the speech was not meant for Jarvis, that stands. In a real hot window it is overridden.
-- It does not answer a pending confirmation. That still takes the wake word or the real hot window, so an overheard "yes" approves nothing.
+- When the judge says with high confidence that the speech was not meant for Jarvis, that stands, whatever its reason. In a real hot window it is overridden.
+- It does not answer a pending confirmation. That still takes the wake word or the real hot window, so an overheard "yes" approves nothing. The request carries this to the reply engine (`may_confirm=False`), which then leaves the pending action alone.
 
-A bare stop phrase ends the session, with or without the wake word, whether Jarvis is speaking, working something out or silent. Speaker verification, echo handling and the dictation pause apply as always. When the judge is unavailable, non-echo speech is accepted as in the hot window.
+A bare stop phrase ends the session, with or without the wake word, whether Jarvis is speaking, working something out or silent, and also when it declines a pending confirmation. While Jarvis speaks, the check for its own echo decides first (During TTS). A stop captured during an earlier reply still ends the session: ending it wrongly costs less than missing a stop.
+
+The listener also tells the engine whether a request is the words heard or a judge's reading of them (`own_words`), which decides whether "start autopilot" counts as the user's command. Speaker verification, echo handling and the dictation pause apply as always. When the judge is unavailable, non-echo speech is accepted as in the hot window.
 
 ### Reply Generation and Stopping a Pending Reply
 

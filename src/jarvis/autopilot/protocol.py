@@ -4,6 +4,9 @@ The overlay may live in another process (the desktop app that started this daemo
 app), so both sides exchange the same small dictionaries. Over the pipes each is one JSON line after a prefix.
 Lines carry text from the user's screen: they are never logged and never written to disk.
 
+The daemon's stdout also carries ordinary output, which can quote anything, so each event line has the *key* the
+desktop app gave this daemon at its start (``KEY_VARIABLE``) after the prefix. A line without it is not an event.
+
 Session to overlay (``EVENT_PREFIX``)::
 
     {"type": "open",   "session": 3, "level": "guide"}
@@ -28,6 +31,7 @@ from typing import Any, Dict, Optional
 
 EVENT_PREFIX = "__AUTOPILOT__:"
 REQUEST_PREFIX = "__AUTOPILOT_REQUEST__:"
+KEY_VARIABLE = "JARVIS_AUTOPILOT_KEY"
 
 LEVEL_GUIDE = "guide"
 PHASES = ("listening", "looking", "thinking", "showing")
@@ -86,8 +90,8 @@ def valid_request(raw: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def encode_event(event: Dict[str, Any]) -> str:
-    return EVENT_PREFIX + json.dumps(event)
+def encode_event(event: Dict[str, Any], key: str = "") -> str:
+    return EVENT_PREFIX + key + json.dumps(event)
 
 
 def encode_request(request: Dict[str, Any]) -> str:
@@ -101,9 +105,10 @@ def _parse(line: str, prefix: str) -> Any:
         return None
 
 
-def parse_event(line: str) -> Optional[Dict[str, Any]]:
-    """The event in a line that starts with ``EVENT_PREFIX``, or ``None`` when it is malformed."""
-    return valid_event(_parse(line, EVENT_PREFIX))
+def parse_event(line: str, key: str = "") -> Optional[Dict[str, Any]]:
+    """The event in a line that starts with ``EVENT_PREFIX`` and ``key``, or ``None`` when it is not one."""
+    prefix = EVENT_PREFIX + key
+    return valid_event(_parse(line, prefix)) if line.startswith(prefix) else None
 
 
 def parse_request(line: str) -> Optional[Dict[str, Any]]:

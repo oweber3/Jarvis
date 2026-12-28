@@ -1016,7 +1016,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     quiet: bool = False,
                     addressed: bool = True,
                     origin: Optional[str] = None,
-                    attachments: tuple = ()) -> Optional[str]:
+                    attachments: tuple = (),
+                    may_confirm: bool = True,
+                    own_words: bool = True) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1049,6 +1051,11 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             (``reply.attachments.RequestAttachment``). The model reads the file text, as fenced data, and
             sees the images beside the request; none of it is recorded in the dialogue memory. A request
             that carries attachments is never taken by a deterministic fast command.
+        may_confirm: False for speech taken only because an Autopilot session is on (no wake word, no hot
+            window): it neither approves nor cancels a pending action.
+        own_words: False when ``text`` is a model's reading of what was heard rather than the words
+            themselves. A tool only the user may start (``autopilotControl``) then does not count it as their
+            command.
 
     Returns:
         Generated reply text or None
@@ -1057,7 +1064,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     try:
         with request_scope(origin):
             return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                                     attachments)
+                                     attachments, may_confirm, own_words)
     except RequestCancelled:
         # Stop was pressed: nothing is delivered and nothing is added to the conversation.
         debug_log("reply stopped by the user", "planning")
@@ -1065,7 +1072,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
 
 
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                      attachments=()) -> Optional[str]:
+                      attachments=(), may_confirm=True, own_words=True) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
     # Step 1: Redact sensitive information
     redacted = redact(text)
@@ -1074,7 +1081,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # Check pending confirmation before starting LLM deliberation
     from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
     _conf_store = get_confirmation_store()
-    if _conf_store.has_pending_voice():
+    if not may_confirm and _conf_store.has_pending_voice():
+        debug_log("pending confirmation left alone: speech engaged only by the Autopilot session", "safety")
+    elif _conf_store.has_pending_voice():
         _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en")
         if _conf_status == VoiceResponseStatus.AFFIRMATIVE:
             _approved = _conf_store.claim_approved()
@@ -1102,7 +1111,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         fast_match = match_command(redacted, cfg, language, addressed=addressed)
     if fast_match is not None:
         fast_reply = dispatch(fast_match, db, cfg, redacted, language,
-                              executor=run_tool_with_retries, quiet=quiet)
+                              executor=run_tool_with_retries, quiet=quiet, own_words=own_words)
         if fast_match.silent and not fast_reply:
             debug_log(f'FAST_ROUTE {fast_match.command_id} done silently', 'routing')
             return ''
@@ -1116,6 +1125,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         if guided is not None:
             check_cancelled()
             debug_log('AUTOPILOT_ROUTE', 'routing')
+            mark_turn_private(autopilot.PRIVATE_SOURCE)  # it can quote what is on the screen
             return _deliver_reply(guided, redacted, cfg, tts, dialogue_memory, quiet)
     from ..bridge import modes as reply_modes
     reply_mode = reply_modes.active_mode()

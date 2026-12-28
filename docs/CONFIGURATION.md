@@ -351,7 +351,7 @@ Autopilot is a mode you start, in which Jarvis looks at the window in front of y
 | `autopilot_idle_minutes` | `5` | Ends it after this long without a request or a new step |
 | `autopilot_max_steps` | `25` | Looks and decisions per request |
 
-Everything stays on your PC: only the local chat model sees the window, and nothing is saved. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask it things while it is on. It needs a capable chat model: `qwen3.5:4b` works well, `qwen3.5:0.8b` does not.
+Everything stays on your PC: it starts only when your chat model runs on this PC, and neither the window nor what Jarvis says about it is saved to the log or the diary. Password fields are blacked out. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask it things while it is on. It needs a capable chat model: `qwen3.5:4b` works well, `qwen3.5:0.8b` does not.
 
 ### Gesture snapping
 

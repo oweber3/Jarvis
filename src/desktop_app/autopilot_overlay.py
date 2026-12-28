@@ -97,6 +97,7 @@ FADE_S = 0.2
 BREATH_PERIOD_S = 2.8
 FRAME_INTERVAL_MS = 33     # ~30 FPS only while visible and animations are enabled
 EXPOSE_TIMEOUT_MS = 1000
+WATCH_INTERVAL_MS = 1000    # how often a shown session checks that its frame is still on screen
 _MAX_DT = 0.1
 _SQRT2 = math.sqrt(2.0)
 
@@ -973,6 +974,12 @@ class AutopilotOverlay(QObject):
         self._expose_timer.setInterval(EXPOSE_TIMEOUT_MS)
         self._expose_timer.timeout.connect(self._on_expose_timeout)
 
+        # A session must never go on without its frame. Two misses in a row, so a rebuild in progress is not one.
+        self._missed = 0
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(WATCH_INTERVAL_MS)
+        self._watch_timer.timeout.connect(self._check_still_shown)
+
     # -- public API ---------------------------------------------------------
 
     def handle(self, event: dict) -> None:
@@ -1101,6 +1108,8 @@ class AutopilotOverlay(QObject):
         if self._all_exposed():
             self._awaiting_expose = False
             self._expose_timer.stop()
+            self._missed = 0
+            self._watch_timer.start()
             session = self._session
             debug_log(f"autopilot overlay: session {session} shown", "desktop")
             self.request.emit({"type": "shown", "session": session})
@@ -1109,6 +1118,13 @@ class AutopilotOverlay(QObject):
         if not self._awaiting_expose or self._session is None:
             return
         self._fail(self._session, "expose timeout")
+
+    def _check_still_shown(self) -> None:
+        if self._session is None or self._awaiting_expose:
+            return
+        self._missed = 0 if self._all_exposed() else self._missed + 1
+        if self._missed >= 2:
+            self._fail(self._session, "no longer on screen")
 
     def _set_phase(self, phase: str) -> None:
         self._phase = phase
@@ -1262,6 +1278,7 @@ class AutopilotOverlay(QObject):
         self._awaiting_expose = False
         self._expose_timer.stop()
         self._frame_timer.stop()
+        self._watch_timer.stop()
         self._disconnect_screen_signals()
         self._clear_marks()
         self._destroy_windows(self._border_windows)

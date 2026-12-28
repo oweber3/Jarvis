@@ -666,6 +666,17 @@ class TestAutopilotOverlayController:
             assert secret not in w.windowTitle()
         overlay.shutdown()
 
+    def test_a_frame_that_vanished_from_the_screen_ends_the_session(self, qapp, monkeypatch):
+        overlay, emitted = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 15)
+        overlay._check_still_shown()
+        assert overlay.session() == 15
+        overlay._border_windows[0].hide()
+        overlay._check_still_shown()
+        overlay._check_still_shown()
+        assert emitted[-1] == {"type": "failed", "session": 15}
+        assert overlay.session() is None and not overlay._watch_timer.isActive()
+
     def test_shutdown_emits_nothing_and_is_safe_to_call_twice(self, qapp, monkeypatch):
         overlay, emitted = self._make(qapp, monkeypatch)
         self._open_and_expose(qapp, overlay, 14)

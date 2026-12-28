@@ -415,6 +415,10 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
 
 
 
+def _words(text: str) -> list:
+    return re.findall(r"\w+", (text or "").lower(), re.UNICODE)
+
+
 class VoiceListener(threading.Thread):
     """Main voice listening thread that orchestrates all voice processing."""
 
@@ -530,6 +534,11 @@ class VoiceListener(threading.Thread):
         # Whether the request being collected or dispatched was addressed with the wake word (or the orb)
         # rather than engaged only by the hot window; short fast routes need it.
         self._request_addressed = True
+        # Speech engaged only because an Autopilot session is on: the utterance being processed, and the request.
+        self._session_only = False
+        self._request_session_only = False
+        # Whether the request is the words heard, not a model's reading of them.
+        self._request_own_words = True
 
         # Rolling transcript buffer for context-aware processing
         # Used for both retention and context passed to intent judge
@@ -963,6 +972,17 @@ class VoiceListener(threading.Thread):
         # Check hot window expiry
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
+        # Speech that only an Autopilot session engaged answers no confirmation, here or in the reply engine.
+        self._session_only = (autopilot_on and self._wake_timestamp is None
+                              and not self.state_manager.was_speech_during_hot_window(
+                                  utterance_start_time, utterance_end_time))
+        # A stop phrase alone ends the session whatever else it answers. The words Jarvis is saying do not: a stop
+        # captured while it spoke was judged above, before the echo checks.
+        if autopilot_on and not (received_during_tts and same_tts_context) and self._is_bare_stop(
+                extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
+                                         list(getattr(self.cfg, "wake_aliases", [])))):
+            _autopilot.stop("stop phrase")
+
         # A pending voice confirmation consumes only a reply addressed to Jarvis.
         if self._handle_pending_confirmation(
             text_lower, utterance_start_time, utterance_end_time
@@ -1003,7 +1023,8 @@ class VoiceListener(threading.Thread):
             _aliases = list(getattr(self.cfg, 'wake_aliases', []))
             _addressed = (
                 self._wake_timestamp is not None
-                or could_be_hot_window
+                or hot_window_open
+                or (autopilot_on and not _autopilot.active())  # the stop that has just ended the session
                 or is_wake_word_detected(
                     text_lower, _wake_word, list(set(_aliases) | {_wake_word}),
                     float(getattr(self.cfg, "wake_fuzzy_ratio", 0.78)))
@@ -1013,7 +1034,6 @@ class VoiceListener(threading.Thread):
                 if self._is_bare_stop(_stop_query):
                     debug_log('stop command cancels the reply in flight', 'voice')
                     print("  🛑 Stopped", flush=True)
-                    _autopilot.stop("stop phrase")
                     if _collecting:
                         self.state_manager.clear_collection()
                     self._cancel_pending_replies()
@@ -1041,6 +1061,8 @@ class VoiceListener(threading.Thread):
                 fast_query, self.cfg, self._last_detected_language, addressed=addressed, ambient=ambient)
             if fast_match is not None:
                 self._request_addressed = addressed
+                self._request_session_only = self._session_only
+                self._request_own_words = True
                 debug_log(f'FAST_ROUTE voice family={fast_match.family} tool={fast_match.tool_name}; judge and collection skipped', 'routing')
                 self._mark_turn("fast-command match")
                 self.state_manager.cancel_hot_window_activation()
@@ -1290,7 +1312,7 @@ class VoiceListener(threading.Thread):
                         hot_window_end = last_tts_finish + self.state_manager.hot_window_seconds
                         time_after_hot_window = utterance_start_time - hot_window_end if utterance_start_time > 0 and hot_window_end > 0 else float('inf')
 
-                        if 0 <= time_after_hot_window < hot_window_grace:
+                        if not self._session_only and 0 <= time_after_hot_window < hot_window_grace:
                             # Utterance started within grace period after hot window
                             debug_log(
                                 f"✅ Accepting as directed: started {time_after_hot_window:.2f}s after hot window expired",
@@ -1551,10 +1573,11 @@ class VoiceListener(threading.Thread):
                     max_workers=1, thread_name_prefix="jarvis-reply")
             executor = self._reply_executor
         executor.submit(self._generate_reply, query, self._last_detected_language, turn, cancelled,
-                        self._request_addressed)
+                        self._request_addressed, not self._request_session_only, self._request_own_words)
 
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
-                        cancelled: threading.Event, addressed: bool = True) -> None:
+                        cancelled: threading.Event, addressed: bool = True, may_confirm: bool = True,
+                        own_words: bool = True) -> None:
         """Run the reply engine for one query on the reply worker and speak it."""
         try:
             if cancelled.is_set():
@@ -1572,7 +1595,8 @@ class VoiceListener(threading.Thread):
                     engine_started = time.perf_counter()
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
-                        language=language, addressed=addressed,
+                        language=language, addressed=addressed, may_confirm=may_confirm,
+                        own_words=own_words,
                     )
                     if turn is not None:
                         turn.mark("reply engine", (time.perf_counter() - engine_started) * 1000)
@@ -1613,6 +1637,11 @@ class VoiceListener(threading.Thread):
         ``addressed`` defaults to whether this utterance carried the wake word.
         """
         self._request_addressed = self._wake_timestamp is not None if addressed is None else addressed
+        self._request_session_only = self._session_only and not self._request_addressed
+        # What follows in the collection is added as heard, so only the query itself can be a model's wording.
+        heard = extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
+                                         list(getattr(self.cfg, "wake_aliases", [])))
+        self._request_own_words = _words(query) in ([], _words(heard), _words(text_lower))
         self.state_manager.cancel_hot_window_activation()
         self._transcript_buffer.mark_segment_processed(text_lower)
         if self.tts is not None and self.tts.is_speaking():

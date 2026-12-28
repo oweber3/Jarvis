@@ -33,7 +33,7 @@ class Screen:
         self.captures = []
         self.refuse = None
 
-    def look(self, *, capture=False):
+    def look(self, *, capture=False, cancel=None):
         if self.refuse:
             raise CannotLook(self.refuse)
         self.captures.append(capture)
@@ -363,3 +363,143 @@ def test_nothing_the_session_logs_names_the_screen_or_the_request(rig, monkeypat
     text = " ".join(logged) + capsys.readouterr().out
     for private in ("save this file", "Save", "Editor", "Now this."):
         assert private not in text
+
+
+# -- races and loss ------------------------------------------------------------------------------------------
+
+def _answering(rig, *answers):
+    def present(event):
+        rig.overlay.events.append(event)
+        if event["type"] == "open":
+            for answer in answers:
+                answer(event["session"]) if callable(answer) else sessions.handle_request(
+                    {"type": answer, "session": event["session"]})
+    sessions.set_presenter(present)
+
+
+def test_an_overlay_lost_right_after_it_appeared_means_no_session(rig):
+    _answering(rig, "shown", "failed")
+    with pytest.raises(sessions.AutopilotUnavailable):
+        rig.service.start()
+    assert not sessions.active() and rig.overlay.events[-1]["type"] == "close"
+
+
+def test_a_switch_to_a_cloud_mode_while_the_overlay_appears_means_no_session(rig):
+    _answering(rig, lambda _n: setattr(rig, "mode", "codex"), "shown")
+    with pytest.raises(sessions.AutopilotUnavailable):
+        rig.service.start()
+    assert not sessions.active() and rig.overlay.events[-1]["type"] == "close"
+
+
+def test_an_overlay_that_can_no_longer_be_told_ends_the_session(rig):
+    rig.service.start()
+
+    def broken(_event):
+        raise OSError("pipe closed")
+    sessions._presenter = broken
+    rig.planner.steps = [show()]
+    with pytest.raises(RequestCancelled):
+        rig.service.instruct("how do I save")
+    assert not sessions.active()
+
+
+@pytest.mark.parametrize("url,model,allowed", [
+    ("http://localhost:11434", "qwen3.5:4b", True), ("http://127.0.0.1:11434", "m", True),
+    ("https://models.example.com", "m", False), ("http://192.168.1.20:11434", "m", False),
+    ("http://localhost:11434", "gpt-oss:20b-cloud", False), ("http://localhost:11434", "glm:cloud", False)])
+@pytest.mark.parametrize("provider", ["ollama", "openai_compatible"])
+def test_a_session_needs_a_chat_model_on_this_pc(rig, provider, url, model, allowed):
+    rig.cfg.llm_provider, rig.cfg.llm_chat_model = provider, model
+    rig.cfg.llm_base_url = rig.cfg.ollama_base_url = url
+    if allowed:
+        assert rig.service.start() == "started"
+    else:
+        with pytest.raises(sessions.AutopilotUnavailable):
+            rig.service.start()
+        assert rig.overlay.events == []
+
+
+def _wait(predicate):
+    import time
+    deadline = time.monotonic() + 3
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert predicate()
+
+
+def test_a_second_toggle_while_the_overlay_appears_cancels_the_start(rig):
+    rig.overlay.answer = None
+    rig.service._shown_timeout = 3
+    rig.service.toggle()
+    _wait(lambda: rig.overlay.last("open"))
+    rig.service.toggle()
+    _wait(lambda: rig.service._opening is None)
+    assert not sessions.active() and rig.said == []
+    assert [e["type"] for e in rig.overlay.events] == ["open", "close"]
+
+
+def test_nothing_starts_once_jarvis_is_closing(rig):
+    rig.service.close()
+    with pytest.raises(sessions.AutopilotUnavailable):
+        rig.service.start()
+    assert rig.overlay.events == []
+
+
+def test_a_slow_overlay_holds_up_neither_the_state_nor_the_end(rig):
+    rig.service.start()
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(event):
+        rig.overlay.events.append(event)
+        if event["type"] == "marks":
+            entered.set()
+            release.wait(3)
+    sessions._presenter = slow
+    rig.planner.steps = [show()]
+    outcome = []
+
+    def ask():
+        try:
+            outcome.append(rig.service.instruct("how do I save"))
+        except RequestCancelled:
+            outcome.append("cancelled")
+    asking = threading.Thread(target=ask)
+    asking.start()
+    assert entered.wait(3)
+    ending = threading.Thread(target=rig.service.stop)
+    ending.start()
+    _wait(lambda: not sessions.active())
+    release.set()
+    asking.join(3), ending.join(3)
+    assert outcome == ["cancelled"]
+    assert rig.overlay.events[-1]["type"] == "close"
+
+
+def test_a_failure_after_the_stop_says_nothing(rig):
+    def stopped_then_failed():
+        rig.service.stop()
+        raise OSError("gone")
+    rig.service.start()
+    rig.planner.steps = [stopped_then_failed]
+    with pytest.raises(RequestCancelled):
+        rig.service.instruct("how do I save")
+
+
+def test_locking_windows_while_the_next_step_is_worked_out_says_nothing(rig):
+    def locked():
+        rig.screen.is_locked = True
+        return show(OPEN, "Now this.")
+    rig.service.start()
+    rig.planner.steps = [show(more=True), locked]
+    rig.service.instruct("save this file")
+    with pytest.raises(RequestCancelled):
+        settle(rig, glance(OPEN))
+    assert rig.said == [] and not sessions.active() and rig.overlay.marks != ["Open"]
+
+
+def test_an_unnamed_target_that_moved_is_not_marked(rig):
+    field = Target("e1", "edit", "", (10, 50, 60, 70))
+    rig.service.start()
+    rig.planner.steps = [Step("show", "Type here.", (Mark(field, "box", "Here"),))]
+    assert rig.service.instruct("where do I type") == "Type here."
+    assert rig.overlay.marks == []

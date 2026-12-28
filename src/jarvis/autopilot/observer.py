@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, FrozenSet, List, Optional, Tuple
 
 from ..debug import debug_log
+from ..llm.errors import RequestCancelled
 
 Rect = Tuple[int, int, int, int]
 
@@ -95,9 +96,14 @@ class WindowsScreen:
     def front(self) -> Optional[dict]:
         from ..platform.windows import ui_automation
         front = ui_automation.foreground_target()
-        if front is not None:  # a dialog the window has open takes its place
-            front = {**front, "hwnd": ui_automation.resolve_hwnd(str(front["hwnd"]))}
-        return front
+        if front is None:
+            return None
+        hwnd = ui_automation.resolve_hwnd(str(front["hwnd"]))
+        if hwnd == front["hwnd"]:
+            return front
+        # A dialog the window has open takes its place. It can belong to another process than its owner.
+        return {**ui_automation.window_facts(hwnd), "hwnd": hwnd,
+                "owner": (front["process"], front["application"])}
 
     def bounds(self, hwnd: int) -> Optional[Rect]:
         from ..platform.windows import screen
@@ -108,14 +114,9 @@ class WindowsScreen:
         return visible_controls.read(hwnd, rect)
 
     def windows_above(self, hwnd: int) -> List[Tuple[int, str]]:
-        """``(hwnd, process)`` of every application window in front of ``hwnd``."""
-        from ..platform.windows.windows_mgmt import list_windows
-        above = []
-        for window in list_windows():
-            if window.hwnd == hwnd:
-                return above
-            above.append((window.hwnd, window.process))
-        return above
+        """``(hwnd, process)`` of everything visible in front of ``hwnd``, untitled and owned windows included."""
+        from ..platform.windows.windows_mgmt import surfaces_above
+        return surfaces_above(hwnd)
 
     def capture(self, rect: Rect) -> Any:
         from ..platform.windows import screen
@@ -165,29 +166,51 @@ class Observer:
             front = None
         if not front:
             raise CannotLook("No application window is in front, so there is nothing for me to look at.")
-        if self._excluded(front.get("process", ""), front.get("application", "")):
+        if self._excluded(front.get("process", ""), front.get("application", ""), *front.get("owner", ())):
             debug_log("window in front is excluded; not read", "autopilot")
             raise CannotLook("That application is on your Autopilot excluded list, so I am not looking at it.")
         return front
 
-    def _capture(self, hwnd: int, rect: Rect) -> Any:
-        """The window's pixels with everything of an excluded application on top of it blacked out."""
+    def _hidden(self, hwnd: int, rect: Rect) -> List[Rect]:
+        """The parts of ``rect`` that windows of excluded applications cover. A window whose application or place is
+        unknown counts as excluded (the whole of ``rect`` when its place is unknown)."""
+        if not getattr(self._cfg, "autopilot_excluded_apps", ()):
+            return []
         hidden = []
         for above, process in _bounded(lambda: self._screen.windows_above(hwnd), _QUICK_TIMEOUT_SEC):
-            if self._excluded(process):
-                bounds = self._screen.bounds(above)
-                covered = overlaps(rect, bounds) if bounds else None
-                if covered:
-                    hidden.append(covered)
+            if process and not self._excluded(process):
+                continue
+            try:
+                covered = overlaps(rect, self._screen.bounds(above) or rect)
+            except OSError:
+                covered = rect
+            if covered:
+                hidden.append(covered)
+        return hidden
+
+    def _capture(self, hwnd: int, rect: Rect, controls: Any) -> Any:
+        """The window's pixels, with password fields and everything of an excluded application blacked out. Raises
+        ``OSError`` when it cannot be known what has to be hidden."""
+        if controls is None or not controls.complete:
+            raise OSError("password fields unknown")
+        hidden = self._hidden(hwnd, rect)
         image = _bounded(lambda: self._screen.capture(rect), _CAPTURE_TIMEOUT_SEC)
+        if self._screen.bounds(hwnd) != rect or self._hidden(hwnd, rect) != hidden:
+            raise OSError("windows moved during the capture")
+        hidden += [covered for field_rect in controls.protected if (covered := overlaps(rect, field_rect))]
         for left, top, right, bottom in hidden:
             image.paste((0, 0, 0), (left - rect[0], top - rect[1], right - rect[0], bottom - rect[1]))
         if hidden:
-            debug_log(f"{len(hidden)} excluded region(s) blacked out", "autopilot")
+            debug_log(f"{len(hidden)} region(s) blacked out", "autopilot")
         return image
 
-    def look(self, *, capture: bool = False) -> Observation:
-        """The window in front. ``capture`` asks for the picture even when its controls look sufficient."""
+    def look(self, *, capture: bool = False, cancel: Any = None) -> Observation:
+        """The window in front. ``capture`` asks for the picture even when its controls look sufficient. Raises
+        ``RequestCancelled`` instead of going on once ``cancel`` is set."""
+        def check() -> None:
+            if cancel is not None and cancel.is_set():
+                raise RequestCancelled()
+
         front = self._front()
         hwnd = int(front["hwnd"])
         rect = self._screen.bounds(hwnd)
@@ -211,10 +234,14 @@ class Observer:
         image, captured = None, False
         named = sum(1 for t in targets if t.name)
         if self.captures_allowed and (capture or named < MIN_NAMED_CONTROLS):
+            check()
             try:
-                picture = self._capture(hwnd, rect)
+                picture = self._capture(hwnd, rect, found)
+                check()
                 targets.extend(self._text_targets(picture, rect, targets))
                 image, captured = self._screen.encode(picture), True
+            except RequestCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - the controls still answer without the picture
                 debug_log(f"capture unavailable ({type(exc).__name__})", "autopilot")
         if not targets and not texts and not captured:
@@ -251,21 +278,24 @@ class Observer:
         if rect is None:
             return None
         try:
-            controls = _bounded(lambda: self._screen.controls(hwnd, rect), _CONTROLS_TIMEOUT_SEC).controls
-        except (OSError, ValueError, TimeoutError):
-            controls = ()
+            found = _bounded(lambda: self._screen.controls(hwnd, rect), _CONTROLS_TIMEOUT_SEC)
+        except ValueError:  # runs as administrator: not looked at in any way
+            return None
+        except (OSError, TimeoutError):
+            found = None
+        controls = found.controls if found else ()
         named = [c for c in controls if c.name]
         thumb = None
         if self.captures_allowed and len(named) < MIN_NAMED_CONTROLS:
             try:
-                thumb = self._capture(hwnd, rect).convert("L")
+                thumb = self._capture(hwnd, rect, found).convert("L")
                 thumb.thumbnail((_THUMB_EDGE, _THUMB_EDGE))
             except Exception as exc:  # noqa: BLE001 - without a picture the controls alone tell
                 debug_log(f"glance capture unavailable ({type(exc).__name__})", "autopilot")
         return Glance(
             hwnd, rect,
             frozenset((c.kind, c.name, c.state) for c in named),
-            frozenset((c.kind, c.name, place) for c in named
+            frozenset((c.kind, c.name, place) for c in controls
                       if (place := overlaps(c.rect, rect))), thumb)
 
     def locked(self) -> bool:

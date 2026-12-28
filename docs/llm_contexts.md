@@ -246,10 +246,10 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 ## 14c. Autopilot Guide Planner (opt-in, only during a session)
 
 - **File**: `src/jarvis/autopilot/planner.py` ([spec](../src/jarvis/autopilot/autopilot.spec.md)).
-- **Gating**: `autopilot_enabled` on Windows, a session the user started, local reply mode. One call per spoken or typed request that no fast command takes, one more when the model asks for a capture or its answer is unusable, and one each time the screen changes and settles while further steps are expected. At most `autopilot_max_steps` (25) looks per request.
+- **Gating**: `autopilot_enabled` on Windows, a session the user started, local reply mode, and a chat model on a loopback address that is not an Ollama cloud model. One call per spoken or typed request that no fast command takes, one more when the model asks for a capture or its answer is unusable, and one each time the screen changes and settles while further steps are expected. At most `autopilot_max_steps` (25) looks per request.
 - **Model**: `Tier.CHAT`, `thinking=False`, temperature 0, at most 1500 tokens, 60 s timeout, cancellable. The JSON schema goes in `format` on Ollama only.
 - **Input**: a fixed system prompt; then the window's controls and static texts, redacted and fenced as untrusted; the steps already shown (last 8); the user's redacted request, last. The captured window as an image when there is one and the model takes images.
-- **Output**: a JSON object (`say`, `marks`, `kind`, `more`), checked before anything is shown. `say` is the reply, with no main loop. `other` sends the request on to the normal path (#1 and what precedes it).
+- **Output**: a JSON object (`say`, `marks`, `kind`, `more`), checked before anything is shown. `say` is the reply, with no main loop, and its turn is private (source `autopilot`): out of the diary, the console log and cloud requests. `other` sends the request on to the normal path (#1 and what precedes it).
 - **Eval**: `evals/test_autopilot_guide.py`.
 
 ## 15. Server Capability Probe (setup-time, OpenAI-compatible only)

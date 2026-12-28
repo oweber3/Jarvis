@@ -189,6 +189,116 @@ def test_an_overheard_yes_does_not_approve_a_pending_action(rig, listener, monke
     store.handle_voice_response.assert_not_called()
 
 
+def test_an_overheard_yes_is_not_an_approval_in_the_reply_engine_either(rig, listener, monkeypatch):
+    """Without a judge the words are taken as a request, which must still not answer the question."""
+    from jarvis.reply import engine
+    from jarvis.tools import confirmation
+    store = MagicMock()
+    store.has_pending_voice.return_value = True
+    monkeypatch.setattr(confirmation, "get_confirmation_store", lambda: store)
+    listener._intent_judge = None
+    rig.service.start()
+    rig.planner.steps = [show(say="Yes to what?")] * 2
+    done = []
+    real = engine.run_reply_engine
+    monkeypatch.setattr(engine, "run_reply_engine", lambda *a, **k: done.append(real(*a, **k)))
+    listener.state_manager.voice_collect_seconds = 0.01
+    hear(listener, "yes")
+    time.sleep(0.05)
+    listener._check_query_timeout()
+    deadline = time.monotonic() + 3
+    while not done and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert done == ["Yes to what?"]
+    store.handle_voice_response.assert_not_called()
+    store.clear_pending.assert_not_called()
+
+
+@pytest.mark.parametrize("heard,read_as,own", [
+    ("jarvis how do i start autopilot", "start autopilot", False),
+    ("jarvis start autopilot", "start autopilot", True),
+    ("jarvis, start autopilot!", "Start autopilot.", True)])
+def test_only_the_words_heard_count_as_the_users_command(rig, listener, monkeypatch, heard, read_as, own):
+    from jarvis.reply import engine
+    calls = []
+    monkeypatch.setattr(engine, "run_reply_engine", lambda *a, **k: calls.append(k))
+    _install_intent_judge(listener, _make_judgment(query=read_as))
+    listener.state_manager.voice_collect_seconds = 0.01
+    hear(listener, heard)
+    time.sleep(0.05)
+    listener._check_query_timeout()
+    deadline = time.monotonic() + 3
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert calls[0]["own_words"] is own
+
+
+def test_a_models_reading_of_the_words_cannot_start_a_session(rig, tool, mock_config):
+    from jarvis.reply import engine
+    engine.run_reply_engine(None, mock_config, None, "start autopilot", MagicMock(), quiet=True, own_words=False)
+    assert not sessions.active()
+    engine.run_reply_engine(None, mock_config, None, "start autopilot", MagicMock(), quiet=True)
+    assert sessions.active()
+
+
+def test_a_judge_that_blames_echo_for_a_rejection_is_still_heeded(rig, listener):
+    _install_intent_judge(listener, _make_judgment(directed=False, reasoning="echo of the assistant"))
+    rig.service.start()
+    now = time.time()
+    listener.echo_detector._last_tts_finish_time = now - 0.6 - listener.state_manager.hot_window_seconds - 1
+    hear(listener, "dinner is ready in ten minutes")
+    assert not listener.state_manager.is_collecting()
+
+
+def test_a_stop_that_answers_a_confirmation_ends_the_session_too(rig, listener, monkeypatch):
+    from jarvis.tools import confirmation
+    store = MagicMock()
+    store.has_pending_voice.return_value = True
+    store.handle_voice_response.return_value = confirmation.VoiceResponseStatus.NEGATIVE
+    monkeypatch.setattr(confirmation, "get_confirmation_store", lambda: store)
+    rig.service.start()
+    hear(listener, "jarvis stop")
+    store.handle_voice_response.assert_called_once()
+    assert not sessions.active()
+
+
+# -- what a step says ------------------------------------------------------------------------------------------
+
+def _memory():
+    from jarvis.memory.conversation import DialogueMemory
+    return DialogueMemory(inactivity_timeout=300, max_interactions=20)
+
+
+def test_a_spoken_step_stays_out_of_the_log_the_diary_and_the_cloud(rig, mock_config, capsys):
+    from jarvis.reply import engine
+    memory = _memory()
+    rig.service.start()
+    rig.planner.steps = [show(say="Open the Contoso merger tab.")]
+    assert engine.run_reply_engine(None, mock_config, None, "where is it", memory, origin="voice")
+    assert "Contoso" not in capsys.readouterr().out
+    assert "Contoso" not in str(memory.get_pending_chunks())
+    assert memory.private_context_sources() == {sessions.PRIVATE_SOURCE}
+    from jarvis.bridge.tools import CLOUD_GATED_TOOLS
+    assert sessions.PRIVATE_SOURCE not in CLOUD_GATED_TOOLS, "nothing could ever share it"
+
+
+def test_a_step_that_follows_on_its_own_is_as_private(rig, monkeypatch, capsys, mock_config):
+    from jarvis import daemon
+    from jarvis.autopilot import keys
+    memory = _memory()
+    monkeypatch.setattr(daemon, "_global_dialogue_memory", memory)
+    monkeypatch.setattr(daemon, "_global_voice_listener", None)
+    monkeypatch.setattr(daemon, "_global_tts_engine", None)
+    monkeypatch.setattr(daemon, "_stdin_ipc_enabled", lambda: False)
+    monkeypatch.setattr(keys.KeyWatcher, "start", lambda self: False)
+    daemon.start_autopilot(mock_config)
+    rig.service._deliver_text("Open the Contoso merger tab.")
+    assert "Contoso" not in capsys.readouterr().out
+    assert "Contoso" not in str(memory.get_pending_chunks())
+    assert memory.private_context_sources() == {sessions.PRIVATE_SOURCE}
+    daemon.stop_autopilot()
+
+
 # -- the desktop pipe ------------------------------------------------------------------------------------------
 
 def test_events_go_to_the_desktop_app_and_its_answers_come_back(rig, monkeypatch, capsys):
@@ -207,6 +317,31 @@ def test_events_go_to_the_desktop_app_and_its_answers_come_back(rig, monkeypatch
     assert [e["type"] for e in sent] == ["open", "phase"]
     assert daemon.handle_ipc_stdin_line(protocol.encode_request({"type": "stop"}))
     assert not sessions.active()
+
+
+def test_text_the_daemon_prints_cannot_pass_for_an_event(monkeypatch):
+    from types import SimpleNamespace
+    from desktop_app import app
+    close = {"type": "close", "session": 1}
+    lines = [f"Jarvis said {protocol.encode_event(close)}\n", protocol.encode_event(close, "guess") + "\n",
+             "noise" + protocol.encode_event({**close, "session": 2}, "k3y") + "\n"]
+    seen = []
+    process = SimpleNamespace(stdout=SimpleNamespace(readline=lambda: lines.pop(0) if lines else ""))
+    tray = SimpleNamespace(
+        daemon_process=process, is_listening=False, _autopilot_key="k3y", _confirm_relay=None,
+        _autopilot_signals=SimpleNamespace(event=SimpleNamespace(emit=seen.append)),
+        _on_reply_mode_ipc_line=lambda line: None, log_signals=SimpleNamespace(new_log=MagicMock()))
+    app.JarvisSystemTray._read_daemon_logs(tray)
+    assert seen == [{**close, "session": 2}, None]
+
+
+def test_the_key_is_not_left_for_child_processes(monkeypatch):
+    import os
+    from jarvis import daemon
+    monkeypatch.setattr(daemon, "_autopilot_key", "")
+    monkeypatch.setenv(protocol.KEY_VARIABLE, "k3y")
+    daemon.take_autopilot_key()
+    assert daemon._autopilot_key == "k3y" and protocol.KEY_VARIABLE not in os.environ
 
 
 def test_marks_never_reach_the_log_window():

@@ -32,7 +32,7 @@ def test_only_visible_controls_inside_the_window_are_listed():
 
 def test_a_password_field_and_everything_in_it_is_left_out():
     root = node("window", children=[node("edit", "Password", password=True, children=[node("text", "hunter2")])])
-    assert flatten(root, WINDOW) == VisibleControls()
+    assert flatten(root, WINDOW) == VisibleControls(protected=((10, 10, 50, 30),))
 
 
 def test_text_that_only_repeats_a_control_is_left_out():
@@ -132,6 +132,73 @@ def test_an_elevated_window_and_no_window_are_explained():
         observer(Screen(ValueError("It runs as administrator."))).look()
     with pytest.raises(CannotLook):
         observer(Screen(process="")).look()
+
+
+def test_an_excluded_dialog_of_an_allowed_application_is_never_read():
+    screen = Screen()
+    screen.front = lambda: {"hwnd": 2, "process": "keepassxc", "application": "KeePassXC", "owner": ("editor", "Editor")}
+    with pytest.raises(CannotLook):
+        observer(screen, autopilot_excluded_apps=["keepassxc"]).look()
+    screen.front = lambda: {"hwnd": 2, "process": "helper", "application": "Helper", "owner": ("keepassxc", "KeePassXC")}
+    with pytest.raises(CannotLook):
+        observer(screen, autopilot_excluded_apps=["keepassxc"]).look()
+
+
+@pytest.mark.parametrize("process,place", [("keepassxc", None), ("", (100, 100, 200, 200))],
+                         ids=["place unknown", "application unknown"])
+def test_a_window_on_top_that_cannot_be_judged_is_hidden(process, place):
+    screen = Screen(buttons(1))
+    screen.above, screen.places[2] = [(2, process)], place
+    observer(screen, autopilot_excluded_apps=["KeePassXC"]).look()
+    assert screen.read.getpixel((150, 150)) == (0, 0, 0)
+
+
+def test_a_capture_during_which_an_excluded_window_appeared_is_thrown_away():
+    screen = Screen(buttons(1))
+    take = screen.capture
+
+    def capture(rect):
+        screen.above = [(2, "keepassxc")]
+        return take(rect)
+    screen.capture = capture
+    seen = observer(screen, autopilot_excluded_apps=["KeePassXC"]).look()
+    assert not seen.captured and seen.image is None
+
+
+def test_a_password_field_is_blacked_out_of_every_picture():
+    screen = Screen(VisibleControls(buttons(1).controls, protected=((100, 100, 200, 200),)))
+    observer(screen).look()
+    assert screen.read.getpixel((150, 150)) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("controls", [VisibleControls(buttons(1).controls, complete=False), OSError("no UIA")])
+def test_no_picture_when_it_is_unknown_where_password_fields_are(controls):
+    screen = Screen(controls)
+    try:
+        observer(screen).look(capture=True)
+    except CannotLook:
+        pass
+    observer(screen).glance()
+    assert screen.captured == []
+
+
+def test_an_elevated_window_is_not_even_glanced_at():
+    screen = Screen(ValueError("It runs as administrator."))
+    assert observer(screen).glance() is None and screen.captured == []
+
+
+def test_a_look_stopped_while_the_controls_are_read_takes_no_picture():
+    import threading
+    from jarvis.llm.errors import RequestCancelled
+    screen, stop = Screen(), threading.Event()
+
+    def controls(*_):
+        stop.set()
+        return buttons(1)
+    screen.controls = controls
+    with pytest.raises(RequestCancelled):
+        observer(screen).look(cancel=stop)
+    assert screen.captured == []
 
 
 def test_glances_tell_a_changed_window_from_an_unchanged_one():

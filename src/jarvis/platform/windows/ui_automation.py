@@ -526,6 +526,11 @@ def _window_facts(hwnd: int) -> dict:
             'state': windows_mgmt._window_state(hwnd)}
 
 
+def window_facts(hwnd: int) -> dict:
+    """Process, application name, display and state of any window. Never its title."""
+    return _window_facts(hwnd)
+
+
 def foreground_target() -> Optional[dict]:
     """The window the user is looking at: ``hwnd``, ``process``, ``application``, ``monitor``, ``state``.
 

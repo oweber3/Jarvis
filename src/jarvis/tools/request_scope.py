@@ -81,8 +81,9 @@ def from_phone() -> bool:
 
 
 @contextmanager
-def user_commanding(tool_name: str) -> Iterator[None]:
-    """The user's own words named ``tool_name`` (a deterministic fast command), for the duration of its run."""
+def user_commanding(tool_name: Optional[str]) -> Iterator[None]:
+    """The user's own words named ``tool_name`` (a deterministic fast command), for the duration of its run.
+    ``None`` when they did not."""
     token = _user_command.set(tool_name)
     try:
         yield

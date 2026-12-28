@@ -699,9 +699,20 @@ def uninstall_desktop_confirmations() -> None:
     _pipe_dialog_presenter = None
 
 
+# What marks this daemon's Autopilot event lines as its own; empty when no desktop app gave one.
+_autopilot_key = ""
+
+
+def take_autopilot_key() -> None:
+    """Take the key out of the environment, so that no child process (an MCP server, a cloud CLI) inherits it."""
+    global _autopilot_key
+    from .autopilot.protocol import KEY_VARIABLE
+    _autopilot_key = os.environ.pop(KEY_VARIABLE, "")
+
+
 def _send_autopilot_event(event: dict) -> None:
     from .autopilot import protocol
-    _write_stdout_line(protocol.encode_event(event))
+    _write_stdout_line(protocol.encode_event(event, _autopilot_key))
 
 
 def start_autopilot(cfg) -> None:
@@ -710,12 +721,13 @@ def start_autopilot(cfg) -> None:
     from .autopilot import session
     from .autopilot.keys import KeyWatcher
     from .bridge import modes as reply_modes
-    if _desktop_owns_stdio():
+    if _desktop_owns_stdio() and _autopilot_key:
         session.set_presenter(_send_autopilot_event)
     service = session.get_service()
     if service is None:
         return
-    service.set_deliver(lambda text: deliver_announcement(text, emoji="🧭"))
+    service.set_deliver(lambda text: deliver_announcement(
+        text, private_sources=(session.PRIVATE_SOURCE,), emoji="🧭"))
     reply_modes.add_listener(service.on_reply_mode)
     keys = KeyWatcher(getattr(cfg, "autopilot_hotkey", ""), service.toggle, lambda: service.stop("escape"))
     if keys.start():
@@ -1757,6 +1769,7 @@ def main(smoke_test: bool = False) -> None:
     _install_signal_handlers()
     close_state_channel = open_assistant_state_channel()
 
+    take_autopilot_key()
     cfg = load_settings()
     configure_windows_tools(cfg)
     configure_reply_mode_tool(cfg)

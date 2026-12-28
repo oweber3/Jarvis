@@ -3084,6 +3084,10 @@ class JarvisSystemTray:
                 # treat a non-TTY stdin as "no monitor" on non-Windows, and a
                 # stray /dev/null wouldn't kill it.
                 env["JARVIS_STDIN_IPC"] = "1"
+                # Marks this daemon's Autopilot lines, so nothing it merely prints can pass for one.
+                import secrets
+                from jarvis.autopilot.protocol import KEY_VARIABLE
+                self._autopilot_key = env[KEY_VARIABLE] = secrets.token_hex(16)
 
                 # Use creationflags to prevent console window popup on Windows
                 # CREATE_NEW_PROCESS_GROUP is needed for CTRL_BREAK_EVENT to work
@@ -3265,6 +3269,7 @@ class JarvisSystemTray:
 
         if relay is None:
             relay = getattr(self, "_confirm_relay", None)
+        autopilot_key = getattr(self, "_autopilot_key", "")
         process = self.daemon_process
         try:
             while True:
@@ -3287,7 +3292,7 @@ class JarvisSystemTray:
                 # another daemon thread at the same moment can end up in front of them.
                 confirm_at = line.find(CONFIRM_IPC_PREFIX)
                 web_chat_at = line.find(WEB_CHAT_EVENT_PREFIX)
-                autopilot_at = line.find(AUTOPILOT_EVENT_PREFIX)
+                autopilot_at = line.find(AUTOPILOT_EVENT_PREFIX + autopilot_key) if autopilot_key else -1
                 if line.startswith(CHAT_IPC_PREFIX):
                     self._chat_ipc_signals.line_received.emit(line)
                 elif confirm_at >= 0:
@@ -3295,7 +3300,7 @@ class JarvisSystemTray:
                 elif web_chat_at >= 0:
                     self._take_web_chat_announcement(line[web_chat_at:])
                 elif autopilot_at >= 0 and self.daemon_process is process:
-                    event = parse_event(line[autopilot_at:])
+                    event = parse_event(line[autopilot_at:], autopilot_key)
                     if event is not None:
                         self._autopilot_signals.event.emit(event)
                 face_state = _face_state_from_line(line)
