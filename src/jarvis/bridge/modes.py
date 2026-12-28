@@ -17,11 +17,30 @@ from ..debug import debug_log
 from . import runtime
 
 LOCAL, CODEX, CLAUDE = "local", "codex", "claude"
-CLOUD_MODES = (CODEX, CLAUDE)
+
+
+@dataclass(frozen=True)
+class Provider:
+    """The switchboard needs only names until the user enters this mode."""
+    label: str
+    short_name: str
+    destination: str
+    package: str
+
+    def create_service(self, cfg: Any) -> Any:
+        return importlib.import_module(f"{self.package}.lifecycle").create_service(cfg)
+
+    def failure_text(self, reason: str) -> str:
+        return importlib.import_module(f"{self.package}.service").failure_text(reason)
+
+
+PROVIDERS = {
+    CODEX: Provider("ChatGPT (Codex)", "Codex", "OpenAI through Codex", "jarvis.codex_bridge"),
+    CLAUDE: Provider("Claude", "Claude", "Anthropic through Claude Code", "jarvis.claude_bridge"),
+}
+CLOUD_MODES = tuple(PROVIDERS)
 MODES = (LOCAL,) + CLOUD_MODES
-LABELS = {LOCAL: "Local", CODEX: "ChatGPT (Codex)", CLAUDE: "Claude"}
-_PROVIDERS = {CODEX: "OpenAI through Codex", CLAUDE: "Anthropic through Claude Code"}
-_SERVICE_MODULES = {CODEX: "jarvis.codex_bridge", CLAUDE: "jarvis.claude_bridge"}
+LABELS = {LOCAL: "Local", **{mode: provider.label for mode, provider in PROVIDERS.items()}}
 
 
 @dataclass(frozen=True)
@@ -215,20 +234,12 @@ def reset() -> None:
 
 
 def _default_factories() -> Dict[str, Callable[[Any], Any]]:
-    def build(mode: str) -> Callable[[Any], Any]:
-        def factory(cfg: Any) -> Any:
-            return importlib.import_module(f"{_SERVICE_MODULES[mode]}.lifecycle").create_service(cfg)
-        return factory
-    return {mode: build(mode) for mode in CLOUD_MODES}
+    return {mode: provider.create_service for mode, provider in PROVIDERS.items()}
 
 
 def _persist(values: Dict[str, Any]) -> bool:
     from ..config import update_config_values
     return update_config_values(values)
-
-
-def _failure_text(mode: str, reason: str) -> str:
-    return importlib.import_module(f"{_SERVICE_MODULES[mode]}.service").failure_text(reason)
 
 
 def _start_service(mode: str) -> bool:
@@ -245,7 +256,7 @@ def _start_service(mode: str) -> bool:
         _service, _warm = service, warm
     runtime.set_service(service)
     print(f"🛰️ {LABELS[mode]} replies in the background", flush=True)
-    print(f"  ☁️ Requests, permitted context and tool results are sent to {_PROVIDERS[mode]}", flush=True)
+    print(f"  ☁️ Requests, permitted context and tool results are sent to {PROVIDERS[mode].destination}", flush=True)
     print("  🏠 Say \"go local\" or choose Local in the tray to switch back at any time", flush=True)
     warm.start()
     return True
@@ -259,7 +270,7 @@ def _warm_up(mode: str, service: Any) -> None:
     if failure is None:
         print(f"  ✅ {LABELS[mode]} is ready in the background", flush=True)
     else:
-        print(f"  ⚠️ {_failure_text(mode, failure)}", flush=True)
+        print(f"  ⚠️ {PROVIDERS[mode].failure_text(failure)}", flush=True)
 
 
 def _stop_service(reason: str) -> None:
