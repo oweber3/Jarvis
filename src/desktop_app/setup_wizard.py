@@ -2592,46 +2592,6 @@ class ModelsPage(ScrollableWizardPage):
         return super().nextId()
 
 
-def _is_faster_whisper_turbo_supported() -> bool:
-    """Check if the installed faster-whisper supports the large-v3-turbo model."""
-    try:
-        import faster_whisper
-        from packaging.version import Version
-        return Version(faster_whisper.__version__) >= Version("1.1.0")
-    except Exception:
-        return False
-
-
-def _get_effective_whisper_backend(
-    apple_silicon: bool,
-    backend_preference: Optional[str] = None,
-) -> str:
-    """Resolve the Whisper backend the listener will use.
-
-    MLX is only usable on Apple Silicon when its import succeeds.  An
-    explicit faster-whisper preference disables MLX, while an explicit MLX
-    preference falls back to faster-whisper when MLX is unavailable.  Keep
-    this resolution in sync with ``VoiceListener._determine_whisper_backend``
-    so the wizard never offers a model the listener cannot load.
-    """
-    if backend_preference is None:
-        try:
-            cfg = load_settings()
-            backend_preference = getattr(cfg, "whisper_backend", "auto")
-        except Exception:
-            backend_preference = "auto"
-
-    backend_preference = str(backend_preference or "auto").lower()
-    if backend_preference not in ("auto", "mlx", "faster-whisper"):
-        backend_preference = "auto"
-
-    if backend_preference == "faster-whisper":
-        return "faster-whisper"
-
-    mlx_available = apple_silicon and check_mlx_whisper_installed()
-    return "mlx" if mlx_available else "faster-whisper"
-
-
 class _SliderScale(QWidget):
     """A row of labels, each centred on one stop of a horizontal slider.
 
@@ -2736,7 +2696,7 @@ class WhisperSetupPage(ScrollableWizardPage):
         ("base", "Base", "~140MB", "~1GB VRAM", "Fast, decent accuracy"),
         ("small", "Small", "~465MB", "~2GB VRAM", "Good balance of speed and accuracy"),
         ("medium", "Medium", "~1.5GB", "~5GB VRAM", "Best balance (Recommended)"),
-        ("large-v3-turbo", "Large V3 Turbo", "~1.5GB", "~6GB VRAM", "Best accuracy, needs more VRAM"),
+        ("large-v3-turbo", "Turbo", "~1.5GB", "~6GB VRAM", "Large v3 Turbo recognises speech quickly and needs more memory"),
     ]
 
     # English-only models - optimised for English, slightly better accuracy
@@ -2956,17 +2916,8 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._worker: Optional[CommandWorker] = None
 
     def _get_current_model_options(self) -> list:
-        """Get the model options list based on current language mode.
-
-        Filters out large-v3-turbo unless the effective Whisper backend can
-        load it.  MLX supports turbo on Apple Silicon; faster-whisper needs a
-        version that includes the model.
-        """
-        options = self.WHISPER_MODEL_OPTIONS_EN if self._is_english_only else self.WHISPER_MODEL_OPTIONS
-        backend = _get_effective_whisper_backend(self._is_apple_silicon)
-        if backend != "mlx" and not _is_faster_whisper_turbo_supported():
-            options = [opt for opt in options if opt[0] != "large-v3-turbo"]
-        return options
+        """Turbo is multilingual on both Whisper backends."""
+        return self.WHISPER_MODEL_OPTIONS_EN if self._is_english_only else self.WHISPER_MODEL_OPTIONS
 
     def _on_language_changed(self, is_english: bool):
         """Handle language mode change."""
@@ -3004,8 +2955,6 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._name_scale.set_texts([name for _, name, _, _, _ in options])
         self._size_scale.set_texts([f"{size}\n{vram}" for _, _, size, vram, _ in options])
 
-        # Find best matching position for current selection. If a stale turbo
-        # selection was filtered out, use the same medium fallback as startup.
         model_ids = [m[0] for m in options]
         current_base = self._selected_whisper_model.replace(".en", "")
 
@@ -3019,8 +2968,6 @@ class WhisperSetupPage(ScrollableWizardPage):
             slider_pos = model_ids.index(target)
         elif current_base == "large-v3-turbo" and "medium.en" in model_ids:
             slider_pos = model_ids.index("medium.en")
-        elif current_base == "large-v3-turbo" and "medium" in model_ids:
-            slider_pos = model_ids.index("medium")
         elif "tiny.en" in model_ids:
             slider_pos = model_ids.index("tiny.en")
         elif "tiny" in model_ids:
@@ -3237,9 +3184,6 @@ class WhisperSetupPage(ScrollableWizardPage):
 
         if success:
             self._refresh_mlx_status()
-            # MLX may have been installed while this page was open. Rebuild
-            # the choices so large-v3-turbo becomes selectable immediately.
-            self._rebuild_slider_ui()
         else:
             self.status_label.setText(f"Failed to install MLX Whisper: {message}")
             set_role(self.status_label, "status-error")

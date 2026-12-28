@@ -120,7 +120,6 @@ def test_whisper_slider_labels_sit_at_their_stops_without_overlap(qapp, monkeypa
     from PyQt6.QtWidgets import QApplication, QLabel
 
     # Five stops (turbo offered) is the tightest case.
-    monkeypatch.setattr(ui, "_is_faster_whisper_turbo_supported", lambda: True)
     monkeypatch.setattr(ui, "load_settings",
                         lambda: SimpleNamespace(whisper_model="small.en" if english else "small"))
     wizard = QWizard()

@@ -96,10 +96,13 @@ is ready. The first LLM-backed request after startup or idle may be slower.
 
 Speed is relative to the original large model. [Source](https://github.com/openai/whisper)
 
-`large-v3-turbo` is available when MLX Whisper is usable on Apple Silicon or
-faster-whisper 1.1.0 or newer is installed. If the selected faster-whisper
-cannot load turbo, the wizard hides that option and an existing turbo setting
-loads `medium` instead. Choose a different model in Settings → Advanced → Speech recognition (shown when **Show advanced settings** is ticked).
+Choose **Turbo** in multilingual setup or **Large v3 Turbo** in **Settings → Advanced → Speech recognition** with **Show advanced settings** ticked. The default is `medium`. With faster-whisper, `large-v3-turbo` downloads a pinned conversion once and then works offline. MLX uses its own Turbo model. Overlapping voices can cause Turbo to follow the wrong speaker.
+
+The following settings apply to voice commands. Dictation shares the chosen model and uses its own decoding settings.
+
+- `whisper_language` defaults to `""` for automatic detection on each command. Set a Whisper language code such as `"en"` if you always speak one language.
+- `whisper_hints_enabled` defaults to `false`. Turn it on to help faster-whisper recognise your wake word, app aliases, workspaces and visible smart home devices. Hints stay on this computer. MLX ignores them.
+- `whisper_hint_words` defaults to `[]`. Add names or phrases such as `["MATLAB", "Visual Studio Code"]`. The wake word and these entries take priority in the combined limit of 24 names and 200 characters. Keep the list short, as unrelated hints can affect accuracy.
 
 With the faster-whisper backend, `whisper_model` also accepts a Hugging Face
 model ID such as `deepdml/faster-whisper-large-v3-turbo-ct2`, or a local
