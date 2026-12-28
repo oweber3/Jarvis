@@ -12,6 +12,7 @@ Native Windows control is two layers. `jarvis.platform.windows` holds OS functio
 - All tools in this spec are routine local actions and need no confirmation, with two exceptions: an `inputControl` hotkey that closes or deletes (see below) needs voice confirmation, and `uiControl` (`ui_automation.spec.md`) needs voice confirmation to act on a control named for an irreversible action and denies typing into or reading a password field.
 - `windows_tools_enabled` (default `true`) disables every tool in this spec. A disabled tool returns a failure naming the key and touches nothing.
 - Process data is limited to executable names, counts, memory and CPU share. Command lines and window titles are never read by these tools. The one exception is the user's explicit, opt-in activity log, which records the foreground application and a redacted window title (`memory/activity_log.spec.md`).
+- `screen.session_locked()` says whether this Windows session is locked, and `screen.read_lines(image)` returns OCR lines with their word boxes; both serve Autopilot (`autopilot/autopilot.spec.md`).
 
 ## systemVolume
 

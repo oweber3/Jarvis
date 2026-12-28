@@ -264,7 +264,7 @@ On small models, a caveat line is appended above a more involved example to set 
 
 **Best-effort semantics:** Every warmup path swallows its own errors and returns a bool. A failed warmup prints `⚠️ … warmup failed — will load on first use` but never blocks or crashes the listener — voice input is prioritised over startup latency.
 
-## The Three Listening Modes
+## The Listening Modes
 
 ### 1. Wake Word Mode (Default)
 
@@ -322,6 +322,15 @@ While TTS is playing, echo rejection and stop commands are handled with fast tex
 - Intent judge uses this context to identify echo
 
 **Barge-in:** with an enrolled voice, the owner talking over Jarvis lowers its volume before Whisper has run (see Speaker Verification and Barge-in). The text-based stop and echo handling above then decide what happens next.
+
+### 4. Autopilot Session
+
+While an Autopilot session is on (`autopilot/autopilot.spec.md`), speech needs no wake word. An utterance outside the hot window is treated as engaged: it gets the early echo check, the fast commands and the intent judge, and the wake word is still recognised. It is not a hot window in two ways:
+
+- When the judge says with high confidence that the speech was not meant for Jarvis, that stands. In a real hot window it is overridden.
+- It does not answer a pending confirmation. That still takes the wake word or the real hot window, so an overheard "yes" approves nothing.
+
+A bare stop phrase ends the session, with or without the wake word, whether Jarvis is speaking, working something out or silent. Speaker verification, echo handling and the dictation pause apply as always. When the judge is unavailable, non-echo speech is accepted as in the hot window.
 
 ### Reply Generation and Stopping a Pending Reply
 

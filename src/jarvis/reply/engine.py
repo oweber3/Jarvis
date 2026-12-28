@@ -1107,6 +1107,16 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             debug_log(f'FAST_ROUTE {fast_match.command_id} done silently', 'routing')
             return ''
         return _deliver_reply(fast_reply, redacted, cfg, tts, dialogue_memory, quiet)
+    if not attachments and origin in ("voice", "chat"):
+        from ..autopilot import session as autopilot
+        guide = autopilot.get_service()
+        # During an Autopilot session a request about the screen is answered by showing it; any other
+        # (``None``) goes on below as usual.
+        guided = guide.instruct(redacted, language, current_cancel()) if guide is not None else None
+        if guided is not None:
+            check_cancelled()
+            debug_log('AUTOPILOT_ROUTE', 'routing')
+            return _deliver_reply(guided, redacted, cfg, tts, dialogue_memory, quiet)
     from ..bridge import modes as reply_modes
     reply_mode = reply_modes.active_mode()
     if reply_mode != reply_modes.LOCAL:

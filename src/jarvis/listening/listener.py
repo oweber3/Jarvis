@@ -799,6 +799,11 @@ class VoiceListener(threading.Thread):
         # rejection ends only its own engagement, never a reply being worked on.
         engaged_here = False
 
+        # While an Autopilot session is on, speech needs no wake word (autopilot/autopilot.spec.md, Listening). It
+        # is not a hot window: the judge's "not directed" stands, and a pending confirmation is not answered by it.
+        from ..autopilot import session as _autopilot
+        autopilot_on = _autopilot.active()
+
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
         # This prevents: false engagement on echo, intent judge blocking the audio
@@ -816,7 +821,8 @@ class VoiceListener(threading.Thread):
                 debug_log("speech started after the echo window; no echo check", "voice")
             # A fragment of a request being collected gets the same check, so
             # echo never joins the request.
-            if (in_hot_window or received_during_tts or self.state_manager.is_collecting()) and echo_possible:
+            if (in_hot_window or autopilot_on or received_during_tts
+                    or self.state_manager.is_collecting()) and echo_possible:
                 # Fuzzy echo check — instant, no intent judge needed.
                 # Only catches pure echo (transcript ≈ TTS text). Mixed
                 # echo+speech chunks (user spoke over echo) go to the
@@ -888,6 +894,8 @@ class VoiceListener(threading.Thread):
                 if is_wake_word_detected(text_lower, wake_word, aliases, fuzzy_ratio):
                     self._wake_timestamp = utterance_start_time
                     engaged_here = self._engage_early("wake word detected")
+                elif autopilot_on:
+                    engaged_here = self._engage_early("autopilot session")
 
         # Echo rejection — only while TTS is actively playing.
         # After TTS finishes, the intent judge handles everything (echo detection,
@@ -975,19 +983,22 @@ class VoiceListener(threading.Thread):
         # delay before activation, hot_window_seconds before expiry).
         # A generous grace period caused false hot window claims after
         # the user had already seen "Returning to wake word mode".
-        could_be_hot_window = self.state_manager.was_speech_during_hot_window(
+        hot_window_open = self.state_manager.was_speech_during_hot_window(
             utterance_start_time, utterance_end_time
         )
+        could_be_hot_window = hot_window_open or autopilot_on
 
         # While a request is being collected or its reply generated (a voice
         # reply on the reply worker, a background bridge request or a routine,
         # from either voice or chat), a spoken stop addressed with the wake word
         # or in the hot window cancels it here rather than joining or queueing
-        # behind it; a routine stops between steps.
+        # behind it; a routine stops between steps. During an Autopilot session it needs neither, and ends the
+        # session too.
         from ..bridge import runtime as _bridge_runtime
         from ..routines import runner as _routines
         _collecting = self.state_manager.is_collecting()
-        if self._pending_replies or _collecting or _bridge_runtime.request_active() or _routines.is_running():
+        if (autopilot_on or self._pending_replies or _collecting or _bridge_runtime.request_active()
+                or _routines.is_running()):
             _wake_word = getattr(self.cfg, 'wake_word', 'jarvis')
             _aliases = list(getattr(self.cfg, 'wake_aliases', []))
             _addressed = (
@@ -1002,6 +1013,7 @@ class VoiceListener(threading.Thread):
                 if self._is_bare_stop(_stop_query):
                     debug_log('stop command cancels the reply in flight', 'voice')
                     print("  🛑 Stopped", flush=True)
+                    _autopilot.stop("stop phrase")
                     if _collecting:
                         self.state_manager.clear_collection()
                     self._cancel_pending_replies()
@@ -1291,7 +1303,7 @@ class VoiceListener(threading.Thread):
                         # started during TTS but extended into hot window span).
                         # The grace period above only checks utterance_start_time
                         # which is negative for overlapping utterances.
-                        if could_be_hot_window:
+                        if hot_window_open:
                             # Verify it's not pure echo before overriding
                             echo_score = 0
                             is_pure_echo = False
@@ -1345,7 +1357,7 @@ class VoiceListener(threading.Thread):
                             self._end_own_engagement(engaged_here)
                             return
 
-                        if could_be_hot_window:
+                        if hot_window_open:
                             # Hot window + non-echo speech → user is talking to us.
                             # Override the intent judge rejection — small models
                             # sometimes reject valid follow-ups like "don't you
@@ -2030,8 +2042,10 @@ class VoiceListener(threading.Thread):
         """Act on a stop heard during TTS, whether or not playback has ended since.
 
         Jarvis falls silent, replies queued behind this one are dropped and the
-        follow-up window does not open (or closes if it already has).
+        follow-up window does not open (or closes if it already has). An Autopilot session ends.
         """
+        from ..autopilot import session as _autopilot
+        _autopilot.stop("stop phrase")
         if not self._stop_reply_in_progress():
             print("  🛑 Stopped", flush=True)
             self.state_manager.cancel_hot_window_activation()

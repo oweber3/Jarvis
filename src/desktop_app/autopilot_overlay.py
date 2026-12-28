@@ -41,7 +41,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from desktop_app.orb_widget import _clamp01, _with_alpha
-from desktop_app.themes import FONT_UI, HUD_COLORS, HUD_COLORS_LIGHT, ORB_PALETTE
+from desktop_app.themes import AUTOPILOT_PILL_STYLESHEET, HUD_COLORS, HUD_COLORS_LIGHT, ORB_PALETTE
 from desktop_app.wake_overlay import edge_strips
 from jarvis.autopilot import protocol
 from jarvis.debug import debug_log
@@ -69,8 +69,8 @@ SURFACE_COLOUR = HUD_COLORS["bg_secondary"]
 TEXT_COLOUR = ORB_PALETTE["white"]
 LEVEL_TEXT_COLOUR = ORB_PALETTE["amber_light"]
 PHASE_TEXT_COLOUR = HUD_COLORS["text_primary"]
-STOP_BG_COLOUR = "#991b1b"
-STOP_HOVER_COLOUR = HUD_COLORS_LIGHT["error"]
+STOP_BG_COLOUR = HUD_COLORS_LIGHT["error"]
+STOP_HOVER_COLOUR = HUD_COLORS_LIGHT["error_light"]
 STOP_TEXT_COLOUR = ORB_PALETTE["white"]
 LABEL_BG_COLOUR = HUD_COLORS["bg_secondary"]
 LABEL_TEXT_COLOUR = ORB_PALETTE["white"]
@@ -755,33 +755,7 @@ class _PillWindow(QWidget):
 
         card = QFrame(self)
         card.setObjectName("autopilot_pill")
-        card.setStyleSheet(
-            f"""
-            QFrame#autopilot_pill {{
-                background-color: {SURFACE_COLOUR};
-                border: 2px solid {BORDER_ACCENT};
-                border-radius: 20px;
-            }}
-            QLabel {{
-                background: transparent;
-                border: none;
-                font-family: {FONT_UI};
-            }}
-            QPushButton#autopilot_stop {{
-                background-color: {STOP_BG_COLOUR};
-                color: {STOP_TEXT_COLOUR};
-                border: 1px solid {STOP_TEXT_COLOUR};
-                border-radius: 14px;
-                padding: 4px 14px;
-                font-family: {FONT_UI};
-                font-size: 12pt;
-                font-weight: 700;
-            }}
-            QPushButton#autopilot_stop:hover {{
-                background-color: {STOP_HOVER_COLOUR};
-            }}
-            """
-        )
+        card.setStyleSheet(AUTOPILOT_PILL_STYLESHEET)
         outer.addWidget(card)
 
         row = QHBoxLayout(card)
@@ -790,7 +764,7 @@ class _PillWindow(QWidget):
 
         dot = QFrame(card)
         dot.setFixedSize(10, 10)
-        dot.setStyleSheet(f"background-color: {BORDER_ACCENT}; border-radius: 5px; border: none;")
+        dot.setObjectName("autopilot_dot")
         row.addWidget(dot)
 
         level_font = QFont()
@@ -798,19 +772,17 @@ class _PillWindow(QWidget):
         level_font.setBold(True)
         self.level_label = QLabel(LEVEL_LABELS[protocol.LEVEL_GUIDE], card)
         self.level_label.setFont(level_font)
-        self.level_label.setStyleSheet(f"color: {LEVEL_TEXT_COLOUR}; font-size: 12pt; font-weight: 700;")
+        self.level_label.setObjectName("autopilot_level")
         row.addWidget(self.level_label)
 
         sep = QLabel("·", card)
         sep.setFont(level_font)
-        sep.setStyleSheet(f"color: {PHASE_TEXT_COLOUR}; font-size: 12pt;")
         row.addWidget(sep)
 
         phase_font = QFont()
         phase_font.setPointSizeF(FONT_POINT_SIZE)
         self.phase_label = QLabel(phase_text, card)
         self.phase_label.setFont(phase_font)
-        self.phase_label.setStyleSheet(f"color: {PHASE_TEXT_COLOUR}; font-size: 12pt;")
         row.addWidget(self.phase_label)
 
         stop_font = QFont()

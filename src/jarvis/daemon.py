@@ -45,7 +45,7 @@ from .output.tts import create_tts_engine
 from .smarthome import service as smarthome_service
 from .tools.registry import (start_mcp_discovery, configure_windows_tools, configure_reply_mode_tool,
                              configure_activity_log_tool, configure_tv_tool, configure_screen_tool,
-                             configure_gesture_tool, configure_document_search_tool,
+                             configure_gesture_tool, configure_autopilot_tool, configure_document_search_tool,
                              configure_apple_music_tool, configure_calendar_tool, configure_email_tool,
                              configure_home_tool)
 from .assistant_state import AssistantState, set_state
@@ -699,6 +699,52 @@ def uninstall_desktop_confirmations() -> None:
     _pipe_dialog_presenter = None
 
 
+def _send_autopilot_event(event: dict) -> None:
+    from .autopilot import protocol
+    _write_stdout_line(protocol.encode_event(event))
+
+
+def start_autopilot(cfg) -> None:
+    """Connect Autopilot, when Settings allow it, to the overlay, the voice, the reply mode and its keys. No
+    session starts here."""
+    from .autopilot import session
+    from .autopilot.keys import KeyWatcher
+    from .bridge import modes as reply_modes
+    if _desktop_owns_stdio():
+        session.set_presenter(_send_autopilot_event)
+    service = session.get_service()
+    if service is None:
+        return
+    service.set_deliver(lambda text: deliver_announcement(text, emoji="🧭"))
+    reply_modes.add_listener(service.on_reply_mode)
+    keys = KeyWatcher(getattr(cfg, "autopilot_hotkey", ""), service.toggle, lambda: service.stop("escape"))
+    if keys.start():
+        service.set_keys(keys)
+    print("🧭 Autopilot is available: say \"start autopilot\"", flush=True)
+
+
+def stop_autopilot() -> None:
+    from .autopilot import session
+    from .bridge import modes as reply_modes
+    service = session.get_service()
+    if service is not None:
+        reply_modes.remove_listener(service.on_reply_mode)
+    session.set_service(None)
+    if _desktop_owns_stdio():
+        session.set_presenter(None)
+
+
+def handle_autopilot_stdin_line(line: str) -> bool:
+    """Pass an ``__AUTOPILOT_REQUEST__:`` line of the desktop app's overlay or tray to the session."""
+    from .autopilot import protocol, session
+    if not line.startswith(protocol.REQUEST_PREFIX):
+        return False
+    request = protocol.parse_request(line)
+    if request is not None:
+        session.handle_request(request)
+    return True
+
+
 def announce_web_chat(server) -> None:
     """Tell the desktop app which port the web chat serves and the server's identity token.
 
@@ -805,8 +851,9 @@ def deliver_chat_confirmed_result(reply: str, success: bool, private_sources: It
             debug_log(f"chat result delivery failed: {exc}", "chat")
 
 
-def deliver_announcement(text: str, *, private_sources: Iterable[str] = ()) -> None:
-    """Say something Jarvis brings up on its own (a timer, alarm, reminder or scheduled routine).
+def deliver_announcement(text: str, *, private_sources: Iterable[str] = (), emoji: str = "⏰") -> None:
+    """Say something Jarvis brings up on its own (a timer, alarm, reminder, scheduled routine or the next step of an
+    Autopilot session).
 
     Printed to the console, recorded in the shared conversation (so "what was that?" works), shown in
     the chat (bundled listeners, or a ``notice`` IPC event in subprocess mode) and spoken through the
@@ -823,8 +870,8 @@ def deliver_announcement(text: str, *, private_sources: Iterable[str] = ()) -> N
     private = frozenset(private_sources)
     print(f"{TURN_LINE_PREFIX}announcement", flush=True)
     from .memory.activity_log import withheld_from_console
-    print("⏰ 🔒 Announcement withheld from the log (it quotes private data)."
-          if withheld_from_console(private) else f"⏰ {safe}", flush=True)
+    print(f"{emoji} 🔒 Announcement withheld from the log (it quotes private data)."
+          if withheld_from_console(private) else f"{emoji} {safe}", flush=True)
     dm = _global_dialogue_memory
     if dm is not None:
         try:
@@ -1452,6 +1499,7 @@ def handle_ipc_stdin_line(line: str) -> bool:
     """
     handlers = (
         handle_confirm_answer_stdin_line,
+        handle_autopilot_stdin_line,
         handle_chat_cancel_stdin_line,
         handle_wake_stdin_line,
         handle_reply_mode_stdin_line,
@@ -1719,6 +1767,7 @@ def main(smoke_test: bool = False) -> None:
     configure_home_tool(cfg)
     configure_apple_music_tool(cfg)
     configure_gesture_tool(cfg)
+    configure_autopilot_tool(cfg)
     configure_calendar_tool(cfg)
     configure_email_tool(cfg)
     # Local extensions (extensions/extensions.spec.md): after the built-in tools, before the voice engine.
@@ -1998,6 +2047,7 @@ def main(smoke_test: bool = False) -> None:
         documents_runtime.stop()
         smarthome_service.set_home(None)
         window_snap_service.stop_service()
+        stop_autopilot()
         extensions.stop()
         db.close()
 
@@ -2025,6 +2075,8 @@ def main(smoke_test: bool = False) -> None:
     # Opt-in web chat: serves nothing unless the user turned it on in Settings.
     from .webchat import runtime as web_chat_runtime
     announce_web_chat(web_chat_runtime.start(cfg))
+
+    start_autopilot(cfg)
 
     # Periodic diary update checking
     last_diary_check = time.time()
@@ -2134,6 +2186,7 @@ def main(smoke_test: bool = False) -> None:
             ("phone-access", remote_runtime.stop),
             ("scheduler", scheduler_runtime.stop),
             ("web-chat", web_chat_runtime.stop),
+            ("autopilot", stop_autopilot),
             # Let go of a held window and the camera first.
             ("gestures", window_snap_service.stop_service),
             # Clean shutdown - stop dictation first

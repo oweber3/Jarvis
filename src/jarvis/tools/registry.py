@@ -162,6 +162,21 @@ def configure_gesture_tool(cfg, *, platform=None):
     BUILTIN_TOOLS['gestureControl'] = GestureControlTool()
 
 
+def configure_autopilot_tool(cfg, *, platform=None):
+    """Offer ``autopilotControl`` only on Windows when ``autopilot_enabled`` is on. A session starts only when asked
+    for (autopilot/autopilot.spec.md)."""
+    from ..autopilot import session
+    BUILTIN_TOOLS.pop('autopilotControl', None)
+    if (platform or sys.platform) != 'win32' or getattr(cfg, 'autopilot_enabled', False) is not True:
+        session.set_service(None)
+        return
+    from ..autopilot.observer import Observer
+    from ..autopilot.planner import GuidePlanner
+    from .builtin.autopilot_control import AutopilotControlTool
+    session.set_service(session.AutopilotService(cfg, Observer(cfg), GuidePlanner(cfg)))
+    BUILTIN_TOOLS['autopilotControl'] = AutopilotControlTool()
+
+
 def configure_tv_tool(cfg, *, warm=True):
     """Offer ``tvControl`` only when ``roku_host`` is a private network address.
 

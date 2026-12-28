@@ -801,6 +801,25 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Two-letter country of your Apple Music store, such as GB, used for searches. Empty uses the Windows "
       "region.",
       "extras", "str", nullable=True, advanced=True, shown_when=_on("apple_music_enabled"))
+    heading("Autopilot")
+    autopilot = _on("autopilot_enabled")
+    f("autopilot_enabled", "Allow Autopilot",
+      "Jarvis looks at the window in front and points at what you ask about, step by step, without you saying its "
+      "name. It never clicks or types. This only makes it available: say \"start autopilot\", use the hotkey or the "
+      "tray, and say \"stop\", press Esc twice or click Stop to end it. A coloured frame shows while it is on. It "
+      "works with the local model only, so your screen never leaves this PC. Unless you have enrolled your voice, "
+      "anyone in the room can ask it things. Takes effect after Jarvis restarts.",
+      "extras", "bool")
+    f("autopilot_hotkey", "Hotkey", "Starts Autopilot or ends it, for example ctrl+alt+g. Empty for none.",
+      "extras", "str", shown_when=autopilot)
+    f("autopilot_excluded_apps", "Never Look At",
+      "Applications Autopilot never reads, by process name (for example KeePassXC). One that covers part of another "
+      "window is blacked out.", "extras", "list", shown_when=autopilot)
+    f("autopilot_idle_minutes", "End When Idle", "Autopilot ends after this long without a request or a new step.",
+      "extras", "int", min_val=1, max_val=120, suffix="min", shown_when=autopilot)
+    f("autopilot_max_steps", "Steps per Request",
+      "How many times Jarvis looks and decides for one request before it stops and asks.",
+      "extras", "int", min_val=1, max_val=200, advanced=True, shown_when=autopilot)
     heading("Gesture control")
     gestures = _on("gesture_snap_enabled")
     f("gesture_snap_enabled", "Allow Gesture Control",

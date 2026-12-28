@@ -18,7 +18,8 @@ EXECUTE_TOOL = "jarvis_execute"
 # Local routing helpers, the reply-mode switch and the conversation-ending ``stop`` tool are never
 # offered: a cloud model must not widen its own catalogue, move the conversation to another provider
 # or end a turn without a reply (dismissals are handled locally before a request reaches a bridge).
-ALWAYS_EXCLUDED_TOOLS = frozenset({"toolSearchTool", "refreshMCPTools", "replyMode", "gestureControl", "stop"})
+ALWAYS_EXCLUDED_TOOLS = frozenset({"toolSearchTool", "refreshMCPTools", "replyMode", "gestureControl", "autopilotControl",
+                                   "stop"})
 PERSONAL_DATA_TOOLS = frozenset({"logMeal", "fetchMeals", "deleteMeal"})
 # Timers, reminders, lists and notes: offered while the mode's ``share_lists_reminders`` switch is on,
 # independently of long-term memory.

@@ -39,6 +39,8 @@ class CallContext:
     approval: Any = None
 
 
+# The tool a fixed phrase of the user's own named, while the fast path runs it. Nothing a model writes sets this.
+_user_command: ContextVar[Optional[str]] = ContextVar("jarvis_user_command", default=None)
 _request: ContextVar[Optional[RequestScope]] = ContextVar("jarvis_request_scope", default=None)
 _call: ContextVar[Optional[CallContext]] = ContextVar("jarvis_tool_call", default=None)
 
@@ -76,6 +78,22 @@ def request_origin() -> Optional[str]:
 def from_phone() -> bool:
     """Whether the current request came from a paired phone, whose user may not be at the PC."""
     return request_origin() == "phone"
+
+
+@contextmanager
+def user_commanding(tool_name: str) -> Iterator[None]:
+    """The user's own words named ``tool_name`` (a deterministic fast command), for the duration of its run."""
+    token = _user_command.set(tool_name)
+    try:
+        yield
+    finally:
+        _user_command.reset(token)
+
+
+def user_command() -> Optional[str]:
+    """The tool the user's own fixed phrase named, or ``None`` for a model's call. A routine started by phrase is
+    ``routineControl`` here, whatever its steps are."""
+    return _user_command.get()
 
 
 @contextmanager

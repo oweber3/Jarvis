@@ -335,6 +335,24 @@ Spec: `src/jarvis/smarthome/smarthome.spec.md`.
 
 Spec: `src/jarvis/apple_music/apple_music.spec.md`.
 
+### Autopilot
+
+Autopilot is a mode you start, in which Jarvis looks at the window in front of you and shows you where things are, step by step. It never clicks, types or moves the pointer. It is off by default: turn on **Allow Autopilot** in Settings → Extras → Autopilot (`autopilot_enabled`) and restart Jarvis.
+
+- **Start it** by saying "start autopilot", with the hotkey if you set one, or with **Start or Stop Autopilot** in the tray. An amber frame and a small bar at the top show that it is on.
+- **Ask** without saying Jarvis's name: "where do I add a page number?", "help me connect my headphones". When a task has several steps, the next one appears once you have done the last.
+- **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked and when you switch to a cloud reply mode.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `autopilot_enabled` | `false` | Makes Autopilot available |
+| `autopilot_hotkey` | empty | Starts or ends it, for example `ctrl+alt+g` |
+| `autopilot_excluded_apps` | `[]` | Applications it never reads, by process name, for example `["KeePassXC"]` |
+| `autopilot_idle_minutes` | `5` | Ends it after this long without a request or a new step |
+| `autopilot_max_steps` | `25` | Looks and decisions per request |
+
+Everything stays on your PC: only the local chat model sees the window, and nothing is saved. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask it things while it is on. It needs a capable chat model: `qwen3.5:4b` works well, `qwen3.5:0.8b` does not.
+
 ### Gesture snapping
 
 Gesture snapping moves and scrolls windows with your hand through the webcam. It is off by default: turn on **Allow Gesture Control** in Settings → Extras → Gesture control (`gesture_snap_enabled`) and restart Jarvis. That only makes it available; the camera turns on when you say "start gesture control" (or "start gesture controls", "turn on gestures", "enable gesture snapping" and similar) and off when you say "stop gesture control" (or "turn off gestures" and similar).

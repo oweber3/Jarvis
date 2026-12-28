@@ -36,7 +36,7 @@ def _size(bounds) -> str:
     return f"{right - left}x{bottom - top}"
 
 
-def _neutralised(text: str) -> str:
+def neutralised(text: str) -> str:
     """Screen text with every run of three or more angle brackets spaced apart, so nothing on the screen
     can spell a fence marker and close (or reopen) the untrusted block."""
     text, count = _MARKER_BRACKETS.subn(lambda m: " ".join(m.group(0)), text)
@@ -46,7 +46,7 @@ def _neutralised(text: str) -> str:
 
 
 def _fenced(lines: List[str]) -> str:
-    text = _neutralised("\n".join(line for line in lines if line.strip()))
+    text = neutralised("\n".join(line for line in lines if line.strip()))
     if not text:
         return "No text was recognised on the screen."
     if len(text) > MAX_OCR_CHARS:

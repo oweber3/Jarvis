@@ -152,6 +152,49 @@ def read_text(image) -> Optional[list[str]]:
         return None
 
 
+def read_lines(image) -> Optional[list[OcrLine]]:
+    """The lines of text in ``image`` with their word boxes, in the engine's order. ``None`` when OCR is
+    unavailable or the image is larger than the engine reads at once."""
+    try:
+        engine_type, engine = _ocr_engine()
+    except (ImportError, OSError) as exc:
+        debug_log(f'screen OCR unavailable ({type(exc).__name__})', 'screen')
+        return None
+    if engine is None or max(image.size) > int(engine_type.max_image_dimension):
+        debug_log('screen OCR unavailable (no OCR language installed, or the image is too large)', 'screen')
+        return None
+    try:
+        return asyncio.run(_recognise(engine, image.convert('RGBA')))
+    except OSError as exc:
+        debug_log(f'screen OCR failed ({type(exc).__name__})', 'screen')
+        return None
+
+
+def session_locked() -> bool:
+    """Whether this Windows session is locked. ``False`` when Windows cannot say."""
+    from ctypes import wintypes
+
+    class _InfoEx(ctypes.Structure):
+        # WTSINFOEXW up to SessionFlags, the only field read.
+        _fields_ = [('Level', wintypes.DWORD), ('_pad', wintypes.DWORD), ('SessionId', wintypes.ULONG),
+                    ('SessionState', ctypes.c_int), ('SessionFlags', wintypes.LONG)]
+
+    wts = ctypes.WinDLL('wtsapi32', use_last_error=True)
+    wts.WTSQuerySessionInformationW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                                                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
+    wts.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+    data, size = ctypes.c_void_p(), wintypes.DWORD()
+    if not wts.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 25, ctypes.byref(data), ctypes.byref(size)):
+        return False  # server: this one, session: the current one, class: WTSSessionInfoEx
+    try:
+        if size.value < ctypes.sizeof(_InfoEx):
+            return False
+        info = ctypes.cast(data, ctypes.POINTER(_InfoEx)).contents
+        return info.Level == 1 and info.SessionFlags == 0  # WTS_SESSIONSTATE_LOCK
+    finally:
+        wts.WTSFreeMemory(data)
+
+
 def encode_for_model(image, max_edge: int) -> tuple[str, str]:
     """``(mime_type, base64 data)`` of ``image`` as JPEG, scaled down (never up) so its longer side
     is at most ``max_edge``."""

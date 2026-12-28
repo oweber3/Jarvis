@@ -12,6 +12,7 @@
 - **At the PC only.** Both tools act on what the PC screen shows, so a request from a paired phone (request origin `phone`, `tools/request_scope.py` `from_phone()`; `remote/remote.spec.md`) is refused with a failure saying it works only at the PC, and touches nothing: no snapshot, no inspection for the safety check, no action, no PDF read or page shown. Requests at the PC (voice, desktop chat, web chat) are unaffected.
 - Results pass through the shared redaction function before model consumption. Debug logs carry actions, counts, control types and exception types, never names, values, titles, paths or page text.
 - `with_session(fn)` gives another OS module that drives one application (`apple_music.py`, `apple_music/apple_music.spec.md`) an `AppSession` on the calling worker: a bounded walk of a window's controls (refused for elevated or blocked windows, as for snapshots) and the Invoke, SelectionItem, ExpandCollapse and Scroll patterns on the controls it returned. The same pattern-only rules apply.
+- `visible_controls.py` reads a whole window's control list in one cached subtree call for Autopilot (`autopilot/autopilot.spec.md`, Looking). It is read-only, refuses elevated windows as snapshots do, skips password fields and everything in them, and leaves the ids of `uiControl`'s latest snapshot alone. It is adapted from OpenSky (`THIRD_PARTY_NOTICES.md`).
 
 ## Which window
 

@@ -474,6 +474,13 @@ class Settings:
     # screen only when a request asks about it. Off removes the tool from every reply mode.
     screen_awareness_enabled: bool = True
 
+    # Autopilot (see src/jarvis/autopilot/autopilot.spec.md): a session the user starts, in which Jarvis points at
+    # things on the screen. Off means nothing can start one.
+    autopilot_enabled: bool = False
+    autopilot_hotkey: str = ""
+    autopilot_excluded_apps: list = field(default_factory=list)
+    autopilot_idle_minutes: int = 5
+    autopilot_max_steps: int = 25
     # Gesture snapping (see src/jarvis/gestures/gestures.spec.md, Gesture snapping): offers gestureControl, which
     # turns the webcam on only when asked. Gestures are counted raised fingers; the finger thresholds are curl
     # ratios (wrist-to-tip over wrist-to-middle-joint distance): up above finger_up, down below finger_down.
@@ -1100,6 +1107,13 @@ def get_default_config() -> Dict[str, Any]:
         **BUILT_IN_OAUTH_CLIENTS,
         "screen_awareness_enabled": True,
         "file_delete_enabled": False,
+        "autopilot_enabled": False,
+        # A key combination such as ctrl+alt+g that starts Autopilot or ends it; empty for none
+        "autopilot_hotkey": "",
+        # Applications Autopilot never looks at, by process name
+        "autopilot_excluded_apps": [],
+        "autopilot_idle_minutes": 5,
+        "autopilot_max_steps": 25,
         "gesture_snap_enabled": False,
         "gesture_snap_camera": 0,
         "gesture_snap_hand": "any",
@@ -1632,6 +1646,11 @@ def load_settings() -> Settings:
         **{key: _text(merged.get(key), default).strip() for key, default in BUILT_IN_OAUTH_CLIENTS.items()},
         screen_awareness_enabled=merged.get("screen_awareness_enabled", True) is True,
         file_delete_enabled=merged.get("file_delete_enabled") is True,
+        autopilot_enabled=merged.get("autopilot_enabled") is True,
+        autopilot_hotkey=_text(merged.get("autopilot_hotkey"), "").strip(),
+        autopilot_excluded_apps=_string_list(merged.get("autopilot_excluded_apps"), []),
+        autopilot_idle_minutes=_within(merged.get("autopilot_idle_minutes"), 5, 1, 120, int),
+        autopilot_max_steps=_within(merged.get("autopilot_max_steps"), 25, 1, 200, int),
         **_gesture_snap_settings(merged, defaults),
         remote_access_enabled=merged.get("remote_access_enabled") is True,
         remote_access_host=_text(merged.get("remote_access_host"), defaults["remote_access_host"]),
