@@ -127,11 +127,21 @@ class TestControlsUseThePalette:
             assert button.styleSheet() == "", button.text()
         widget.close()
 
-    def test_reply_mode_menu_keeps_platform_styling(self, qapp, ui_windows):
-        from desktop_app.themes import HUD_COLORS
+    @pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Native macOS menus")
+    def test_reply_mode_menu_follows_live_desktop_appearance(self, qapp, ui_windows):
+        from desktop_app import themes
         menu = ui_windows.build("reply-mode-menu")
-        assert not menu.styleSheet()
-        menu.close()
+        try:
+            menu.show()
+            for mode in ("light", "dark"):
+                themes.set_appearance(mode)
+                qapp.processEvents()
+                img = menu.grab().toImage()
+                assert img.pixelColor(0, 0).alpha() == 0
+                assert img.pixelColor(4, img.height() // 2).name() == themes.PALETTES[mode]["bg_card"]
+        finally:
+            menu.close()
+            themes.set_appearance("dark")
 
 
 @pytest.mark.unit
@@ -155,7 +165,7 @@ class TestSplashReusesTheOrb:
 
 @pytest.mark.unit
 class TestTrayContextMenu:
-    def test_the_tray_menu_and_its_submenu_keep_platform_styling(self, qapp):
+    def test_the_tray_menu_and_its_submenus_have_readable_icons_when_colours_change(self, qapp):
         from types import SimpleNamespace
         from desktop_app import app as app_mod
         from desktop_app.themes import HUD_COLORS
@@ -165,8 +175,28 @@ class TestTrayContextMenu:
         tray.is_bundled = False
         tray.face_window = app_mod.FaceWindow()
         tray.create_menu()
-        assert not tray.menu.styleSheet()
-        assert not tray.reply_mode_menu.menu.styleSheet()
+        from desktop_app import themes
+        from PyQt6.QtGui import QIcon
+        from PyQt6.QtWidgets import QMenu
+        import sys
+        if sys.platform == "darwin":
+            assert tray.settings_action.icon().isMask()
+            return
+        try:
+            for mode in ("light", "dark"):
+                themes.set_appearance(mode)
+                qapp.processEvents()
+                for menu in [tray.menu, tray.reply_mode_menu.menu, *tray.menu.findChildren(QMenu)]:
+                    icons = [a.icon() for a in menu.actions() if a.isEnabled() and not a.isSeparator()]
+                    assert icons
+                    for icon in icons:
+                        image = icon.pixmap(16, 16, QIcon.Mode.Normal).toImage()
+                        pixels = (image.pixelColor(x, y) for x in range(16) for y in range(16))
+                        ink = max(pixels, key=lambda c: c.alpha())
+                        assert (ink.lightness() >= 128) == (mode == "dark")
+        finally:
+            themes.set_appearance("dark")
+            tray.menu.close()
 
 
 @pytest.mark.unit

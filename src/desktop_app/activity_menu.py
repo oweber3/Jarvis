@@ -14,7 +14,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
-from desktop_app.themes import line_icon
+from desktop_app.themes import set_menu_icon
 from jarvis.debug import debug_log
 
 _DELETE_QUESTION = ("Delete all recorded activity history?\n\nThis removes every recorded application and "
@@ -76,14 +76,15 @@ class ActivityMenu(QObject):
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
-        self.pause_action = QAction(line_icon("pause"), "Pause Activity Log", self)
+        self.pause_action = QAction("Pause Activity Log", self)
+        self._show_pause_mark(False)
         self.pause_action.setCheckable(True)
         self.pause_action.toggled.connect(self._show_pause_mark)
         self.pause_action.triggered.connect(self.pause_toggled.emit)
         self.set_state(enabled=False, paused=False)
 
     def _show_pause_mark(self, paused: bool) -> None:
-        self.pause_action.setIcon(line_icon("check", "accent_primary") if paused else line_icon("pause"))
+        set_menu_icon(self.pause_action, "check" if paused else "pause")
 
     def set_state(self, *, enabled: bool, paused: bool) -> None:
         self.pause_action.setChecked(paused)

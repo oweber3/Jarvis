@@ -67,7 +67,7 @@ from jarvis.config import default_config_path, _default_db_path, OFFERED_CHAT_MO
 from desktop_app.diary_dialog import DiaryUpdateDialog
 from desktop_app.themes import (
     HUD_COLORS, ORB_PALETTE, apply_application_theme, apply_theme, divider, section_label, window_heading, line_icon, line_icon_svg,
-    set_role,
+    set_menu_icon, set_role,
 )
 from desktop_app.repository import issue_report_url
 from desktop_app.log_output import LogStream, StartupLogCapture, clean_log, parse_progress
@@ -2334,7 +2334,8 @@ class JarvisSystemTray:
         apply_theme(self.menu)
 
         def add_action(menu, label, icon, callback):
-            action = QAction(line_icon(icon), label, menu)
+            action = QAction(label, menu)
+            set_menu_icon(action, icon)
             action.setMenuRole(QAction.MenuRole.NoRole)
             action.triggered.connect(callback)
             menu.addAction(action)
@@ -2343,7 +2344,7 @@ class JarvisSystemTray:
         def add_submenu(label, icon):
             menu = QMenu(label, self.menu)
             apply_theme(menu)
-            menu.setIcon(line_icon(icon))
+            set_menu_icon(menu, icon)
             self.menu.addMenu(menu)
             return menu
 
@@ -2396,14 +2397,14 @@ class JarvisSystemTray:
         """Label the listening toggle and the status line, with a status dot in the status colour."""
         if listening:
             self.toggle_action.setText("Stop Listening")
-            self.toggle_action.setIcon(line_icon("stop"))
+            set_menu_icon(self.toggle_action, "stop")
             self.status_action.setText("Listening")
-            self.status_action.setIcon(line_icon("dot", "success_light"))
+            set_menu_icon(self.status_action, "dot", "success_light")
         else:
             self.toggle_action.setText("Start Listening")
-            self.toggle_action.setIcon(line_icon("play"))
+            set_menu_icon(self.toggle_action, "play")
             self.status_action.setText("Stopped")
-            self.status_action.setIcon(line_icon("dot", "text_muted"))
+            set_menu_icon(self.status_action, "dot", "text_muted")
 
     def _connect_tray_notifications(self) -> None:
         def logs_visible():
@@ -2430,7 +2431,7 @@ class JarvisSystemTray:
         elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
                        DesktopEvent.LISTENER_EXITED):
             self.status_action.setText("Listening unavailable")
-            self.status_action.setIcon(line_icon("dot", "warning_light"))
+            set_menu_icon(self.status_action, "dot", "warning_light")
         self._notifications.milestone(event)
 
     def _maybe_add_cuda_recovery_action(self, help_menu: QMenu) -> None:
@@ -2452,7 +2453,8 @@ class JarvisSystemTray:
         if action_spec is None:
             return
 
-        self.cuda_recovery_action = QAction(line_icon("chip"), action_spec.label, help_menu)
+        self.cuda_recovery_action = QAction(action_spec.label, help_menu)
+        set_menu_icon(self.cuda_recovery_action, "chip")
         self.cuda_recovery_action.triggered.connect(
             lambda: self._run_cuda_recovery(action_spec)
         )
@@ -3159,7 +3161,7 @@ class JarvisSystemTray:
             self.is_listening = True
             self._show_listening_state(True)
             self.status_action.setText("Starting…")
-            self.status_action.setIcon(line_icon("dot", "text_muted"))
+            set_menu_icon(self.status_action, "dot", "text_muted")
             self.update_icon()
             self._set_chat_daemon_status("running")
 

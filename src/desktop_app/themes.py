@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from string import Template
 from typing import Optional
@@ -45,6 +46,7 @@ def _palette(light: bool) -> dict[str, str]:
         "hairline": tone("#393936", "#deddd8"),
         "control_border": tone("#868580", "#787771"),
         "focus": tone("#a4c7f3", "#154d87"),
+        "popup_border": tone("#52524e", "#c9c7c2"),
         "switch_on": tone("#6dab7e", "#34784a"),
         "switch_off": tone("#8a8984", "#777670"),
         "switch_thumb": tone("#101210", "#ffffff"),
@@ -628,13 +630,45 @@ _THEME_TEMPLATE = Template("""
         margin-right: 8px;
     }
 
-    QComboBox QAbstractItemView {
+    QMenu {
         background-color: $bg_card;
         color: $text_primary;
-        border: 1px solid $border_glow;
-        border-radius: 6px;
-        selection-background-color: $accent_glow;
-        selection-color: $accent_secondary;
+        border: 1px solid $popup_border;
+        border-radius: 10px;
+        padding: 5px;
+        font-family: $font_ui;
+    }
+    QMenu::item {
+        color: $text_primary;
+        background: transparent;
+        padding: 7px 30px 7px 14px;
+        border-radius: 5px;
+    }
+    QMenu::item:selected, QComboBox QAbstractItemView::item:selected {
+        color: $text_primary;
+        background: $bg_hover;
+    }
+    QMenu::item:disabled { color: $text_muted; }
+    QMenu::icon { padding-left: 7px; }
+    QMenu::separator {
+        height: 1px;
+        background: $hairline;
+        margin: 4px 8px;
+    }
+    QComboBox QAbstractItemView {
+        color: $text_primary;
+        background: $bg_card;
+        border: 1px solid $popup_border;
+        border-radius: 8px;
+        padding: 4px;
+        outline: none;
+        selection-background-color: $bg_hover;
+        selection-color: $text_primary;
+    }
+    QComboBox QAbstractItemView::item {
+        min-height: 24px;
+        padding: 2px 6px;
+        border-radius: 4px;
     }
 
     QCheckBox {
@@ -949,8 +983,8 @@ _THEME_TEMPLATE = Template("""
     QToolTip {
         background-color: $bg_card;
         color: $text_primary;
-        border: 1px solid $border_glow;
-        border-radius: 4px;
+        border: 1px solid $popup_border;
+        border-radius: 6px;
         padding: 6px 10px;
     }
 
@@ -1284,7 +1318,7 @@ def _icon_pixmap(name: str, colour: str, size: int):
 
 
 def line_icon(name: str, colour_key: Optional[str] = None):
-    """A ``QIcon`` of a line icon: secondary text colour, light cyan when active, muted when disabled.
+    """A ``QIcon`` of a line icon: neutral text colour, muted when disabled.
 
     ``colour_key`` paints every state in one palette colour instead (a status dot, for example).
     """
@@ -1297,6 +1331,15 @@ def line_icon(name: str, colour_key: Optional[str] = None):
         for size in (16, 32, 48):
             icon.addPixmap(_icon_pixmap(name, HUD_COLORS[key], size), mode)
     return icon
+
+
+def set_menu_icon(item, name: str, colour_key: Optional[str] = None) -> None:
+    """Remember the glyph, so a change of palette repaints existing actions too."""
+    item._menu_icon = (name, colour_key)
+    icon = line_icon(name, colour_key)
+    if sys.platform == "darwin" and name != "dot":
+        icon.setIsMask(True)  # macOS tints template images for the native menu's appearance.
+    item.setIcon(icon)
 
 
 def icon_file(name: str, colour_key: str = "accent_secondary") -> str:
@@ -1395,6 +1438,17 @@ _ICON_STYLESHEET_TEMPLATE = """
     QRadioButton::indicator:checked {{
         image: url({radio});
     }}
+    QMenu::right-arrow {{
+        image: url({arrow_right});
+        width: 12px;
+        height: 12px;
+        margin-right: 8px;
+    }}
+    QMenu::indicator:checked {{
+        image: url({menu_check});
+        width: 16px;
+        height: 16px;
+    }}
     QComboBox::down-arrow {{
         image: url({arrow_down});
         width: 10px;
@@ -1449,6 +1503,7 @@ def _ensure_icons() -> dict[str, str]:
     # Cached icon directory (created once per process)
     icons = {
         "check": _CHECKMARK_SVG,
+        "menu_check": line_icon_svg("check", HUD_COLORS["text_primary"]),
         "radio": _RADIO_DOT_SVG,
         "arrow_up": _ARROW_UP_SVG,
         "arrow_down": _ARROW_DOWN_SVG,
@@ -1500,7 +1555,13 @@ def set_appearance(choice: str) -> None:
         return
     if getattr(app, "_jarvis_themed", False):
         app.setStyleSheet(themed_stylesheet())
+    from PyQt6.QtWidgets import QMenu
     for window in app.topLevelWidgets():
+        if isinstance(window, QMenu):
+            for item in (window, *window.actions()):
+                glyph = getattr(item, "_menu_icon", None)
+                if glyph:
+                    set_menu_icon(item, *glyph)
         if hasattr(window, "_jarvis_extra"):
             window.setStyleSheet(themed_stylesheet(window._jarvis_extra))
         refresh = getattr(window, "refresh_appearance", None)
@@ -1512,9 +1573,45 @@ def set_appearance(choice: str) -> None:
 def apply_theme(widget, extra: str = "") -> None:
     """A window can be opened on its own, including before the tray starts."""
     from PyQt6.QtWidgets import QMenu
-    if not isinstance(widget, QMenu):
-        widget._jarvis_extra = extra
-        widget.setStyleSheet(themed_stylesheet(extra))
+    if isinstance(widget, QMenu):
+        if sys.platform == "darwin":
+            return
+        _prepare_popup(widget)
+    widget._jarvis_extra = extra
+    widget.setStyleSheet(themed_stylesheet(extra))
+
+
+def _prepare_popup(widget) -> None:
+    from PyQt6.QtCore import Qt
+    # A rounded QSS border alone leaves the native rectangular backing surface.
+    widget.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    widget.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+
+
+def _install_popup_filter(app) -> None:
+    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtWidgets import QComboBox, QMenu, QStyledItemDelegate, QWidget
+
+    class PopupFilter(QObject):
+        def eventFilter(self, widget, event):
+            if event.type() != QEvent.Type.Polish or not isinstance(widget, QWidget):
+                return False
+            if (isinstance(widget, QComboBox) and widget.itemDelegate() is not None
+                    and widget.itemDelegate().metaObject().className() in {"QComboMenuDelegate", "QComboBoxDelegate"}):
+                widget.setItemDelegate(QStyledItemDelegate(widget))
+            if widget.isWindow():
+                if widget.inherits("QComboBoxPrivateContainer"):
+                    _prepare_popup(widget)
+                    # The native combo box frame sits behind the rounded list.
+                    widget.setStyleSheet("QComboBoxPrivateContainer { background: transparent; border: none; }")
+                elif (isinstance(widget, QMenu) and sys.platform != "darwin") or widget.inherits("QTipLabel"):
+                    _prepare_popup(widget)
+            return False
+
+    app._popup_filter = PopupFilter(app)
+    app.installEventFilter(app._popup_filter)
+    app.aboutToQuit.connect(lambda: app.removeEventFilter(app._popup_filter))
 
 
 def apply_application_theme(app) -> None:
@@ -1524,6 +1621,7 @@ def apply_application_theme(app) -> None:
     if getattr(app, "_jarvis_themed", False):
         return
     app._jarvis_themed = True
+    _install_popup_filter(app)
     path = _config_path()
     watcher = QFileSystemWatcher(app)
     app._appearance_watcher = watcher
