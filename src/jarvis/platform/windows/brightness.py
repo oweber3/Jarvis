@@ -229,9 +229,9 @@ def _run(operation: Callable[[Panel], Reading], device: str | None) -> list[Read
                 debug_log(f'Releasing a monitor handle failed ({type(exc).__name__}).', 'windows')
 
 
-def _bounded(operation: Callable[[Panel], Reading], device: str | None) -> list[Reading]:
+def _bounded(operation: Callable[[Panel], Reading], device: str | None, *, mutating: bool = False) -> list[Reading]:
     try:
-        return run_bounded(lambda: _run(operation, device), OPERATION_TIMEOUT_SEC)
+        return run_bounded(lambda: _run(operation, device), OPERATION_TIMEOUT_SEC, mutating=mutating)
     except TimeoutError as exc:
         raise BrightnessError('The monitor did not respond in time.') from exc
 
@@ -260,9 +260,9 @@ def _write(panel: Panel, wanted: int) -> Reading:
 def set_levels(percent, device: str | None = None) -> list[Reading]:
     wanted = _checked_percent(percent)
     debug_log('Brightness set requested.', 'windows')
-    return _bounded(lambda panel: _write(panel, wanted), device)
+    return _bounded(lambda panel: _write(panel, wanted), device, mutating=True)
 
 
 def adjust_levels(delta: int, device: str | None = None) -> list[Reading]:
     debug_log('Brightness adjustment requested.', 'windows')
-    return _bounded(lambda panel: _write(panel, max(0, min(100, panel.get() + delta))), device)
+    return _bounded(lambda panel: _write(panel, max(0, min(100, panel.get() + delta))), device, mutating=True)

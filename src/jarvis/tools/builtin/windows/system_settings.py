@@ -10,7 +10,7 @@ from ....platform.windows import audio_outputs, brightness, displays, power, set
 from ....utils.redact import redact
 from ...base import Tool, ToolContext
 from ...types import ToolExecutionResult
-from ._common import disabled_result, failure, parse_number
+from ._common import ActionOutcomeUnknown, unknown_outcome, disabled_result, failure, parse_number
 
 _ACTIONS = ['open_page', 'brightness', 'power_plan', 'audio_output', 'night_light', 'do_not_disturb']
 _OPERATIONS = ['get', 'set', 'up', 'down', 'list']
@@ -102,6 +102,8 @@ class SystemSettingsTool(Tool):
                 return self._power_plan(args, context)
             if action == 'audio_output':
                 return self._audio_output(args, context)
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except (ValueError, OSError, brightness.BrightnessError, power.PowerError,
                 audio_outputs.AudioOutputError) as exc:
             debug_log(f'systemSettings {action} failed ({type(exc).__name__}).', 'windows')

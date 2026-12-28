@@ -281,7 +281,7 @@ def test_clipboard_write_sets_text_and_reports_only_the_length(board):
 
 
 @pytest.mark.parametrize('args', [{'action': 'clipboard_read'}, {'action': 'clipboard_write', 'text': 'x'}])
-def test_a_clipboard_held_by_a_hung_app_fails_in_time(monkeypatch, args):
+def test_a_clipboard_held_by_a_hung_app_returns_in_time(monkeypatch, args):
     """GetClipboardData can block on a hung owner's delayed rendering; the listener must not freeze."""
     import threading
     import time
@@ -302,7 +302,12 @@ def test_a_clipboard_held_by_a_hung_app_fails_in_time(monkeypatch, args):
         started = time.monotonic()
         result, _ = run(InputControlTool(), args)
         assert time.monotonic() - started < 2
-        assert result.success is False
+        if args['action'] == 'clipboard_write':
+            assert result.success
+            assert 'outcome is unknown' in result.reply_text
+        else:
+            assert not result.success
+            assert 'did not finish' in result.reply_text
     finally:
         release.set()
         input_control.set_clipboard_backend(None)

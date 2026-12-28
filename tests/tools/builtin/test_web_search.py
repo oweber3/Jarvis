@@ -158,7 +158,7 @@ class TestWebSearchTool:
             if "site2" in url:
                 return "Page content about the topic."
             return "DISTRACTOR from lower-ranked result."
-        mock_fetch.side_effect = lambda url: by_url(url)
+        mock_fetch.side_effect = lambda url, **kwargs: by_url(url)
 
         result = self.tool.run({"search_query": "topic"}, self.context)
 
@@ -215,7 +215,7 @@ class TestWebSearchTool:
                     "and Peaches."
                 )
             return "DISTRACTOR from lower-ranked result."
-        mock_fetch.side_effect = lambda url: by_url(url)
+        mock_fetch.side_effect = lambda url, **kwargs: by_url(url)
 
         result = self.tool.run(
             {"search_query": "Justin Bieber most famous song"},
@@ -557,7 +557,7 @@ class TestWebSearchTool:
             ("Brave Result Two", "https://brave2.test/"),
         ]
         mock_fetch.side_effect = (
-            lambda url: (
+            lambda url, **kwargs: (
                 "Brave-sourced page content about possessor."
                 if "brave1" in url else None
             )

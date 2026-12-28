@@ -12,6 +12,7 @@ from ....platform.windows.apps import PartialPlacementError
 from ....platform.windows.files import AmbiguousTargetError
 from ....platform.windows.window_states import normalise_window_word
 from ....utils.redact import redact
+from ._common import ActionOutcomeUnknown, unknown_outcome
 
 PLACEMENT_FIELDS = ('monitor', 'zone', 'state')
 PLACEMENT_PROPERTIES = {
@@ -202,7 +203,8 @@ class WindowsTool(Tool):
             options.update(self._extra_request(action, args))
             options.update(self._call_options(action, args))
             from ....platform.windows._bounded import run_bounded
-            outcome = run_bounded(lambda: self._operate(action, target, context.cfg, **options), self.timeout_sec)
+            outcome = run_bounded(lambda: self._operate(action, target, context.cfg, **options), self.timeout_sec,
+                                  mutating=action not in ('list', 'displays', 'desktops'))
             launch = outcome if isinstance(outcome, _Launched) else None
             data = launch.data if launch else outcome
             text = json.dumps(_redact_data(data), ensure_ascii=False)
@@ -223,6 +225,8 @@ class WindowsTool(Tool):
             debug_log(f'{self.name} found several matches ({len(exc.data["candidates"])}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=json.dumps(_redact_data(exc.data), ensure_ascii=False),
                                        error_message=redact(str(exc)))
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except (OSError, ValueError, TypeError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             message = redact(str(exc))
@@ -533,7 +537,7 @@ class OpenWebsiteTool(Tool):
                                            if args.get(key) not in (None, '')})
             from ....platform.windows._bounded import run_bounded
             data = run_bounded(lambda: self._operate(args.get('url'), browser, placement, context.cfg),
-                               self.timeout_sec)
+                               self.timeout_sec, mutating=True)
             _remember_safely('', {**data, 'application': data['browser']})
             context.user_print('🌐 Website opened.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
@@ -542,6 +546,8 @@ class OpenWebsiteTool(Tool):
             _remember_safely('', {**exc.data, 'application': exc.data.get('browser', '')})
             return ToolExecutionResult(success=False, reply_text=json.dumps(_redact_data(exc.data), ensure_ascii=False),
                                        error_message=redact(str(exc)))
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except (OSError, ValueError, TypeError) as exc:
             debug_log(f'openWebsite failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))

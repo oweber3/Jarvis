@@ -10,6 +10,7 @@ from ....debug import debug_log
 from ....utils.redact import redact
 from ...request_scope import from_phone
 from .desktop_control import _redact_data
+from ._common import ActionOutcomeUnknown, unknown_outcome
 
 ACTIONS = ('goto', 'find', 'outline')
 _ARGUMENTS = ('action', 'page', 'query', 'file')
@@ -92,7 +93,8 @@ class PdfNavigateTool(Tool):
                 debug_log(f'{self.name} refused: the request came from a phone.', 'windows')
                 raise ValueError(FROM_PHONE)
             from ....platform.windows._bounded import run_bounded
-            data = run_bounded(lambda: self._operate(action, page, query, file), _TIMEOUT_SEC)
+            data = run_bounded(lambda: self._operate(action, page, query, file), _TIMEOUT_SEC,
+                               mutating=action != 'outline')
             context.user_print(f'📄 PDF {action} completed.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
         except ValueError as exc:
@@ -102,6 +104,8 @@ class PdfNavigateTool(Tool):
                 {'file': Path(path).name, 'folder': str(Path(path).parent), 'path': path} for path in candidates]},
                 ensure_ascii=False) if candidates else None
             return ToolExecutionResult(success=False, reply_text=text, error_message=redact(str(exc)))
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except (OSError, TypeError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))

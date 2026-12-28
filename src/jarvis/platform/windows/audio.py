@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol, TypeVar
 
 from ...debug import debug_log
-from ._bounded import run_bounded
+from ._bounded import ActionOutcomeUnknown, run_bounded
 
 CALL_TIMEOUT_SEC = 5.0
 
@@ -74,7 +74,7 @@ def _state(endpoint: VolumeEndpoint) -> VolumeState:
     )
 
 
-def _on_device(action: Callable[[VolumeEndpoint], T]) -> T:
+def _on_device(action: Callable[[VolumeEndpoint], T], *, mutating: bool = False) -> T:
     """Run ``action`` against the endpoint on a COM-initialised bounded thread."""
 
     def _call() -> T:
@@ -104,7 +104,9 @@ def _on_device(action: Callable[[VolumeEndpoint], T]) -> T:
                 com.CoUninitialize()
 
     try:
-        return run_bounded(_call, CALL_TIMEOUT_SEC)
+        return run_bounded(_call, CALL_TIMEOUT_SEC, mutating=mutating)
+    except ActionOutcomeUnknown:
+        raise
     except TimeoutError as exc:
         debug_log(f"audio call timed out: {exc}", "windows")
         raise AudioError("The audio device did not respond in time.") from exc
@@ -126,7 +128,7 @@ def set_volume(percent: int) -> VolumeState:
         endpoint.set_scalar(percent / 100)
         return _state(endpoint)
 
-    return _on_device(_apply)
+    return _on_device(_apply, mutating=True)
 
 
 def change_volume(delta_percent: int) -> VolumeState:
@@ -137,7 +139,7 @@ def change_volume(delta_percent: int) -> VolumeState:
         endpoint.set_scalar(max(0, min(100, current + delta_percent)) / 100)
         return _state(endpoint)
 
-    return _on_device(_apply)
+    return _on_device(_apply, mutating=True)
 
 
 def set_muted(muted: bool) -> VolumeState:
@@ -145,4 +147,4 @@ def set_muted(muted: bool) -> VolumeState:
         endpoint.set_mute(muted)
         return _state(endpoint)
 
-    return _on_device(_apply)
+    return _on_device(_apply, mutating=True)

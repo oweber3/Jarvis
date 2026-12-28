@@ -1,7 +1,9 @@
 """Web search tool implementation using DuckDuckGo."""
 
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+import time
+from concurrent.futures import Future, as_completed
 from urllib.parse import urlparse
 
 import requests
@@ -28,8 +30,56 @@ _TOTAL_WALL_CLOCK_SEC = 20.0
 # injection surface and protects against hostile servers streaming forever.
 _MAX_FETCH_BYTES = MAX_FETCH_BYTES
 
+# Separate limits keep stalled pages from consuming the provider capacity.
+_PAGE_SLOTS = threading.BoundedSemaphore(6)
+_PROVIDER_SLOTS = threading.BoundedSemaphore(4)
+
+
+def _start_web_work(slots, call, *args, **kwargs):
+    """Start immediately or decline. Running work holds its slot until it exits."""
+    if not slots.acquire(blocking=False):
+        return None
+    future = Future()
+
+    def worker():
+        try:
+            value = call(*args, **kwargs)
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(value)
+        finally:
+            slots.release()
+
+    try:
+        threading.Thread(target=worker, name="web-search", daemon=True).start()
+    except BaseException:
+        slots.release()
+        raise
+    return future
+
+
+def _before_deadline(deadline, call, /, *args, **kwargs):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Web search deadline reached")
+    future = _start_web_work(_PROVIDER_SLOTS, call, *args, **kwargs)
+    if future is None:
+        raise TimeoutError("Web search provider workers are busy")
+    return future.result(timeout=max(0, deadline - time.monotonic()))
+
+
+def _provider_result(deadline, call, /, *args, **kwargs):
+    try:
+        return _before_deadline(deadline, call, *args, **kwargs)
+    except TimeoutError:
+        debug_log("Web search provider did not finish within the budget", "web")
+        return None
+
+
 def _fetch_page_content(url: str, max_chars: int = 1500,
-                        timeout: float = _FETCH_TIMEOUT_SEC) -> Optional[str]:
+                        timeout: float = _FETCH_TIMEOUT_SEC, *,
+                        deadline: Optional[float] = None) -> Optional[str]:
     """Fetch and extract text content from a URL.
 
     Returns extracted text content, or None if fetch fails, the URL is unsafe,
@@ -44,10 +94,12 @@ def _fetch_page_content(url: str, max_chars: int = 1500,
         # fetch_public checks the URL and every redirect hop, and connects to
         # the address it checked, so neither a redirect nor a second DNS
         # answer can reach loopback, LAN or link-local services.
-        with fetch_public(url, headers=headers, timeout=timeout, stream=True) as response:
+        fetch_deadline = time.monotonic() + timeout
+        deadline = fetch_deadline if deadline is None else min(deadline, fetch_deadline)
+        with fetch_public(url, headers=headers, timeout=timeout, stream=True, deadline=deadline) as response:
             response.raise_for_status()
             # Read with a byte cap so a hostile server can't exhaust memory.
-            body = read_capped(response, _MAX_FETCH_BYTES)
+            body = read_capped(response, _MAX_FETCH_BYTES, deadline=deadline)
 
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(body, 'html.parser')
@@ -150,36 +202,42 @@ def _cascade_fetch(candidates: List[Tuple[str, str]],
         return None
     query_tokens: set = set(_extract_content_tokens(query or ""))
     results_by_rank: Dict[int, Optional[str]] = {}
-    with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
-        future_to_rank = {
-            pool.submit(_fetch_page_content, url): rank
-            for rank, (_title, url) in enumerate(candidates)
-        }
-        try:
-            for fut in as_completed(future_to_rank, timeout=wall_clock_sec):
-                rank = future_to_rank[fut]
-                try:
-                    results_by_rank[rank] = fut.result()
-                except Exception as e:
-                    debug_log(
-                        f"Fetch raised for result #{rank + 1}: {type(e).__name__}", "web",
-                    )
-                    results_by_rank[rank] = None
-                # Short-circuit only when the top-1 result is both present
-                # AND relevant to the query — otherwise keep waiting for
-                # lower-ranked candidates that might actually answer it.
-                top = results_by_rank.get(0)
-                if top and (
-                    not query_tokens
-                    or _score_extract_against_query(top, query_tokens) > 0
-                ):
-                    break
-        except TimeoutError:
-            debug_log(
-                f"Cascade wall-clock {wall_clock_sec}s exceeded; "
-                f"{len(results_by_rank)}/{len(candidates)} fetches returned",
-                "web",
-            )
+    deadline = time.monotonic() + wall_clock_sec
+    future_to_rank = {}
+    for rank, (_title, url) in enumerate(candidates):
+        if time.monotonic() >= deadline:
+            break
+        future = _start_web_work(_PAGE_SLOTS, _fetch_page_content, url, deadline=deadline)
+        if future is not None:
+            future_to_rank[future] = rank
+        else:
+            debug_log("Page fetch workers are busy", "web")
+            break
+    try:
+        for fut in as_completed(future_to_rank, timeout=max(0, deadline - time.monotonic())):
+            rank = future_to_rank[fut]
+            try:
+                results_by_rank[rank] = fut.result()
+            except Exception as e:
+                debug_log(
+                    f"Fetch raised for result #{rank + 1}: {type(e).__name__}", "web",
+                )
+                results_by_rank[rank] = None
+            # Short-circuit only when the top-1 result is both present
+            # AND relevant to the query — otherwise keep waiting for
+            # lower-ranked candidates that might actually answer it.
+            top = results_by_rank.get(0)
+            if top and (
+                not query_tokens
+                or _score_extract_against_query(top, query_tokens) > 0
+            ):
+                break
+    except TimeoutError:
+        debug_log(
+            f"Cascade wall-clock {wall_clock_sec}s exceeded; "
+            f"{len(results_by_rank)}/{len(candidates)} fetches returned",
+            "web",
+        )
     for rank in range(len(candidates)):
         content = results_by_rank.get(rank)
         if not content:
@@ -523,13 +581,7 @@ class WebSearchTool(Tool):
             context.user_print(f"🌐 Searching the web for '{search_query}'…")
             debug_log(f"    🌐 searching ({len(search_query)} chars)", "web")
 
-            # Overall wall-clock deadline across the full provider chain.
-            # Individual providers have their own per-call timeouts, but
-            # stacking DDG + Brave + Wikipedia worst-cases can otherwise
-            # reach ~40s. The deadline is checked before each provider —
-            # once exceeded, remaining providers are skipped and the honest-
-            # block envelope is emitted.
-            import time
+            # Share one deadline across providers and page fetches.
             chain_deadline = time.monotonic() + _TOTAL_WALL_CLOCK_SEC
 
             def _budget_left() -> float:
@@ -545,7 +597,10 @@ class WebSearchTool(Tool):
                     "no_html": "1",
                     "skip_disambig": "1"
                 }
-                instant_response = requests.get(ddg_instant_url, params=ddg_instant_params, timeout=5)
+                instant_response = _before_deadline(
+                    min(chain_deadline, time.monotonic() + 5), requests.get, ddg_instant_url,
+                    params=ddg_instant_params, timeout=5,
+                )
                 instant_response.raise_for_status()
                 instant_data = instant_response.json()
                 if instant_data.get("Abstract"):
@@ -577,7 +632,10 @@ class WebSearchTool(Tool):
                 encoded_query = urllib.parse.quote_plus(search_query)
                 ddg_lite_url = f"https://lite.duckduckgo.com/lite/?q={encoded_query}"
                 headers = { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }
-                ddg_response = requests.get(ddg_lite_url, headers=headers, timeout=10)
+                ddg_response = _before_deadline(
+                    min(chain_deadline, time.monotonic() + 10), requests.get, ddg_lite_url,
+                    headers=headers, timeout=10,
+                )
                 body_bytes = ddg_response.content or b""
                 # Challenge detection: HTTP 202/400/429 is the strongest signal,
                 # but DDG has also been observed serving 200 with the anomaly
@@ -686,7 +744,9 @@ class WebSearchTool(Tool):
                 brave_key = getattr(cfg, "brave_search_api_key", "") or ""
                 if brave_key:
                     context.user_print("🦁 Falling back to Brave Search…")
-                    brave_pairs = _brave_search(search_query, brave_key)
+                    brave_pairs = _provider_result(
+                        min(chain_deadline, time.monotonic() + 6), _brave_search, search_query, brave_key,
+                    )
                     if brave_pairs:
                         # Replace the DDG link list with Brave's — provenance
                         # in the payload should match the source we actually
@@ -751,8 +811,8 @@ class WebSearchTool(Tool):
                 # 3 × _WIKIPEDIA_REQUEST_TIMEOUT_SEC even if the chain has
                 # only ~2s of budget left, breaching the voice-assistant
                 # latency contract.
-                wiki = _wikipedia_summary(
-                    search_query, lang=lang, deadline=chain_deadline
+                wiki = _provider_result(
+                    chain_deadline, _wikipedia_summary, search_query, lang=lang, deadline=chain_deadline
                 )
                 # If the localised Wikipedia had no page, retry in
                 # English before giving up. Many topics only exist on
@@ -763,8 +823,8 @@ class WebSearchTool(Tool):
                         f"Wikipedia ({lang}) returned no match; retrying 'en'",
                         "web",
                     )
-                    wiki = _wikipedia_summary(
-                        search_query, lang="en", deadline=chain_deadline
+                    wiki = _provider_result(
+                        chain_deadline, _wikipedia_summary, search_query, lang="en", deadline=chain_deadline
                     )
                     if wiki:
                         lang = "en"

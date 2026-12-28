@@ -11,7 +11,7 @@ from ....platform.windows._bounded import run_bounded
 from ....utils.redact import redact
 from ...base import Tool, ToolContext
 from ...types import ToolExecutionResult
-from ._common import disabled_result, failure
+from ._common import ActionOutcomeUnknown, unknown_outcome, disabled_result, failure
 
 _ACTIONS = ['hotkey', 'clipboard_read', 'clipboard_write']
 _ALLOWED = {'action', 'keys', 'text'}
@@ -140,10 +140,12 @@ class InputControlTool(Tool):
                                                                     ensure_ascii=False)))
             if action == 'clipboard_write':
                 text = args.get('text')
-                written = run_bounded(lambda: input_control.write_clipboard(text), _CLIPBOARD_TIMEOUT_SEC)
+                written = run_bounded(lambda: input_control.write_clipboard(text), _CLIPBOARD_TIMEOUT_SEC, mutating=True)
                 _remember_clipboard('text')
                 context.user_print('📋 Clipboard updated')
                 return ToolExecutionResult(True, json.dumps({'action': 'clipboard_written', **written}))
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except (ValueError, OSError) as exc:
             debug_log(f'inputControl {action} failed ({type(exc).__name__}).', 'windows')
             context.user_print('⚠️ Could not complete that input action.')

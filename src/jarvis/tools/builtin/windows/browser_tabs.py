@@ -10,6 +10,7 @@ from ...types import StepNote, ToolExecutionResult
 from ....debug import debug_log
 from ....utils.redact import redact
 from .desktop_control import _redact_data
+from ._common import ActionOutcomeUnknown, unknown_outcome
 
 ACTIONS = ('list', 'close')
 _ARGUMENTS = ('action', 'tabs')
@@ -106,12 +107,14 @@ class BrowserTabsTool(Tool):
                 data = run_bounded(bt.list_tabs, _LIST_TIMEOUT_SEC)
                 context.user_print(f'🗂️ Listed {sum(len(w["tabs"]) for w in data["windows"])} browser tabs.')
             else:
-                data = run_bounded(lambda: bt.close_tabs(tabs), _CLOSE_TIMEOUT_SEC + _CLOSE_SEC_PER_TAB * len(tabs))
+                data = run_bounded(lambda: bt.close_tabs(tabs), _CLOSE_TIMEOUT_SEC + _CLOSE_SEC_PER_TAB * len(tabs), mutating=True)
                 context.user_print(f'🗂️ Closed {data["closed"]} browser tabs.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
         except ValueError as exc:
             debug_log(f'{self.name} could not act ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except (OSError, TimeoutError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))

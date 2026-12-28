@@ -11,7 +11,7 @@ import re
 import subprocess
 
 from ...debug import debug_log
-from ._bounded import run_bounded
+from ._bounded import ActionOutcomeUnknown, run_bounded
 
 CALL_TIMEOUT_SEC = 8.0
 
@@ -46,8 +46,13 @@ def _powercfg(*args: str) -> str:
             raise PowerError('powercfg could not complete that request.')
         return done.stdout
 
+    mutating = args[0] == '/setactive'
     try:
-        return run_bounded(call, CALL_TIMEOUT_SEC + 2)
+        return run_bounded(call, CALL_TIMEOUT_SEC + 2, mutating=mutating)
+    except subprocess.TimeoutExpired as exc:
+        if mutating:
+            raise ActionOutcomeUnknown() from exc
+        raise PowerError('The power plan query timed out.') from exc
     except (TimeoutError, OSError, subprocess.SubprocessError) as exc:
         debug_log(f'powercfg call failed ({type(exc).__name__}).', 'windows')
         raise PowerError('Power plans could not be read or changed.') from exc

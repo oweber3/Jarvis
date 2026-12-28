@@ -8,7 +8,7 @@ from ....debug import debug_log
 from ....platform.windows import media
 from ...base import Tool, ToolContext
 from ...types import StepNote, ToolExecutionResult
-from ._common import disabled_result, failure
+from ._common import ActionOutcomeUnknown, unknown_outcome, disabled_result, failure
 
 _ACTIONS = ["play", "pause", "play_pause", "next", "previous", "now_playing"]
 
@@ -128,6 +128,8 @@ class MediaControlTool(Tool):
                 )
 
             outcome = media.control(action)
+        except ActionOutcomeUnknown as exc:
+            return unknown_outcome(exc)
         except media.MediaError as exc:
             context.user_print("⚠️ Could not reach media controls.")
             return failure(str(exc))

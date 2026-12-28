@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol, TypeVar
 
 from ...debug import debug_log
-from ._bounded import run_bounded
+from ._bounded import ActionOutcomeUnknown, run_bounded
 
 CALL_TIMEOUT_SEC = 5.0
 T = TypeVar('T')
@@ -67,7 +67,7 @@ def _backend() -> Backend:
     return _PyvdaBackend()
 
 
-def _on_com_thread(action: Callable[[Backend], T]) -> T:
+def _on_com_thread(action: Callable[[Backend], T], *, mutating: bool = False) -> T:
     def call() -> T:
         com = None
         try:
@@ -85,7 +85,9 @@ def _on_com_thread(action: Callable[[Backend], T]) -> T:
                 com.CoUninitialize()
 
     try:
-        return run_bounded(call, CALL_TIMEOUT_SEC)
+        return run_bounded(call, CALL_TIMEOUT_SEC, mutating=mutating)
+    except ActionOutcomeUnknown:
+        raise
     except TimeoutError as exc:
         raise VirtualDesktopError('The virtual desktop service did not respond in time.') from exc
     except (ValueError, VirtualDesktopError):
@@ -129,7 +131,7 @@ def switch(target: str) -> DesktopState:
             backend.go(number)
         return _state(backend)
 
-    result = _on_com_thread(go)
+    result = _on_com_thread(go, mutating=True)
     debug_log('Virtual desktop switched.', 'windows')
     return result
 
@@ -140,7 +142,7 @@ def create() -> DesktopState:
         backend.go(backend.create())
         return _state(backend)
 
-    result = _on_com_thread(make)
+    result = _on_com_thread(make, mutating=True)
     debug_log('Virtual desktop created.', 'windows')
     return result
 
@@ -153,7 +155,7 @@ def close(target: str = '') -> DesktopState:
         backend.remove(_resolve(target, backend, allow_current=True))
         return _state(backend)
 
-    result = _on_com_thread(remove)
+    result = _on_com_thread(remove, mutating=True)
     debug_log('Virtual desktop closed.', 'windows')
     return result
 
@@ -164,6 +166,6 @@ def move_window(hwnd: int, target: str) -> dict:
         backend.move(int(hwnd), number)
         return {'hwnd': int(hwnd), 'desktop': number}
 
-    result = _on_com_thread(move)
+    result = _on_com_thread(move, mutating=True)
     debug_log('Window moved to another virtual desktop.', 'windows')
     return result

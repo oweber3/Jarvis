@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from ....platform.windows._bounded import ActionOutcomeUnknown
 from ...base import ToolContext
 from ...types import ToolExecutionResult
 
@@ -37,3 +38,9 @@ def parse_number(value: Any) -> Optional[float]:
 
 def failure(message: str) -> ToolExecutionResult:
     return ToolExecutionResult(success=False, reply_text=message, error_message=message)
+
+
+def unknown_outcome(exc: ActionOutcomeUnknown) -> ToolExecutionResult:
+    # The tool has a terminal report. Marking this as a failed call would
+    # invite the planner to try the same action while it is still running.
+    return ToolExecutionResult(success=True, reply_text=str(exc))
