@@ -406,6 +406,9 @@ class Settings:
     # Optional background Codex reply mode (see src/jarvis/codex_bridge/codex_bridge.spec.md)
     codex_model: str = "gpt-6-luna"
     codex_reasoning_effort: str = "low"
+    whisper_hints_enabled: bool = False
+    whisper_hint_words: list[str] = field(default_factory=list)
+    whisper_language: str = ""  # empty: detected per utterance
     codex_executable: str = "codex"
     codex_timeout_sec: float = 90.0
     codex_queue_limit: int = 1
@@ -1223,6 +1226,9 @@ def get_default_config() -> Dict[str, Any]:
         "whisper_min_confidence": 0.3,  # Filter low-confidence segments (hallucinations)
         "whisper_no_speech_threshold": 0.5,  # Hard cutoff: reject segments where no_speech_prob >= this
         "whisper_min_audio_duration": 0.15,
+        "whisper_hints_enabled": False,  # Give Whisper the names it is likely to hear
+        "whisper_hint_words": [],  # Extra names to expect, on top of the ones Jarvis knows
+        "whisper_language": "",  # empty: detect the language of each utterance; otherwise a code such as "en"
 
         # Voice Activity Detection (VAD)
         "vad_enabled": True,
@@ -1611,6 +1617,9 @@ def load_settings() -> Settings:
         codex_model=_text(merged.get("codex_model"), defaults["codex_model"]),
         codex_reasoning_effort=_text(merged.get("codex_reasoning_effort"),
                                      defaults["codex_reasoning_effort"]).lower(),
+        whisper_hints_enabled=bool(merged.get("whisper_hints_enabled", False)),
+        whisper_hint_words=_string_list(merged.get("whisper_hint_words"), defaults["whisper_hint_words"]),
+        whisper_language=_text(merged.get("whisper_language"), defaults["whisper_language"]).lower(),
         codex_executable=_text(merged.get("codex_executable"), defaults["codex_executable"]),
         codex_timeout_sec=_bounded_number(merged.get("codex_timeout_sec", 90.0), 90.0, 5.0),
         codex_queue_limit=_bounded_number(merged.get("codex_queue_limit", 1), 1, 0, int),
