@@ -189,6 +189,81 @@ def compare_early(turns, delay_ms):
                   f" | judge {median(False, 'judge'):.1f} to {median(True, 'judge'):.1f} ms")
 
 
+def compare_streaming(turns, delay_ms, sentences=4):
+    """Time first audio and the end of a local reply, spoken whole or sentence by sentence.
+
+    The listener, engine, sentence cutter and voice queue are real. The model sends one sentence per delay
+    and each takes half a delay to say, both simulated.
+    """
+    from contextlib import redirect_stdout
+    import io
+    from types import SimpleNamespace
+
+    with patch("jarvis.debug.debug_log"), patch.dict(os.environ, {"JARVIS_VOICE_LATENCY_FILE": ""}):
+        from jarvis.bridge import modes
+        from jarvis.config import get_default_config
+        from jarvis.listening.listener import VoiceListener
+        from jarvis.llm import OllamaBackend
+        from jarvis.llm.backend import ChatEnd, TextDelta
+        from jarvis.output import tts
+        from jarvis.reply import engine
+
+        cfg = SimpleNamespace(**get_default_config())
+        cfg.voice_debug = cfg.fast_commands_enabled = cfg.windows_tools_enabled = cfg.location_enabled = False
+        cfg.hot_window_enabled = False
+        cfg.mcps, cfg.tool_model = {}, ""
+        delay = delay_ms / 1000
+        written = [f"This is sentence number {index} of the answer. " for index in range(sentences)]
+        stamps = {}
+
+        class SyntheticModel(OllamaBackend):
+            def stream_chat(self, *args, **kwargs):
+                for sentence in written:
+                    time.sleep(delay)
+                    for word in sentence.split(" ")[:-1]:
+                        yield TextDelta(word + " ")
+                yield ChatEnd({"message": {"role": "assistant", "content": "".join(written)}})
+
+        class SyntheticVoice(tts._QueuedTTS):
+            def _prepare(self):
+                pass
+
+            def _speak_once(self, reply):
+                for text in reply._sentences_to_speak():
+                    stamps.setdefault("first audio", time.perf_counter())
+                    time.sleep(delay / 2 * text.count("."))
+                stamps["last audio"] = time.perf_counter()
+
+        voice = SyntheticVoice(enabled=True)
+        results = {False: [], True: []}
+        with (redirect_stdout(io.StringIO()), patch.object(modes, "active_mode", return_value="local"),
+              patch.object(engine, "get_llm_backend", return_value=SyntheticModel("http://127.0.0.1:1")),
+              patch.object(engine, "select_tools", return_value=["stop"]), patch.object(tts, "set_state")):
+            voice.start()
+            listener = VoiceListener(None, cfg, voice, None)
+            try:
+                for pair in range(turns + 1):  # exclude a warm-up pair
+                    for streamed in ((True, False) if pair % 2 else (False, True)):
+                        SyntheticVoice.speaks_sentences = streamed
+                        stamps.clear()
+                        start = time.perf_counter()
+                        listener._dispatch_query("explain the seasons")
+                        while "last audio" not in stamps or listener._pending_replies:
+                            if time.perf_counter() - start > 2 * sentences * delay + 5:
+                                raise RuntimeError("synthetic voice turn timed out")
+                            time.sleep(.001)
+                        if pair:
+                            results[streamed].append({k: (v - start) * 1000 for k, v in stamps.items()})
+            finally:
+                listener.stop()
+                voice.stop()
+    print(f"⏱️ Simulated model, {sentences} sentences {delay_ms:g} ms apart, {delay_ms / 2:g} ms to say each,"
+          f" {turns} pairs")
+    for stage in ("first audio", "last audio"):
+        whole, streamed = (timing_summary([row[stage] for row in results[mode]]) for mode in (False, True))
+        print(f"  🔹 {stage} | whole reply: {whole} | by sentence: {streamed}")
+
+
 def report(trace):
     from jarvis.listening.latency import REPORT_STAGES
 
@@ -211,17 +286,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--turns", type=int, default=30, help="number of synthetic turns")
     parser.add_argument("--judge-delay-ms", type=float, help="compare early preparation with simulated inference")
+    parser.add_argument("--sentence-delay-ms", type=float,
+                        help="compare whole and sentence-by-sentence speech with a simulated model")
     parser.add_argument("--skip-judge", action="store_true", help="bypass the synthetic judge")
     parser.add_argument("--trace", type=Path, help="summarise an existing JSON Lines trace")
     args = parser.parse_args(argv)
     if args.turns < 1:
         parser.error("⚠️ --turns must be positive")
-    if args.judge_delay_ms is not None:
-        if not math.isfinite(args.judge_delay_ms) or args.judge_delay_ms < 0 or args.trace or args.skip_judge:
-            parser.error("⚠️ Use a non-negative delay alone with --turns")
+    delays = [delay for delay in (args.judge_delay_ms, args.sentence_delay_ms) if delay is not None]
+    if delays and (len(delays) > 1 or not math.isfinite(delays[0]) or delays[0] < 0 or args.trace or args.skip_judge):
+        parser.error("⚠️ Use a non-negative delay alone with --turns")
     try:
         if args.judge_delay_ms is not None:
             compare_early(args.turns, args.judge_delay_ms)
+        elif args.sentence_delay_ms is not None:
+            compare_streaming(args.turns, args.sentence_delay_ms)
         elif args.trace is not None:
             report(args.trace)
         else:

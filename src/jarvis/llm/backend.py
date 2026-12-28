@@ -19,7 +19,7 @@ import ssl
 import threading
 import time
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
@@ -452,13 +452,19 @@ class LLMBackend(ABC):
         extra_options: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
         thinking: bool = False,
+        on_text: Optional[Callable[[str], None]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Consume the stream with the return value and failure policy of chat."""
+        """Consume the stream with the return value and failure policy of chat.
+
+        ``on_text`` receives each visible piece as it arrives, on this thread, before the outcome is known."""
         try:
-            for event in self.stream_chat(chat_model, messages, cancel=cancel, timeout_sec=timeout_sec,
-                                          extra_options=extra_options, tools=tools, thinking=thinking):
-                if isinstance(event, ChatEnd):
-                    return event.response
+            with closing(self.stream_chat(chat_model, messages, cancel=cancel, timeout_sec=timeout_sec,
+                                          extra_options=extra_options, tools=tools, thinking=thinking)) as events:
+                for event in events:
+                    if isinstance(event, ChatEnd):
+                        return event.response
+                    if on_text is not None and isinstance(event, TextDelta):
+                        on_text(event.text)
         except requests.Timeout:
             print(f"  ⏱️ LLM request timed out (configured timeout: {timeout_sec:g}s)", flush=True)
         except requests.ConnectionError:

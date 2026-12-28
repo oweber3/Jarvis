@@ -40,6 +40,7 @@ from .. import voice_levels
 from ..bridge import modes as reply_modes
 from ..debug import debug_log
 from ..reply.cancellation import EarlyReply
+from ..reply.streaming import VoiceReply
 from ..llm import get_embedding_backend
 from ..utils.location import is_location_available
 
@@ -456,6 +457,46 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
 
 
 
+class _ReplySpeech:
+    """The voice of one local reply (``reply/streaming.Speech``): one utterance, opened by its first sentence."""
+
+    def __init__(self, listener: "VoiceListener", turn: Optional[TurnLatency], flag: threading.Event) -> None:
+        self._listener, self._turn, self._flag = listener, turn, flag
+        self._utterance: Optional[Any] = None
+        self._stopped = False  # Stop came before there was anything to open
+
+    @property
+    def ready(self) -> bool:
+        return self._listener.tts.ready
+
+    @property
+    def interrupted(self) -> bool:
+        return self._stopped or (self._utterance is not None and self._utterance.interrupted)
+
+    @property
+    def spoken_text(self) -> str:
+        return self._utterance.spoken_text if self._utterance is not None else ""
+
+    def say(self, sentence: str) -> None:
+        if self._utterance is not None:
+            self._listener.echo_detector.track_tts_sentence(sentence)
+        elif not self._stopped:
+            self._utterance = self._listener._open_reply_speech(sentence, self._turn, self._flag)
+            self._stopped = self._utterance is None
+        if self._utterance is not None:
+            self._utterance.append(sentence)
+
+    def finish(self) -> None:
+        if self._utterance is not None:
+            self._utterance.finish()
+
+    def cancel(self) -> None:
+        if self._utterance is not None:
+            self._utterance.cancel()
+        else:
+            self._stopped = True
+
+
 class VoiceListener(threading.Thread):
     """Main voice listening thread that orchestrates all voice processing."""
 
@@ -492,6 +533,8 @@ class VoiceListener(threading.Thread):
     _early_reply: Optional[tuple[str, EarlyReply]] = None
     _pending_replies: tuple = ()  # Cancel flags of replies queued or being generated
     _latest_spoken_reply: Optional[threading.Event] = None  # The reply most recently handed to TTS
+    _begun_reply: Optional[threading.Event] = None  # The pending reply already being spoken while it is written
+    _voice_replies: tuple = ()  # (cancel flag, VoiceReply) of local replies until their speech ends
     _reply_lock = threading.RLock()
     _engagement_lock = threading.RLock()  # Engagement starts and ends on listener and reply threads
 
@@ -714,13 +757,18 @@ class VoiceListener(threading.Thread):
             self.echo_detector.track_tts_start(tts_text, baseline_energy)
             self._barge_in_settle()
 
+    def _unspoken_replies(self) -> bool:
+        """Whether a reply is queued or being generated that has not started to be spoken."""
+        return any(flag is not self._begun_reply for flag in self._pending_replies)
+
     def _reply_that_follows(self, spoken: threading.Event) -> Optional[str]:
         """Whether another reply follows ``spoken``: "queued" when one was handed to TTS
         after it, "generating" when one is queued for or running on the reply worker,
         None when ``spoken`` is the last. Stopped replies do not count."""
         with self._reply_lock:
             latest = self._latest_spoken_reply
-            generating = any(flag is not spoken and not flag.is_set() for flag in self._pending_replies)
+            generating = any(flag is not spoken and flag is not self._begun_reply and not flag.is_set()
+                             for flag in self._pending_replies)
         if latest is not None and latest is not spoken and not latest.is_set():
             return "queued"
         if generating:
@@ -743,6 +791,7 @@ class VoiceListener(threading.Thread):
         if spoken is not None:
             follows = self._reply_that_follows(spoken)
             with self._reply_lock:
+                self._voice_replies = tuple(entry for entry in self._voice_replies if entry[0] is not spoken)
                 if self._latest_spoken_reply is spoken:
                     self._latest_spoken_reply = None
         if follows is not None:
@@ -1307,7 +1356,7 @@ class VoiceListener(threading.Thread):
         output, so a stop or barge-in cuts it like any reply and the hot window opens after it.
         While the user is mid-request or a reply is being generated it is only queued for speech, so it
         never ends that engagement or changes the face. Thread-safe: TTS output is queue-based."""
-        if self._is_engaged() or self._pending_replies:
+        if self._is_engaged() or self._unspoken_replies():
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
                 self.track_tts_start(text)
@@ -1395,6 +1444,12 @@ class VoiceListener(threading.Thread):
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
                         cancelled: threading.Event, addressed: bool = True) -> None:
         """Run the reply engine for one query on the reply worker and speak it."""
+        voice = None
+        if getattr(self.tts, "speaks_sentences", None) is True and self.tts.enabled:
+            voice = VoiceReply(_ReplySpeech(self, turn, cancelled),
+                               on_first_text=None if turn is None else lambda: turn.mark("first text"))
+            with self._reply_lock:
+                self._voice_replies += ((cancelled, voice),)
         try:
             if cancelled.is_set():
                 return
@@ -1412,7 +1467,7 @@ class VoiceListener(threading.Thread):
                     engine_started = time.perf_counter()
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
-                        language=language, addressed=addressed,
+                        language=language, addressed=addressed, voice=voice,
                     )
                     wait_for_approval()  # A provider can finish without a deliverable reply.
                     if turn is not None:
@@ -1427,6 +1482,8 @@ class VoiceListener(threading.Thread):
                 # A failed request reports the error only after dispatch.
                 print(f"\n  ❌ Reply engine error: {type(e).__name__}", flush=True)
                 debug_log(f"reply engine exception: {type(e).__name__}", "voice")
+                if voice is not None:
+                    voice.close()
                 # Spoken like any reply, so echo timing, the face and the hot window follow it
                 self._speak_reply("Sorry, I encountered an error processing your request.",
                                   reply_flag=cancelled)
@@ -1435,9 +1492,21 @@ class VoiceListener(threading.Thread):
             if cancelled.is_set():
                 debug_log("reply discarded: stopped while it was being generated", "voice")
                 return
-            self._speak_reply(reply, turn, reply_flag=cancelled)
+            if voice is not None and voice.local and reply:
+                if not voice.opened:
+                    voice.speak(reply)  # held until it was complete
+            else:
+                self._speak_reply(reply, turn, reply_flag=cancelled)
         finally:
+            if voice is not None:
+                voice.close()  # an utterance left open would hold up every later one
+                if cancelled.is_set():
+                    voice.interrupt()
             with self._reply_lock:
+                if voice is not None and (cancelled.is_set() or not voice.opened):
+                    self._voice_replies = tuple(e for e in self._voice_replies if e[0] is not cancelled)
+                if self._begun_reply is cancelled:
+                    self._begun_reply = None
                 self._pending_replies = tuple(
                     flag for flag in self._pending_replies if flag is not cancelled)
 
@@ -1508,6 +1577,60 @@ class VoiceListener(threading.Thread):
         if self._turn is not None:
             self._turn.mark(stage, duration_ms)
 
+    def _begin_speech(self, text: str, turn: Optional[TurnLatency], spoken: threading.Event) -> Optional[dict]:
+        """Prepare the listener for a reply that is about to be spoken, starting with ``text``.
+
+        Returns the TTS callbacks that end it, or None when the reply was stopped first.
+        """
+        # End the engagement when TTS starts
+        self._end_engagement()
+
+        def _on_tts_complete():
+            debug_log("TTS completion callback triggered", "voice")
+            self.activate_hot_window(spoken)
+
+        def _on_duration_known(duration: float):
+            # Exact timing for the echo detector
+            debug_log(f"TTS exact duration: {duration:.2f}s", "voice")
+            self.echo_detector._tts_exact_duration = duration
+
+        def _on_first_audio():
+            if turn is not None:
+                turn.mark("first TTS audio")
+
+        # TTS checks the same flag under its queue lock. Never hold the listener lock while
+        # loading a voice, so Stop can interrupt the queued utterance during a slow load.
+        with self._reply_lock:
+            if spoken.is_set():
+                return None
+            self._latest_spoken_reply = spoken
+            self.track_tts_start(text)
+            debug_log(f"starting TTS for reply ({len(text)} chars)", "voice")
+            if turn is not None:
+                turn.mark("TTS requested")
+        return dict(completion_callback=_on_tts_complete, duration_callback=_on_duration_known,
+                    first_audio_callback=_on_first_audio)
+
+    def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event) -> Optional[Any]:
+        """Open the utterance of a local reply spoken sentence by sentence, or None when it was stopped first."""
+        callbacks = self._begin_speech(sentence, turn, flag)
+        if callbacks is None:
+            return None
+        with self._reply_lock:
+            self._begun_reply = flag
+        utterance = self.tts.open_utterance(cancel=flag, **callbacks)
+        self.echo_detector.track_tts_timeline(lambda: utterance.timeline)
+        return utterance
+
+    def _silence(self) -> None:
+        """Interrupt all speech. A local reply cut short keeps only what was said in the conversation."""
+        self.tts.interrupt()
+        # One still being generated has said nothing yet and may be spoken later.
+        opened = [entry for entry in self._voice_replies if entry[1].opened]
+        self._voice_replies = tuple(entry for entry in self._voice_replies if entry not in opened)
+        for _flag, reply in opened:
+            reply.interrupt()
+
     def _speak_reply(self, reply: Optional[str], turn: Optional[TurnLatency] = None,
                      reply_flag: Optional[threading.Event] = None) -> None:
         """Speak a reply and open the hot window when it finishes.
@@ -1517,37 +1640,9 @@ class VoiceListener(threading.Thread):
         """
         spoken = reply_flag if reply_flag is not None else threading.Event()
         if reply and self.tts and self.tts.enabled:
-            # End the engagement when TTS starts
-            self._end_engagement()
-            # TTS completion callback for hot window
-            def _on_tts_complete():
-                import time as _time
-                debug_log(f"TTS completion callback triggered at {_time.time():.3f}", "voice")
-                self.activate_hot_window(spoken)
-
-            # Duration callback to update echo detector with exact timing (Piper only)
-            def _on_duration_known(duration: float):
-                debug_log(f"TTS exact duration: {duration:.2f}s", "voice")
-                if self.echo_detector:
-                    self.echo_detector._tts_exact_duration = duration
-
-            def _on_first_audio():
-                if turn is not None:
-                    turn.mark("first TTS audio")
-
-            # TTS checks the same flag under its queue lock. Never hold the listener lock while
-            # loading a voice, so Stop can interrupt the queued utterance during a slow load.
-            with self._reply_lock:
-                if spoken.is_set():
-                    return
-                self._latest_spoken_reply = spoken
-                self.track_tts_start(reply)
-                debug_log(f"starting TTS for reply ({len(reply)} chars)", "voice")
-                if turn is not None:
-                    turn.mark("TTS requested")
-            self.tts.speak(reply, completion_callback=_on_tts_complete,
-                           duration_callback=_on_duration_known,
-                           first_audio_callback=_on_first_audio, cancel=spoken)
+            callbacks = self._begin_speech(reply, turn, spoken)
+            if callbacks is not None:
+                self.tts.speak(reply, cancel=spoken, **callbacks)
         else:
             debug_log(f"no TTS output: reply={bool(reply)}, tts={bool(self.tts)}, enabled={getattr(self.tts, 'enabled', False) if self.tts else False}", "voice")
             # Another reply still to come (generating, or queued and playing in
@@ -1855,7 +1950,7 @@ class VoiceListener(threading.Thread):
                 if self._latest_spoken_reply is not None:
                     stop_request(self._latest_spoken_reply)
                     self._latest_spoken_reply = None
-                self.tts.interrupt()
+                self._silence()
                 self._barge_in_reset()  # interrupt() also restores a ducked volume
                 self.echo_detector.track_tts_finish()  # the echo tail after the cut is still Jarvis
             if bridge_active:
@@ -2548,10 +2643,13 @@ class VoiceListener(threading.Thread):
         if tts is None or not tts.is_speaking():
             self._barge_in_settle()
             return
-        if self.state_manager.is_collecting() or self._pending_replies:
+        if self.state_manager.is_collecting() or self._unspoken_replies():
             debug_log("barge-in: request heard, stopping TTS", "voice")
             self._barge_in_reset()
-            tts.interrupt()
+            with self._reply_lock:
+                if self._begun_reply is not None:
+                    self._begun_reply.set()  # the model stops writing what will not be heard
+                self._silence()
             self.echo_detector.track_tts_finish()  # an interrupted reply runs no completion callback
         else:
             debug_log("barge-in: no request heard, resuming TTS", "voice")

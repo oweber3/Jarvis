@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +35,20 @@ def test_synthetic_turn_runs_in_isolation(tmp_path):
         assert f'{stage}: median' in result.stdout
     assert 'judge: absent' in result.stdout
     assert not list(tmp_path.iterdir())
+
+
+def test_sentence_comparison_speaks_sooner_and_ends_no_later(tmp_path):
+    result = run_piped('benchmark_voice_turn.py', '--turns', 3, '--sentence-delay-ms', 60, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert 'Simulated model' in result.stdout
+    medians = {}
+    for stage in ('first audio', 'last audio'):
+        line = next(line for line in result.stdout.splitlines() if stage in line)
+        medians[stage] = [float(value) for value in re.findall(r'median ([\d.]+)', line)]
+    whole, streamed = medians['first audio']
+    assert streamed < whole - 60
+    whole, streamed = medians['last audio']
+    assert streamed < whole
 
 
 def test_trace_report_counts_missing_stages_and_uses_nearest_rank(tmp_path, capsys):

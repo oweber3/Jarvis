@@ -15,6 +15,9 @@ def _card_or_kept(match: re.Match[str]) -> str:
     return "[REDACTED_CARD]" if total % 10 == 0 else match.group()
 
 
+_CREDENTIAL = (r"(?:pass(?:word)?|secret|token|apikey|api_key|"
+               r"(?:refresh|access|id|oauth)_?token|session(?:_?id)?|sid)")
+
 # Deterministic structural scrub patterns. Order matters: specific
 # vendor-shaped tokens are matched before generic catches so the more
 # informative label wins (e.g. "[REDACTED_AWS_KEY]" beats "[REDACTED_HEX]").
@@ -37,9 +40,7 @@ _REDACTION_RULES: list[tuple[re.Pattern[str], Any]] = [
     # Keyword-anchored credentials. Covers refresh/access/oauth/session
     # variants in addition to the original pass/secret/token/apikey set.
     (re.compile(
-        r"\b(pass(?:word)?|secret|token|apikey|api_key|"
-        r"(?:refresh|access|id|oauth)_?token|session(?:_?id)?|sid)"
-        r"\s*[:=]\s*\S+\b",
+        rf"\b({_CREDENTIAL})\s*[:=]\s*\S+\b",
         re.IGNORECASE,
     ), r"\1=[REDACTED]"),
     (re.compile(r"\b[0-9A-Fa-f]{32,}\b"), "[REDACTED_HEX]"),
@@ -49,6 +50,32 @@ _REDACTION_RULES: list[tuple[re.Pattern[str], Any]] = [
     (re.compile(r"\b((?:otp|2fa)\s*(?:is\s*|[:=]\s*)?|code\s*(?:is\s*|[:=]\s*))\d{6}\b", re.IGNORECASE),
      r"\1[REDACTED_OTP]"),
 ]
+
+
+# The start of a match that later text could complete, for the rules above that reach across whitespace.
+_OPEN_END = re.compile(
+    rf"(?:\b{_CREDENTIAL}\s*[:=]?|authorization:(?:\s*(?:bearer|basic))?"
+    r"|(?:otp|2fa|code)\s*(?:is|[:=])?)\s*$", re.IGNORECASE)
+# The same, where the value itself has begun and only whitespace ends it.
+_OPEN_VALUE = re.compile(
+    rf"(?:\b{_CREDENTIAL}\s*[:=]|authorization:\s*(?:bearer|basic)\s)\s*\S*$", re.IGNORECASE)
+_SIX_DIGITS = re.compile(r"\b\d{6}\b")
+
+
+def can_split(before: str, following: str) -> bool:
+    """Whether scrubbing ``before`` now and the rest of a text later gives the same result as scrubbing it whole.
+
+    ``before`` starts where the last split was made and ``following`` is what has arrived after it, which more
+    text may still extend. A split is only ever allowed next to whitespace or a character no rule matches (a
+    sentence mark such as ``。``), so a key, an address or a card number is never cut in two. What remains are
+    the rules that span whitespace. Keep this in step with ``_REDACTION_RULES``.
+    """
+    if _OPEN_END.search(before):
+        return False
+    if not following[:1].isspace() and _OPEN_VALUE.search(before):
+        return False
+    # Six digits become a one-time code when the word follows anywhere on the same line.
+    return following[:1] == "\n" or not _SIX_DIGITS.search(before.rsplit("\n", 1)[-1])
 
 
 def redact(text: str, max_len: int = 8000) -> str:

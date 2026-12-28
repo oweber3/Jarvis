@@ -157,6 +157,7 @@ Design principles enforced by the engine:
    - Remove any tool protocol markers (e.g., lines beginning with a reserved prefix) from the final response.
    - Print reply with a concise header; optionally include debug labeling.
    - If speech synthesis is enabled, pass the reply through the TTS preprocessor (link-to-description rewriting and markdown stripping — see `src/jarvis/output/tts.py::_preprocess_for_speech`) before speaking. Markdown stripping is required because small models often emit `**bold**`, bullets, and headings despite `VOICE_STYLE` guidance, and Piper-style TTS engines read the syntax characters literally ("asterisk asterisk ..."). The stripper handles bold/italic/strikethrough, inline and fenced code, HTML tags, blockquotes, ATX and setext headings, and bullet/numbered lists. Numbered-list markers are removed only when the line is part of a real list (≥2 adjacent numbered lines with numbers ≤ 99), so prose like "2024. The year..." is preserved. The `VOICE_STYLE` prompt also explicitly forbids markdown — belt-and-suspenders.
+   - A voice request passes `voice`, a `VoiceReply`, which speaks the local model's reply sentence by sentence and can start before the model has finished (`streaming.spec.md`). A reply it has not opened when the engine returns is only returned, and the listener speaks it.
    - After speech finishes, trigger the follow-up listening window if configured.
    - Add the interaction (sanitized user/assistant texts) to short-term dialogue memory; ignore failures.
 
@@ -240,7 +241,7 @@ Local mode, the default cloud settings and an API sharing the judge's host and p
 
 ### Stopping a reply
 
-Each voice, chat or phone request has its own Stop event in `cancel_scope`. Stop during a model call releases the shared query lock within one second, including during a blocked HTTP read. A stopped request starts no further model call, tool or routine step. It returns no answer, speaks nothing and adds neither the user's message nor an answer to dialogue memory. Only its own pending confirmation is discarded.
+Each voice, chat or phone request has its own Stop event in `cancel_scope`. Stop during a model call releases the shared query lock within one second, including during a blocked HTTP read. A stopped request starts no further model call, tool or routine step. It returns no answer, speaks nothing more and adds neither the user's message nor an answer to dialogue memory. The one exception is a voice reply the user had already begun to hear: the turn is stored as what was heard, marked `[interrupted]` (`streaming.spec.md`, Interruption). Only its own pending confirmation is discarded.
 
 The router, planner, step resolver, memory lookups, digests, tool model and chat model share the signal. The HTTP transport closes the connection on Stop. Codex and Claude check the same signal before submission, during the turn and before delivery.
 

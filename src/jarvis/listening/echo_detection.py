@@ -1,7 +1,7 @@
 """Echo detection and suppression logic for preventing TTS feedback."""
 
 import time
-from typing import Optional, List
+from typing import Callable, Optional, List, Sequence
 import re
 
 from ..debug import debug_log
@@ -29,6 +29,8 @@ class EchoDetector:
         self._last_tts_text: str = ""
         self._tts_energy_baseline: float = 0.0
         self._tts_exact_duration: Optional[float] = None  # Exact audio duration from Piper
+        # When each sentence of a reply spoken sentence by sentence began to play, and its text.
+        self._tts_timeline: Optional[Callable[[], Sequence[tuple[float, str]]]] = None
         # Acceptance policy — shared threshold for any salvage decision:
         # the minimum word count required both for the overlapped prefix and
         # for the non-echo remainder we keep. 3 is low enough to admit short
@@ -56,10 +58,31 @@ class EchoDetector:
         self._last_tts_text = tts_text.lower().strip()
         self._tts_energy_baseline = baseline_energy
         self._tts_exact_duration = exact_duration
+        self._tts_timeline = None
 
         duration_info = f", exact_duration={exact_duration:.2f}s" if exact_duration else ""
         debug_log(f"TTS started, text_len={len(tts_text)}, baseline_energy={baseline_energy:.4f}{duration_info}", "echo")
     
+    def track_tts_sentence(self, sentence: str) -> None:
+        """Another sentence of the reply being spoken. The reply keeps its start time."""
+        self._last_tts_text = f"{self._last_tts_text} {sentence.lower().strip()}".strip()
+
+    def track_tts_timeline(self, timeline: Callable[[], Sequence[tuple[float, str]]]) -> None:
+        """Locate echoes by when each sentence began to play, since such a reply can pause between them."""
+        self._tts_timeline = timeline
+
+    def _spoken_word_index(self, utterance_start_time: float, words_per_sec: float) -> int:
+        """The word of the reply Jarvis had probably reached, less the echo tolerance."""
+        start, before, limit = self._tts_start_time, 0, None
+        for began, sentence in (self._tts_timeline() if self._tts_timeline is not None else ()):
+            if began > utterance_start_time:
+                break
+            if limit is not None:
+                before += limit
+            start, limit = began, len(sentence.split())
+        reached = int(max(0, utterance_start_time - start - self.echo_tolerance) * words_per_sec)
+        return before + (reached if limit is None else min(reached, limit))
+
     def track_tts_finish(self) -> None:
         """Track when TTS finishes speaking."""
         self._last_tts_finish_time = time.time()
@@ -146,7 +169,6 @@ class EchoDetector:
             return None
 
         time_offset = utterance_start_time - self._tts_start_time
-        time_offset_with_tolerance = max(0, time_offset - self.echo_tolerance)
 
         # Use exact duration from Piper if available, otherwise estimate from WPM
         if self._tts_exact_duration and self._tts_exact_duration > 0:
@@ -154,7 +176,7 @@ class EchoDetector:
         else:
             words_per_sec = tts_rate / 60.0
 
-        estimated_word_index = int(time_offset_with_tolerance * words_per_sec)
+        estimated_word_index = self._spoken_word_index(utterance_start_time, words_per_sec)
 
         # The window must be large enough to account for transcription errors
         # and the length of the heard text itself; round() plus a base tolerance.
@@ -245,14 +267,12 @@ class EchoDetector:
         heard_clean = [_clean_token(w) for w in heard_words]
 
         # Phase 1: Try timing-based segment first (faster for typical cases)
-        time_offset = utterance_start_time - self._tts_start_time
-        time_offset_with_tolerance = max(0, time_offset - self.echo_tolerance)
         # Use exact duration from Piper if available, otherwise estimate from WPM
         if self._tts_exact_duration and self._tts_exact_duration > 0:
             words_per_sec = len(tts_words) / self._tts_exact_duration
         else:
             words_per_sec = tts_rate / 60.0
-        estimated_word_index = int(time_offset_with_tolerance * words_per_sec)
+        estimated_word_index = self._spoken_word_index(utterance_start_time, words_per_sec)
         tolerance_words = round(self.echo_tolerance * words_per_sec) + 5
         start_idx = max(0, estimated_word_index - tolerance_words)
         end_idx = min(len(tts_words), estimated_word_index + len(heard_words) + tolerance_words)
