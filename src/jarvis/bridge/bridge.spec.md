@@ -56,6 +56,8 @@ The model and effort in use are `codex_model` / `codex_reasoning_effort` and `cl
 - the service's `reconfigure(cfg)` takes the new settings from the next request: the readiness check runs again, so a model or effort the account no longer offers fails with the bridge's usual explicit message and is never substituted; a spare session or thread started with the old model or effort is closed and never used, including one that finishes starting after the change (a request uses a spare only when it was started with the current model, and for Claude the current effort); a request in flight is never touched (`reconfigure` returns false);
 - the choice is saved with `config.update_config_values` (a failed save puts the old settings back), the daemon's, the voice listener's and the reply-mode registry's settings are replaced, and the bridge's check runs again in the background (`modes.recheck_active`), printing its result like the start-up check.
 
+Codex also accepts `codex_service_tier`. A tier saved in Settings takes effect after a daemon restart. When `reconfigure(cfg)` changes the tier, Codex revalidates it and discards the old spare before accepting the next request. The tier is checked against the selected model's live capability report.
+
 The other mode's choice is untouched. The web chat's model picker is the interface (`webchat/webchat.spec.md`, Models).
 
 ## Per-mode settings

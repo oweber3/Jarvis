@@ -406,6 +406,7 @@ class Settings:
     # Optional background Codex reply mode (see src/jarvis/codex_bridge/codex_bridge.spec.md)
     codex_model: str = "gpt-6-luna"
     codex_reasoning_effort: str = "low"
+    codex_service_tier: str = ""
     whisper_hints_enabled: bool = False
     whisper_hint_words: list[str] = field(default_factory=list)
     whisper_language: str = ""  # empty: detected per utterance
@@ -1068,6 +1069,7 @@ def get_default_config() -> Dict[str, Any]:
         "claude_enabled": False,
         "codex_model": "gpt-6-luna",
         "codex_reasoning_effort": "low",
+        "codex_service_tier": "",
         "codex_executable": "codex",
         "codex_timeout_sec": 90.0,
         "codex_queue_limit": 1,
@@ -1617,6 +1619,7 @@ def load_settings() -> Settings:
         codex_model=_text(merged.get("codex_model"), defaults["codex_model"]),
         codex_reasoning_effort=_text(merged.get("codex_reasoning_effort"),
                                      defaults["codex_reasoning_effort"]).lower(),
+        codex_service_tier=_text(merged.get("codex_service_tier"), defaults["codex_service_tier"]).lower(),
         whisper_hints_enabled=bool(merged.get("whisper_hints_enabled", False)),
         whisper_hint_words=_string_list(merged.get("whisper_hint_words"), defaults["whisper_hint_words"]),
         whisper_language=_text(merged.get("whisper_language"), defaults["whisper_language"]).lower(),

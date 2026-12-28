@@ -30,6 +30,7 @@
   "claude_enabled": false,
   "codex_model": "gpt-6-luna",
   "codex_reasoning_effort": "low",
+  "codex_service_tier": "",
   "codex_executable": "codex",
   "codex_timeout_sec": 90.0,
   "codex_queue_limit": 1,

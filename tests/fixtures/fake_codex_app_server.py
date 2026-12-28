@@ -52,6 +52,11 @@ def handle(msg) -> None:
         req = json.dumps({"id": "srv-1", "method": "item/tool/call", "params": {"tool": "t"}}).encode("utf-8")
         resp = json.dumps({"id": rid, "result": {"ok": True}}).encode("utf-8")
         write(req + b"\n" + resp + b"\n")
+    elif method == "test/usage":
+        for params in msg["params"]["updates"]:
+            send({"method": "thread/tokenUsage/updated", "params": params})
+        send({"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "turn"}}})
+        send({"id": rid, "result": {}})
     elif method == "test/error":
         send({"id": rid, "error": {"code": -32600, "message": "bad request " + "x" * 5000}})
     elif method == "test/slow":

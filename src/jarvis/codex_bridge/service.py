@@ -66,6 +66,7 @@ FAILURE_MESSAGES = {
     "api_key_auth": "Codex is not signed in with ChatGPT. Background mode only uses ChatGPT sign-in, "
                     "so nothing was sent.",
     "model_unavailable": "The Codex model in settings is not available to this account.",
+    "tier_unsupported": "The service tier in settings is not supported by the Codex model.",
     "effort_unsupported": "The reasoning effort in settings is not supported by the Codex model.",
     "unsupported": "This Codex version does not support Jarvis's background mode. Please update the Codex app.",
     "session_failed": "Codex could not start working on that request.",
@@ -132,6 +133,7 @@ class _SpareThread:
     model: Optional[str] = None
     # The base instructions it was started with (they carry the personality's reply voice).
     instructions: Optional[str] = None
+    service_tier: str = ""
 
 
 class _Session:
@@ -160,9 +162,11 @@ class BridgeService:
         clock: Callable[[], float] = time.monotonic,
         instructions_provider: Optional[Callable[[], Optional[str]]] = None,
         runtime_dir: Optional[Path] = None,
+        usage_sink: Optional[Callable[[Dict[str, int]], None]] = None,
     ):
         self._cfg = cfg
         self._client = client
+        self._usage_sink = usage_sink
         if executor is None:
             from ..tools.registry import run_tool_with_retries
             executor = run_tool_with_retries
@@ -195,10 +199,11 @@ class BridgeService:
         # Requests submitted but still waiting for the turn lock (behind a readiness check or a request).
         self._waiting: set = set()
         self._session: Optional[_Session] = None
-        # Bumped by every model or effort change; a spare started before it is never kept.
+        # Bumped by every model, effort or tier change; a spare started before it is never kept.
         self._settings_generation = 0
         self._ready_generation: Optional[int] = None
         self._models: List[CloudModel] = []
+        self._selected_efforts: frozenset[str] = frozenset()
         self._spare: Optional[_SpareThread] = None
         self._spare_lock = threading.Lock()
         self._spare_idle = threading.Event()
@@ -323,20 +328,26 @@ class BridgeService:
         """The models and efforts Codex reported at its last check (empty before the first one)."""
         return list(self._models)
 
+    def selected_reasoning_efforts(self) -> frozenset[str]:
+        """Efforts advertised for the selected model at the last successful preflight."""
+        return self._selected_efforts
+
     def reconfigure(self, cfg: Any) -> bool:
-        """Use the model and effort in ``cfg`` from the next request on. Returns False, changing nothing,
-        while a request is running. The next request checks the model and effort again, so one the account
+        """Use the model, effort and service tier in ``cfg`` from the next request on. Returns False, changing nothing,
+        while a request is running. The next request checks the model, effort and service tier again, so one the account
         does not offer fails clearly and is never substituted."""
         if not self._turn_lock.acquire(blocking=False):
             return False
         try:
-            self._cfg = cfg
-            self._ready_generation = None
-            self._settings_generation += 1
+            with self._spare_lock:
+                self._cfg = cfg
+                self._ready_generation = None
+                self._selected_efforts = frozenset()
+                self._settings_generation += 1
             self._discard_spare()
         finally:
             self._turn_lock.release()
-        debug_log("codex model settings changed", "codex")
+        debug_log("codex model, effort or service tier settings changed", "codex")
         return True
 
     def cancel_active(self, reason: str) -> bool:
@@ -385,6 +396,7 @@ class BridgeService:
             return "unsupported" if exc.reason == "rpc_error" else "start_failed"
         self._models = codex_models(models)
         save_reported_models("codex", self._models)
+        self._selected_efforts = frozenset()
         failure = account_failure(account) or self._check_model(models)
         if failure is not None:
             debug_log(f"app-server preflight refused ({failure})", "codex")
@@ -413,11 +425,23 @@ class BridgeService:
         entry = next((m for m in models if wanted and wanted in (m.get("id"), m.get("model"))), None)
         if entry is None:
             return "model_unavailable"
-        efforts = {e.get("reasoningEffort") for e in entry.get("supportedReasoningEfforts") or []
-                   if isinstance(e, dict)}
+        advertised = entry.get("supportedReasoningEfforts")
+        if not isinstance(advertised, list):
+            advertised = []
+        efforts = frozenset(option["reasoningEffort"] for option in advertised
+                            if isinstance(option, dict) and isinstance(option.get("reasoningEffort"), str))
         if effort and effort not in efforts:
             return "effort_unsupported"
+        tier = self._service_tier()
+        tiers = entry.get("serviceTiers")
+        if tier and (tier != "priority" or not isinstance(tiers, list) or not any(
+                isinstance(item, dict) and item.get("id") == tier for item in tiers)):
+            return "tier_unsupported"
+        self._selected_efforts = efforts
         return None
+
+    def _service_tier(self) -> str:
+        return getattr(self._cfg, "codex_service_tier", "") or ""
 
     def _drain_stale(self) -> None:
         """Refuse server requests left over from earlier sessions before starting a new one."""
@@ -431,11 +455,12 @@ class BridgeService:
     # -- one session --------------------------------------------------------------------
 
     def _thread_params(self, isolation: Dict[str, bool], tools: Dict[str, Dict[str, Any]],
-                       instructions: Optional[str]) -> Dict[str, Any]:
+                       instructions: Optional[str], cfg: Any) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "ephemeral": True,
             "cwd": str(self._runtime_dir),
-            "model": getattr(self._cfg, "codex_model", None),
+            "model": getattr(cfg, "codex_model", None),
+            "serviceTier": getattr(cfg, "codex_service_tier", "") or "default",
             "allowProviderModelFallback": False,
             "dynamicTools": [execute_tool_spec(tools)],
             "sandbox": "read-only",
@@ -454,8 +479,8 @@ class BridgeService:
         return thread_isolation_config(effective.get("config") or {})
 
     def _start_thread(self, isolation: Dict[str, bool], tools: Dict[str, Dict[str, Any]],
-                      instructions: Optional[str]) -> str:
-        return self._client.request("thread/start", self._thread_params(isolation, tools, instructions),
+                      instructions: Optional[str], cfg: Any) -> str:
+        return self._client.request("thread/start", self._thread_params(isolation, tools, instructions, cfg),
                                     _RPC_TIMEOUT_SEC)["thread"]["id"]
 
     # -- spare thread -----------------------------------------------------------------------
@@ -471,34 +496,35 @@ class BridgeService:
                     or self._ready_generation != client.generation):
                 return
             self._spare_idle.clear()
-        threading.Thread(target=self._create_spare, args=(client.generation,), daemon=True,
+            settings = (client.generation, self._settings_generation, self._cfg)
+        threading.Thread(target=self._create_spare, args=settings, daemon=True,
                          name="codex-prestart").start()
 
-    def _create_spare(self, generation: int) -> None:
+    def _create_spare(self, generation: int, settings_generation: int, cfg: Any) -> None:
         spare = None
-        settings_generation = self._settings_generation
         try:
             isolation = self._read_isolation()
-            tools = self._tools_provider(self._cfg)
-            model = getattr(self._cfg, "codex_model", None)
+            tools = self._tools_provider(cfg)
+            model = getattr(cfg, "codex_model", None)
             instructions = self._instructions()
-            spare = _SpareThread(self._start_thread(isolation, tools, instructions), generation, isolation, tools,
-                                 model, instructions)
+            tier = getattr(cfg, "codex_service_tier", "") or ""
+            spare = _SpareThread(self._start_thread(isolation, tools, instructions, cfg), generation, isolation, tools,
+                                 model, instructions, tier)
             debug_log(f"spare thread ready (generation {generation})", "codex")
         except Exception as exc:
             debug_log(f"spare thread not started ({getattr(exc, 'reason', type(exc).__name__)})", "codex")
         finally:
-            late = spare is not None and (self._closed or settings_generation != self._settings_generation)
             with self._spare_lock:
+                late = spare is not None and (self._closed or settings_generation != self._settings_generation)
                 self._spare = None if late else spare
                 self._spare_idle.set()
             if late:
-                # Closed, or the model or effort changed while it started: it is never used.
+                # Closed, or the model, effort or service tier changed while it started: it is never used.
                 debug_log("late spare thread closed (service closed or settings changed)", "codex")
                 self._unsubscribe_spare(spare)
 
     def _discard_spare(self) -> None:
-        """Close the spare thread: it was started with the model that has just been replaced."""
+        """Close the spare thread that belongs to the previous settings or process."""
         self._spare_idle.wait(_RPC_TIMEOUT_SEC)
         with self._spare_lock:
             spare, self._spare = self._spare, None
@@ -524,6 +550,7 @@ class BridgeService:
             return None
         client = self._client
         if (spare.generation == client.generation and spare.model == getattr(self._cfg, "codex_model", None)
+                and spare.service_tier == self._service_tier()
                 and spare.isolation == isolation and spare.tools == tools and spare.instructions == instructions):
             debug_log("request uses the spare thread", "codex")
             return spare.thread_id
@@ -540,7 +567,7 @@ class BridgeService:
             isolation = self._read_isolation()
             instructions = self._instructions()
             thread_id = (self._claim_spare(isolation, tools, instructions)
-                         or self._start_thread(isolation, tools, instructions))
+                         or self._start_thread(isolation, tools, instructions, self._cfg))
         except AppServerError as exc:
             reason = self._session_failure(exc, starting_thread=True)
             self.broker.fail(rid, reason)
@@ -572,6 +599,10 @@ class BridgeService:
             return self._wait(session, db, language, quiet, redacted)
         finally:
             self._close_session(session)
+            if self._usage_sink is not None and session.turn_id:
+                counts = client.take_token_usage(session.thread_id, session.turn_id)
+                if counts:
+                    self._usage_sink(counts)
 
     def _turn_params(self, rid: str, thread_id: str, attachments: tuple = ()) -> Optional[Dict[str, Any]]:
         """The turn carrying the request as JSON in its input, with any shared dialogue and desktop
@@ -604,6 +635,11 @@ class BridgeService:
         effort = getattr(self._cfg, "codex_reasoning_effort", None)
         if effort:
             params["effort"] = effort
+        if tier := self._service_tier():
+            params["serviceTier"] = tier
+        else:
+            # Standard speed even when the installed Codex has Fast set in its own configuration.
+            params["serviceTierForTurn"] = "default"
         return params
 
     @staticmethod
