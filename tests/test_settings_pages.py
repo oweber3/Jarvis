@@ -74,6 +74,10 @@ def window(qapp, tmp_path, monkeypatch):
     qapp.processEvents()
     yield dialog
     dialog.close()
+    # The orb colour is held for the whole application, so put the default back for later tests.
+    from desktop_app.orb_widget import orb_colour
+    path.unlink(missing_ok=True)
+    orb_colour().reload()
 
 
 def test_all_settings_have_one_home_and_the_seven_pages_are_reachable(window):
