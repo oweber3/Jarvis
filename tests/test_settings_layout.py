@@ -161,6 +161,23 @@ def test_codex_and_claude_settings_sit_side_by_side(window_with):
 
 
 @pytest.mark.unit
+def test_codex_service_tier_spans_cloud_columns_and_saves(window_with):
+    from PyQt6.QtWidgets import QGridLayout
+
+    win, cfg = window_with({"codex_enabled": True})
+    tier = win._widgets["codex_service_tier"]
+    page = tier.parentWidget().layout()
+    grid = next(page.itemAt(index).layout() for index in range(page.count())
+                if isinstance(page.itemAt(index).layout(), QGridLayout))
+    _, column, _, width = grid.getItemPosition(grid.indexOf(tier))
+    assert (column, width) == (1, grid.columnCount() - 1)
+    assert tier.currentData() == ""
+    _choose(tier, "priority")
+    win._on_save()
+    assert json.loads(cfg.read_text())["codex_service_tier"] == "priority"
+
+
+@pytest.mark.unit
 def test_every_field_belongs_to_a_named_section():
     from desktop_app.settings_window import FIELD_METADATA
 

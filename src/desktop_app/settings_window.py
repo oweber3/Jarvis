@@ -499,6 +499,11 @@ def _build_field_metadata() -> List[FieldMeta]:
               "Lower is faster. Jarvis checks that the model supports it and never substitutes another value; "
               "Claude models without effort levels ignore it.",
               "choice", choices=effort_choices, shown_when=allowed)
+        if mode == "codex":
+            f("codex_service_tier", "Codex Service Tier",
+              "Fast uses more of your Codex allowance and requires a model that offers it. "
+              "Takes effect after Jarvis restarts.", "cloud", "choice",
+              choices=[("", "Standard"), ("priority", "Fast")], shown_when=allowed)
         heading("What it may see")
         cloud("share_recent_dialogue", "Recent Conversation",
               "Send the last few messages so follow-ups make sense. They are redacted and bounded. When off, "
@@ -1348,7 +1353,7 @@ class SettingsWindow(QDialog):
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(6)
-        columns = list(dict.fromkeys(fm.column for fm in fields))
+        columns = list(dict.fromkeys(fm.column for fm in fields if fm.column))
         rows: Dict[tuple[str, str], List[FieldMeta]] = {}
         for fm in fields:
             rows.setdefault((fm.section, fm.label), []).append(fm)
@@ -1375,7 +1380,10 @@ class SettingsWindow(QDialog):
             for fm in row_fields:
                 widget = self._create_widget(fm)
                 self._widgets[fm.key] = widget
-                grid.addWidget(widget, line, columns.index(fm.column) + 1)
+                if fm.column:
+                    grid.addWidget(widget, line, columns.index(fm.column) + 1)
+                else:
+                    grid.addWidget(widget, line, 1, 1, len(columns))
                 self._field_rows[fm.key] = widget.setVisible
             hint = self._hint(row_fields[0].description)
             grid.addWidget(hint, line + 1, 1, 1, len(columns))

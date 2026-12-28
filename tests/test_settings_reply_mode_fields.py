@@ -29,7 +29,11 @@ class TestReplyModeSettingsFields:
         assert "cloud" in {key for key, _ in CATEGORIES}
         assert field("reply_mode").category == "general"
         for fm in FIELD_METADATA:
-            if fm.key.startswith("codex_"):
+            if fm.key == "codex_service_tier":
+                assert (fm.category, fm.column) == ("cloud", "")
+                assert {value for value, _ in fm.choices} == {"", "priority"}
+                assert "more of your codex allowance" in fm.description.lower()
+            elif fm.key.startswith("codex_"):
                 assert (fm.category, fm.column) == ("cloud", "Codex"), fm.key
             elif fm.key.startswith("claude_"):
                 assert (fm.category, fm.column) == ("cloud", "Claude"), fm.key
