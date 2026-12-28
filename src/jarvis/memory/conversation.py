@@ -1642,8 +1642,12 @@ def update_daily_conversation_summary(
     with diary_writer(db.db_path, db, total_timeout_sec) as acquired:
         if not acquired:
             return None
+        def stored(count, summary):
+            if on_batch_stored is not None:
+                on_batch_stored(count)
+
         return _write_day(db, day, new_chunks, cfg, source_app, timeout_sec, on_token,
-                          thinking, on_batch_stored, deadline, clock)
+                          thinking, stored, deadline, clock)
 
 
 def _write_day(db, day, new_chunks, cfg, source_app, timeout_sec, on_token,
@@ -1692,8 +1696,7 @@ def _write_day(db, day, new_chunks, cfg, source_app, timeout_sec, on_token,
                 db.delete_summary_embedding(summary_id)  # an embedding of older text would mislead
             summary, topics = new_summary, new_topics
             summarised += len(batch)
-            if on_batch_stored is not None:
-                on_batch_stored(summarised)
+            on_batch_stored(summarised, new_summary)
 
         if summary_id is None:
             debug_log("conversation summary skipped - LLM failed to generate summary", "memory")
@@ -2031,30 +2034,45 @@ def update_diary_from_dialogue_memory(
             def local_day(turn):
                 return datetime.fromtimestamp(turn[0]).date().isoformat()
 
+            def extract(day, summary):
+                try:
+                    _update_day_graph(db, day, summary, cfg, graph_picker_model,
+                                      thinking, timeout_sec, deadline, clock)
+                except Exception as exc:
+                    debug_log(f"Graph update failed ({type(exc).__name__})", "memory")
+
+            # With a shutdown deadline, give diary writes priority over extraction.
+            deferred = []
             summary_id = None
             for day, group in groupby(turns, local_day):
                 batch = list(group)
+
+                def stored(count, summary):
+                    dialogue_memory.mark_saved_up_to(batch[count - 1][0])
+                    if deadline is None:
+                        extract(day, summary)
+                    else:
+                        deferred.append((day, summary))
+
                 if on_token and summary_id is not None:
                     on_token(DIARY_BATCH_SEPARATOR)
                 summary_id = _write_day(
                     db, day, [chunk for _, chunk in batch], cfg, source_app, timeout_sec, on_token,
-                    thinking, lambda n: dialogue_memory.mark_saved_up_to(batch[n - 1][0]), deadline, clock,
+                    thinking, stored, deadline, clock,
                 )
                 if summary_id is None:
-                    return None
-                try:
-                    _update_day_graph(db, day, source_app, cfg, graph_picker_model,
-                                      thinking, timeout_sec, deadline, clock)
-                except Exception as exc:
-                    debug_log(f"Graph update failed ({type(exc).__name__})", "memory")
-            dialogue_memory.mark_saved_up_to(snapshot)
+                    break
+            if summary_id is not None:
+                dialogue_memory.mark_saved_up_to(snapshot)
+            for day, summary in deferred:
+                extract(day, summary)
             return summary_id
     except Exception as exc:
         debug_log(f"Diary update failed ({type(exc).__name__})", "memory")
         return None
 
 
-def _update_day_graph(db, day, source_app, cfg, picker, thinking, timeout_sec, deadline, clock):
+def _update_day_graph(db, day, summary, cfg, picker, thinking, timeout_sec, deadline, clock):
     from .graph import GraphMemoryStore
     from .graph_ops import update_graph_from_dialogue
 
@@ -2062,16 +2080,13 @@ def _update_day_graph(db, day, source_app, cfg, picker, thinking, timeout_sec, d
     if left is not None and left <= 0:
         debug_log("Graph update skipped (diary budget spent)", "memory")
         return
-    existing = db.get_conversation_summary(day, source_app)
-    if not existing:
-        return
     graph_store = GraphMemoryStore(db.db_path)
     try:
         result = update_graph_from_dialogue(
-            store=graph_store, summary=existing["summary"], cfg=cfg,
+            store=graph_store, summary=summary, cfg=cfg,
             chat_model=resolve_model(cfg, Tier.BACKGROUND),
             timeout_sec=min(timeout_sec, 30.0) if left is None else min(timeout_sec, 30.0, left),
-            thinking=thinking, date_utc=day, picker_model=picker,
+            thinking=thinking, date_utc=day, picker_model=picker, total_timeout_sec=_remaining(deadline, clock),
         )
     finally:
         graph_store.close()
