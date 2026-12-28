@@ -12,12 +12,18 @@ The summariser prompt is the only write-time defence. There is no post-process s
 
 ## Core Behaviour
 
-- Input: every pending conversation chunk, sent in batches of at most 10 (`DIARY_BATCH_CHUNKS`), each batch with the same day's summary so far (the stored one for the first batch, the previous batch's result after that).
-- Output: a free-form summary (≤ 200 words) and 3–5 comma-separated topic keywords.
-- Storage: one row per `(date_utc, source_app)` in `conversation_summaries`, updated in place after each batch so the row keeps its ID, its FTS entry and its embedding.
+- Each eligible turn belongs to its own local calendar day, including when a pass runs after midnight. The database column is named `date_utc`. Existing dates are preserved. The write timestamp `ts_utc` remains UTC.
+- The memory layer serialises writers per diary from the pending snapshot through reading, summarising and storing. File-backed diaries share an empty `.diary.lock` file across the daemon and viewer. Acquire it outside the query, dialogue and database locks. Maintenance reads each row again under the lock and releases it before yielding progress.
+- Release the diary lock before graph work. The viewer attempts the separate graph lock without waiting and waits up to 250 ms for the diary writer. If either is busy, deletion returns HTTP 409 with a retry message and leaves the row untouched. Successful deletion removes the diary entry and its search data. Previously learned graph facts remain independent.
+- The viewer compares local calendar dates when labelling today and yesterday. A daylight-saving change can make a calendar day 23 or 25 hours long.
+- Redact pending chunks, exclude private turns and process consecutive local days in order, at most 10 chunks per call (`DIARY_BATCH_CHUNKS`). Each call includes the same day's summary so far. Debug messages report counts only.
+- Ask for one JSON object with a non-empty multiline `summary` string (up to 200 words requested) and a non-empty `topics` array of strings (3 to 5 requested). Accept surrounding prose or Markdown and ignore extra fields. Reject duplicate keys, ambiguous or incomplete objects, nested fragments and length stops.
+- Request the schema on Ollama and OpenAI-compatible servers. A rejected schema permits a prompt-only request. Use a completed stream, temperature zero and an initial 768-token limit. Retry an incomplete stream, empty completion or length stop once with 1,024 extra tokens for hidden reasoning. Each failed batch is then divided in half down to individual turns. All attempts for an original batch share its timeout.
+- Store one row per `(date_utc, source_app)`, updated in place after each complete batch. The row keeps its ID and FTS entry. The desktop receives only the readable, stored summary once per successful batch, separated by blank lines.
+- Only committed turns count as saved. Continue with later turns and days after a failure. Record saved timestamps beyond a gap in memory, exclude them from pending and detached snapshots, and advance the whole snapshot cursor only on complete success. On the next pass, retry remaining turns of an incomplete snapshot individually so a repeated timeout cannot block their neighbours. A recovered turn is folded into its original day's current summary.
 - Embedding: the concatenation of summary + topics is embedded and stored for vector retrieval whenever the database has a vector store (sqlite-vss, FAISS or the Python fallback), one embedding per summary. Each batch's summary is embedded before it is stored and the two are stored together; when no embedding is available the old one is removed, so a stored embedding always matches the stored text.
-- Time budget: the shutdown flush bounds the whole pass (`SHUTDOWN_DIARY_TIMEOUT_SEC`, every batch, embedding and the graph update together). No batch starts once it is spent and each call gets at most what is left; unsummarised turns stay pending.
-- LLM failure is non-fatal: the summariser returns `(None, None)` and no further batch is sent. Chunks whose batch was stored are marked saved; the rest stay pending for the next cycle.
+- Time budget: the shutdown flush bounds the whole pass (`SHUTDOWN_DIARY_TIMEOUT_SEC`, lock wait, every batch, embedding and the graph update together). No batch starts once it is spent and each call gets at most what is left; unsummarised turns stay pending.
+- LLM failure is non-fatal: a failed attempt returns `(None, None)` and leaves the stored text untouched. Unsaved turns stay pending in memory.
 
 ## Hygiene Rules
 
