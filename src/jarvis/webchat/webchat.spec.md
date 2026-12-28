@@ -30,7 +30,7 @@ The server runs in the daemon process, like Phone Access (`remote/remote.spec.md
 | `jarvis/webchat/server.py` | Threaded HTTP server (standard library), routing, guards, static files |
 | `jarvis/webchat/static_files.py` | How the built files travel: the assets kept by the browser, text compressed when it is accepted; shared with phone access |
 | `jarvis/webchat/identity.py` | The server's per-run identity token and the HMAC proof the desktop window checks |
-| `jarvis/webchat/runtime.py` | `start(cfg)` / `stop()`: called by the daemon; starts nothing when disabled. `acquire_hub(cfg)` / `release_hub()`: the one hub and store the web chat and phone access share, started by the first user and stopped by the last |
+| `jarvis/webchat/runtime.py` | The daemon calls `start(cfg)` and `stop()` on every run. `acquire_hub(cfg)` / `release_hub()`: the one hub and store the web chat and phone access share, started by the first user and stopped by the last |
 | `jarvis/webchat/static/` | The built React app. Committed, so a source checkout needs no Node |
 | `jarvis/remote/static/` | The same React app built in its `phone` mode for phone access (`remote/remote.spec.md`, The phone app). Committed |
 | `webchat-ui/` (repository root) | The JavaScript project: sources, `package.json`, `package-lock.json`, `README.md` with the build steps. It builds two apps from one set of components: the web chat and the phone app (`src/phone/`). Python never imports it and Python tests never need Node |
@@ -335,6 +335,6 @@ A refused send (`no_vision`, `cloud_no_images`, `cloud_not_ready`) keeps the upl
 
 ## Known limits
 
-- The server has no sign-in. Anything else running as the same user on this PC can read and send chats, as with the Memory Viewer; the Host, Origin and fetch-site checks stop web pages, not local programs. The identity check protects the window from showing another program's page; it does not authenticate requests to the server.
+- The server has no sign-in. Anything else running as the same user on this computer can read and send chats, as with the Memory Viewer; the Host, Origin and fetch-site checks stop web pages, not local programs. The identity check protects the window from showing another program's page; it does not authenticate requests to the server.
 - A tool call that finishes after its request was stopped leaves its step for the next reply, because the stop already closed the request's steps.
 - A chat switch during the periodic diary pass can summarise the turns of that pass a second time, because the pass saves its progress only when its summary is done.
