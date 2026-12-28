@@ -297,8 +297,8 @@ def _is_malformed_model_output(content: str) -> bool:
         debug_log("  ⚠️ Detected leaked Gemma <unusedNN> sentinel", "planning")
         return True
 
-    # Hallucinated API specs / data-dump payloads — the model replied with
-    # raw JSON that has no conversational fields.
+    # Hallucinated API specs / data-dump payloads — the reply itself is raw
+    # JSON or a fragment of it. Prose that quotes such a setting is a normal reply.
     json_hallucination_indicators = [
         '"specVersion":', '"openapi":', '"swagger":',
         '"apis":', '"endpoints":', '"paths":',
@@ -307,8 +307,10 @@ def _is_malformed_model_output(content: str) -> bool:
         '"current_date":', '"high":', '"low":',
         '"lang": "json"', '"section":',
     ]
+    fenced = re.fullmatch(r"```\w*\s*(.*?)\s*```", trimmed, re.DOTALL)
+    is_data = re.match(r'[{\[]|"[^"\n]*"\s*:', fenced.group(1) if fenced else trimmed) is not None
     for indicator in json_hallucination_indicators:
-        if indicator in trimmed:
+        if is_data and indicator in trimmed:
             debug_log(f"  ⚠️ Detected JSON hallucination pattern: {indicator}", "planning")
             return True
 
@@ -994,6 +996,15 @@ def _console_tool_error(tool_name: str, error: str) -> str:
     return f"{tool_name} error: {text if len(text) <= 240 else text[:237] + '...'}"
 
 
+def _console_plan_step(step: str, plan_is_private: bool) -> str:
+    """A plan step for the console. A plan that uses a private tool shows tool names only, because the user's
+    own words can also appear in its free-text steps."""
+    if not plan_is_private:
+        return redact(step)[:50]
+    words = re.match(r"\w+", step.strip())
+    return words.group() if words and words.group() in BUILTIN_TOOLS else "(details withheld from the log)"
+
+
 def _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet, *,
                    record_tools=None, error=False, voice=None):
     """Shared reply output and dialogue recording for every engine route."""
@@ -1472,7 +1483,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             action_plan = []
     check_cancelled()
     if action_plan:
-        _plan_preview = " | ".join(s[:50] for s in action_plan)
+        _plan_private = not all(_shows_arguments(name) for name in tool_names_in_plan(action_plan, _full_catalog_names))
+        _plan_preview = " | ".join(_console_plan_step(s, _plan_private) for s in action_plan)
         print(
             f"  🗺️ Plan: {len(action_plan)} step(s) — {_plan_preview}",
             flush=True,
@@ -2309,23 +2321,12 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                         if _plan_exec_ok:
                             debug_log(
                                 f"planner: direct-executing plan step "
-                                f"{_tool_results_so_far + 1} — "
-                                f"{_name}({_args!r})",
+                                f"{_tool_results_so_far + 1} — {_name}",
                                 "planning",
                             )
-                            try:
-                                _plan_args_preview = json.dumps(
-                                    _args or {}, ensure_ascii=False
-                                )
-                            except Exception:
-                                _plan_args_preview = str(_args)
-                            if len(_plan_args_preview) > 160:
-                                _plan_args_preview = (
-                                    _plan_args_preview[:157] + "..."
-                                )
                             print(
                                 f"    🗺️ Plan step {_tool_results_so_far + 1} "
-                                f"→ direct-exec {_name} {_plan_args_preview}",
+                                f"→ direct-exec {_console_tool_call(_name, _args)}",
                                 flush=True,
                             )
                             _plan_call_id = (
@@ -2377,15 +2378,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                 _plan_err = (
                                     _plan_result.error_message or "(no result)"
                                 )
-                                _plan_err_preview = (
-                                    _plan_err
-                                    if len(_plan_err) <= 240
-                                    else _plan_err[:237] + "..."
-                                )
-                                print(
-                                    f"    ❌ {_name} error: {_plan_err_preview}",
-                                    flush=True,
-                                )
+                                print(f"    ❌ {_console_tool_error(_name, _plan_err)}", flush=True)
                                 _plan_text = f"Error: {_plan_err}"
                             _plan_tool_results_after = _tool_results_so_far + 1
                             if action_plan:

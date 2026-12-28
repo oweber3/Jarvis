@@ -277,6 +277,37 @@ def test_control_text_inside_an_answer_ends_it_clearly(turn):
     assert turn.history[-1] == ("assistant", turn.tts.text)
 
 
+@pytest.mark.parametrize("private", [False, True])
+def test_the_plan_is_shown_without_private_arguments(turn, capsys, monkeypatch, private):
+    logged = []
+    monkeypatch.setattr(engine, "debug_log", lambda message, *a, **k: logged.append(message))
+    turn.listener.cfg.llm_chat_model = "gemma4:e2b"  # runs the steps of a plan itself
+    turn.listener.cfg.voice_debug = False
+    turn.offered[:] = ["webSearch", "stop"]
+    monkeypatch.setattr(engine.BUILTIN_TOOLS["webSearch"], "log_arguments", not private, raising=False)
+    monkeypatch.setattr(engine, "plan_query", lambda **_: ["webSearch search_query='oncologist me@example.com'",
+                                                          "Reply about the oncologist."])
+    monkeypatch.setattr(engine, "run_tool_with_retries",
+                        lambda **_: ToolExecutionResult(False, None, "no oncologist found"))
+    turn.ask(["Nothing was found."])
+    shown = capsys.readouterr().out + "\n".join(logged)
+    assert "direct-exec webSearch" in shown and "me@example.com" not in shown
+    assert ("oncologist" in shown) is not private
+
+
+def test_a_reply_that_quotes_a_setting_is_spoken(turn):
+    written = 'Set it like this: "host": "localhost". Then restart it.'
+    assert not engine._is_malformed_model_output(written)
+    turn.ask([written])
+    assert turn.tts.text == written
+
+
+@pytest.mark.parametrize("data", ['{"host": "x", "message": 1}', '"specVersion": 1, "host": "x"', '[{"host": 1}]',
+                                  '```json\n{"location": "x", "forecast": "y"}\n```'])
+def test_a_reply_that_is_data_is_still_malformed(data):
+    assert engine._is_malformed_model_output(data)
+
+
 # ── Private text ────────────────────────────────────────────────────────────
 
 def test_a_key_split_over_three_pieces_never_leaves_the_engine(turn, capsys, monkeypatch):

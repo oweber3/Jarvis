@@ -100,7 +100,7 @@ Design principles enforced by the engine:
    - After each turn, before the content is accepted as a final reply, `_is_malformed_json_response` checks for structured-data hallucinations that should never reach the user:
      - Truncated JSON (starts with `{` but does not end with `}`)
      - Bare `tool_calls:` literals — small models (e.g. gemma4:e2b) occasionally emit the literal string `tool_calls: []` as their `content` field after receiving tool results, instead of synthesising an answer. The check is case-insensitive and catches all `tool_calls:` prefixed variants.
-     - Known API-spec / data-dump patterns (weather JSON, OpenAPI blobs, etc.)
+     - Known API-spec / data-dump patterns (weather JSON, OpenAPI blobs, etc.), only when the reply itself is JSON or a fragment of it, bare or as one fenced block. Prose that quotes a setting such as `"host":` is a normal reply.
    - When detected, the engine falls back to the standard "I had trouble understanding that request" error reply (model-size-aware). The malformed content is never shown to the user.
 
    Task-list planner (all model sizes, strongest impact on small models):
@@ -456,5 +456,6 @@ Behaviour:
 ### Logging and Privacy
 - Use `debug_log` for key steps: `memory`, `planning`, and `voice` categories.
 - Avoid excessive logging; logs must remain readable and privacy-preserving.
+- Console lines for plan steps follow the rule for tool calls: the arguments and errors of a private tool are withheld, and a plan that uses one shows tool names only. Debug lines about a plan hold tool names and counts. Model text in debug logs has its secrets scrubbed, and a private turn logs only its length.
 
 
