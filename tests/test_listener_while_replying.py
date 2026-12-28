@@ -5,6 +5,7 @@ other; background speech does not touch the engagement or the face of the reply 
 and only the last of several replies arms the follow-up window or returns the face to idle.
 """
 
+from tests.judge_helpers import settle_judge
 import threading
 import time
 from unittest.mock import patch
@@ -82,6 +83,7 @@ def _hear(listener, text, *, started_ago=0.6, ended_ago=0.1):
         captured_during_tts=False,
         captured_tts_start_time=listener.echo_detector._tts_start_time,
     )
+    settle_judge(listener)
 
 
 def _spoken(tts):

@@ -16,6 +16,10 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 - **Fallthrough**: uncertain/compound requests, unavailable targets/tools, disabled `fast_commands_enabled`, unlisted `fast_commands_locales` and unsupported languages retain their existing LLM data-flow edges. Only English phrases are supplied; text with no language signal uses English.
 - **Tool result**: local-only time, routine OS data or locale acknowledgement, without personality generation or tool-result digestion. User/assistant turns enter shared redacted dialogue; routine OS carryover is omitted. Fast execution still rechecks central safety and validation.
 
+### Early voice preparation for #0b, #0c, #0d and #1
+
+For one literal leading wake request from the PC, the listener may overlap #2 with local redaction, deterministic routing and permitted bridge context assembly. Playback, ongoing collection, further speech, Stop, a fast match, an unverified owner when verification is enabled, and shared speakers exclude it. Local inference waits for dispatch so the judge keeps the server. By default no candidate data goes to a reply provider. With `early_cloud_requests` explicitly true, #0b, #0c or #0d can receive the redacted candidate and permitted context during #2, except an API on the judge's host and port. The same deadline covers approval and tool execution. Tools, confirmations and delivery wait for dispatch. Rejection discards preparation. Continued speech, mode changes, failed judgement and even case or punctuation differences discard it and leave the final request to normal routing.
+
 ## 0b. Background Codex reply route (external, cloud, opt-in)
 
 - **Files**: `src/jarvis/codex_bridge/` ([spec](../src/jarvis/codex_bridge/codex_bridge.spec.md), [app-server client](../src/jarvis/codex_bridge/app_server.spec.md)) on the shared bridge layer `src/jarvis/bridge/` ([spec](../src/jarvis/bridge/bridge.spec.md)). Not an `LLMBackend`: a hidden, Jarvis-owned `codex app-server` child process runs one ephemeral session per request using the user's Codex ChatGPT sign-in. No Codex window, OpenAI API key or direct model request is involved.
@@ -84,7 +88,8 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 
 ## 2. Intent Judge
 
-- **File**: [src/jarvis/listening/intent_judge.py](src/jarvis/listening/intent_judge.py) — `IntentJudge.evaluate()`.
+- **File**: [src/jarvis/listening/intent_judge.py](src/jarvis/listening/intent_judge.py) — `IntentJudge.judge()`.
+- **Execution**. A single worker makes a cancellable, non-streaming call. The listener applies results in order, holding up to eight later transcripts. Stop, manual cancellation, dictation and shutdown invalidate outstanding work.
 - **Trigger**: on a speech segment *only if* there is an engagement signal (wake word detected, hot-window active, or TTS playing). Wake detection runs on every utterance, including one heard while an earlier request is still collected or its reply generated, so such an utterance is judged too. Pure ambient speech skips it, and so does an utterance the speaker gate ignored as not the owner's voice (`speaker_verification` `soft` or `strict`, an enrolled voice; the check is local and uses no LLM). An engaged stop command while a request is being collected or its reply generated is handled before the judge and never reaches it.
 - **Model / gating**: FAST tier — `resolve_model(cfg, Tier.FAST)` via `get_llm_backend(cfg).chat(...)`. Provider-aware default at config load: `qwen3.5:0.8b` on the Ollama chat path; on an OpenAI-compatible chat provider an unset `fast_model` resolves to the active `llm_chat_model` (the Ollama pull-name does not exist on the user's server). An explicit `fast_model` in config.json wins on both paths. The backend re-raises `ConnectionError` so the judge can apply a 30s cooldown after the server actively refuses; falls back to text-based wake detection while the cooldown is active, and non-echo hot-window speech is still accepted as a follow-up.
 - **Inputs**:
@@ -93,7 +98,7 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
   - Last TTS text + finish time (echo rejection)
   - State flags (wake_word_mode, hot_window_mode, during_tts)
 - **System prompt**: `SYSTEM_PROMPT_TEMPLATE` at [intent_judge.py:135](src/jarvis/listening/intent_judge.py:135). Teaches query extraction, echo detection, stop commands, pronoun/topic disambiguation, imperative re-addressing, declaratives to the wake word.
-- **Output**: strict JSON `IntentJudgment{directed, query, stop, confidence, reasoning}` ([intent_judge.py:94](src/jarvis/listening/intent_judge.py:94)). Booleans are read strictly (a quoted `"false"` is false) and a `null` query is empty. Consumed by the listening state machine, which collects the query until the pause after speech (`voice_collect_seconds`) and hands it to the serial reply worker. When `content` is empty **or truncated mid-JSON** (reasoning models count thinking tokens against the generation cap), the judge also recovers the JSON answer from `reasoning_content` — reasoning models typically end their thinking with the full structured answer.
+- **Output**: strict JSON `IntentJudgment{directed, query, stop, confidence, reasoning}` ([intent_judge.py:94](src/jarvis/listening/intent_judge.py:94)). Booleans are read strictly (a quoted `"false"` is false) and a `null` query is empty. Consumed by the listening state machine, which discards explicitly rejected leading wake requests outside playback and the hot window, collects accepted queries until the pause after speech (`voice_collect_seconds`) and dispatches or releases a matching prepared reply. When `content` is empty **or truncated mid-JSON** (reasoning models count thinking tokens against the generation cap), the judge also recovers the JSON answer from `reasoning_content` — reasoning models typically end their thinking with the full structured answer.
 - **Limits**: `intent_judge_timeout_sec` (6s). Backend-owned `llm_num_ctx` (default 8192). `max_tokens: 1500` is the generation cap. The Ollama backend supplies context size and residency (`llm_keep_alive`, default `30m`; `1m` in low-power mode); the judge supplies only generation settings.
 
 ## 3. Memory Enrichment Extractor
@@ -351,7 +356,6 @@ user input
 5. Give each digest its own timeout budget rather than sharing `llm_digest_timeout_sec` (today a slow memory digest can starve the max-turn digest).
 6. Consider single-model deployments: the FAST tier prefers a small dedicated model while the planner tracks `llm_chat_model`; loading a second model hurts cold-start latency on small hardware. (On an OpenAI-compatible chat provider an unset `fast_model` already resolves to the chat model, so every context rides the one served model.)
 7. Narrow `llm_thinking_enabled` to router/planner only, not every context.
-8. `intent_judge_timeout_sec` was already reduced from 15s → 6s. Consider racing it against text-based wake detection to avoid blocking the audio loop entirely.
 
 ## 21. Model warm-up probe (OpenAI-compatible path)
 

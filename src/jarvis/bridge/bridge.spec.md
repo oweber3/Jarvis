@@ -1,6 +1,6 @@
 # Background reply bridges
 
-Jarvis can hand an accepted request to Codex (`codex_bridge/codex_bridge.spec.md`), Claude Code (`claude_bridge/claude_bridge.spec.md`) or a configured Chat Completions provider (`api_bridge/api_bridge.spec.md`). This spec covers what every bridge shares: the reply modes and switching between them, the request broker, the tool contract, tool execution, confirmation, delivery, the reply path, privacy and logging. Each bridge spec covers its transport, sessions, preflight, failure mapping and instructions.
+Jarvis can hand a request to Codex (`codex_bridge/codex_bridge.spec.md`), Claude Code (`claude_bridge/claude_bridge.spec.md`) or a configured Chat Completions provider (`api_bridge/api_bridge.spec.md`). This spec covers what every bridge shares: the reply modes and switching between them, the request broker, the tool contract, tool execution, confirmation, delivery, the reply path, privacy and logging. Each bridge spec covers its transport, sessions, preflight, failure mapping and instructions.
 
 A bridge is not an `LLMBackend`. Jarvis keeps speech recognition, speech output, conversation history, redaction, safety, confirmations, delivery and the Windows controls. The local reply path is unchanged and remains the offline baseline.
 
@@ -156,7 +156,9 @@ Position in `run_reply_engine`: after redaction, pending-confirmation handling a
 
 ## Voice
 
-Wake-word and hot-window engagement, echo rejection, stop handling and dictation pauses are unchanged, and only engaged, finalised, redacted requests reach a bridge. Raw audio never leaves the machine and ambient transcripts are never sent. While a bridge request is in flight (`runtime.request_active`), a stop addressed to Jarvis cancels it. The intent judge remains a local fast-tier call for other utterances, so automatic wake-word conversation in a cloud mode still includes one small local inference; a bridge removes the local planner, router, enrichment and chat loop, not the judge. The local chat model is never loaded in a cloud mode: the listener does not warm it, and local work that runs on every route (diary summary, graph extraction, meal logging, dictation clean-up) uses the background tier, which resolves to the fast model while a bridge writes replies (`llm/llm.spec.md`).
+By default only finalised, redacted requests reach a bridge. With `early_cloud_requests` explicitly true, Codex, Claude or the configured API may receive a redacted leading wake request and permitted context during judgement. Rejected speech may already have reached the provider and used allowance or incurred charges. An API sharing the judge's host and port waits for dispatch. Raw audio stays on the PC.
+
+The broker holds tool calls and answers until dispatch within the original deadline. Cancellation discards the unapproved request, including its broker record, without running tools or raising confirmations. While a bridge request is in flight (`runtime.request_active`), a stop addressed to Jarvis cancels it. The intent judge remains a local fast-tier call for other utterances, so automatic wake-word conversation in a cloud mode still includes one small local inference; a bridge removes the local planner, router, enrichment and chat loop, not the judge. The local chat model is never loaded in a cloud mode: the listener does not warm it, and local work that runs on every route (diary summary, graph extraction, meal logging, dictation clean-up) uses the background tier, which resolves to the fast model while a bridge writes replies (`llm/llm.spec.md`).
 
 ## Privacy and logging
 

@@ -143,3 +143,15 @@ def test_transcription_rejects_recordings_in_the_checkout(tmp_path, capsys):
         benchmark.main([str(ROOT / 'tests'), str(tmp_path / 'missing.json'), '--model', str(tmp_path)])
     assert exit_info.value.code == 2
     assert 'outside the repository' in capsys.readouterr().err
+
+
+def test_voice_benchmark_measures_overlap_by_route(tmp_path):
+    result = run_piped("benchmark_voice_turn.py", "--turns", 2, "--judge-delay-ms", 100, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "local" in result.stdout and "cloud off" in result.stdout and "cloud on" in result.stdout
+    import re
+    penalty = re.search(r"serial server.*?judge delay ([.\d]+) ms", result.stdout)
+    assert penalty and float(penalty.group(1)) > 50
+    gain = re.search(r"cloud on.*?start gain ([-.\d]+) ms", result.stdout)
+    assert gain and float(gain.group(1)) > 50
+    assert not list(tmp_path.iterdir())

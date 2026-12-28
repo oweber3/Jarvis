@@ -404,6 +404,7 @@ class Settings:
     # Reply mode: who answers requests (see src/jarvis/bridge/bridge.spec.md). Cloud modes can be
     # switched to only when allowed here.
     reply_mode: str = "local"
+    early_cloud_requests: bool = False
     codex_enabled: bool = False
     claude_enabled: bool = False
     # Optional background Codex reply mode (see src/jarvis/codex_bridge/codex_bridge.spec.md)
@@ -1082,6 +1083,7 @@ def get_default_config() -> Dict[str, Any]:
         "personality_custom_text": "",
         "personality_voices": {},
         "reply_mode": "local",
+        "early_cloud_requests": False,
         "codex_enabled": False,
         "claude_enabled": False,
         "codex_model": "gpt-6-luna",
@@ -1248,7 +1250,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Wake Word Detection
         "wake_word": "jarvis",
-        "wake_aliases": ["joris", "charis", "chavis", "jar is", "jaivis", "jervis", "jarvus", "jarviz", "javis", "jairus", "jarryst", "chyrus"],
+        "wake_aliases": ["joris", "charis", "chavis", "jaivis", "jervis", "jarvus", "jarviz", "javis", "jairus", "jarryst", "chyrus"],
         "wake_fuzzy_ratio": 0.78,
 
         # Whisper Speech Recognition
@@ -1635,6 +1637,7 @@ def load_settings() -> Settings:
 
     return Settings(
         reply_mode=_reply_mode(merged.get("reply_mode", "local")),
+        early_cloud_requests=merged.get("early_cloud_requests") is True,
         codex_enabled=merged.get("codex_enabled") is True,
         claude_enabled=merged.get("claude_enabled") is True,
         claude_model=_text(merged.get("claude_model"), defaults["claude_model"]),

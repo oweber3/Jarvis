@@ -234,6 +234,10 @@ sequenceDiagram
   Engine-->>Caller: reply
 ```
 
+### Preparing a voice reply
+
+The serial voice worker can run the normal engine with an approval gate on the request's Stop signal. Before dispatch it can redact and match commands, and prepare permitted bridge context. Local inference, tool execution, confirmation handling, dialogue and diary writes, journal and referent updates, chat output and speech wait for dispatch. A cancelled preparation produces no reply. The bridge contract governs early provider access.
+
 ### Stopping a reply
 
 Each voice, chat or phone request has its own Stop event in `cancel_scope`. Stop during a model call releases the shared query lock within one second, including during a blocked HTTP read. A stopped request starts no further model call, tool or routine step. It returns no answer, speaks nothing and adds neither the user's message nor an answer to dialogue memory. Only its own pending confirmation is discarded.

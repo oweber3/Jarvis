@@ -1,4 +1,5 @@
 """Voice-path latency behaviours: when audio starts and what the turn reports."""
+from tests.judge_helpers import settle_judge
 import json
 import threading
 import time
@@ -288,6 +289,7 @@ def hear(obj, text, speech_end):
         text=text, language='en', low_confidence_events=(), start_time=speech_end - 1.0,
         end_time=speech_end + 0.6, speech_end_time=speech_end, energy=.1,
         dictation_generation=0, captured_during_tts=False, captured_tts_start_time=0))
+    settle_judge(obj)
 
 
 def judged(query):

@@ -1,5 +1,6 @@
 """A wake (spoken or from the orb) that no request follows ends cleanly, and the next request is handled normally."""
 
+from tests.judge_helpers import settle_judge
 import time
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ def _hear(listener, text, *, started_ago=1.0, ended_ago=0.5):
     now = time.time()
     listener._process_transcript(text, 0.01, now - started_ago, now - ended_ago,
                                  captured_during_tts=False, captured_tts_start_time=0.0)
+    settle_judge(listener)
 
 
 # ---------------------------------------------------------------------------

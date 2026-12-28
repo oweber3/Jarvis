@@ -12,7 +12,7 @@ from typing import Any, Callable, Generic, Mapping, TypeVar
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..reply.attachments import request_images, request_note
-from ..reply.cancellation import check_cancelled, current_cancel
+from ..reply.cancellation import EarlyReply, check_cancelled, current_cancel, wait_for_approval
 from ..tools.schema_validation import validate_arguments
 from ..tools.types import ToolImage
 from ..utils.redact import redact
@@ -212,6 +212,7 @@ class BridgeServiceBase(ABC, Generic[S, K]):
                 return self._error("payload_too_large")
             self._inflight.add(req.id)
         acquired = False
+        signal = current_cancel()
         try:
             while not (acquired := self._turn_lock.acquire(timeout=_SLICE_SEC)):
                 check_cancelled()
@@ -234,7 +235,8 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             try:
                 return self._wait(req, session, db, quiet)
             finally:
-                self._collect_usage(session)
+                if not isinstance(signal, EarlyReply) or signal.approved.is_set():
+                    self._collect_usage(session)
         except RequestCancelled:
             self.broker.cancel(req.id, "stop")
             self._discard_confirmations([req.id])
@@ -242,6 +244,9 @@ class BridgeServiceBase(ABC, Generic[S, K]):
         finally:
             with self._lock:
                 self._inflight.discard(req.id)
+                if isinstance(signal, EarlyReply) and not signal.approved.is_set():
+                    self.broker.cancel(req.id, "unapproved")
+                    self.broker.forget_unapproved(req.id)
                 if acquired:
                     self._retire_active()
             if acquired:
@@ -299,7 +304,8 @@ class BridgeServiceBase(ABC, Generic[S, K]):
 
         def execute(call_id, envelope, thread_id, turn_id):
             nonlocal question
-            check_cancelled()
+            if not wait_for_approval(lambda: self.broker.state_of(req.id) == State.ACTIVE):
+                return {"status": "refused", "reason": "request_finished"}, ()
             data, question, images = self._runner.execute(req.id, call_id, envelope, thread_id, turn_id,
                                                            db, req.language, quiet, req.utterance)
             return data, images
@@ -314,6 +320,8 @@ class BridgeServiceBase(ABC, Generic[S, K]):
             if result is None:
                 continue
             session.turn_done = True
+            if not wait_for_approval(lambda: self.broker.state_of(req.id) == State.ACTIVE):
+                break
             debug_log(f"request {req.id[:8]} turn {result.status}", self.mode)
             done = self.broker.finish_turn(req.id, session.turn_id, result.status, result.failure,
                                            parse_answer(result.answer, self.mode))

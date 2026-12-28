@@ -1,6 +1,6 @@
-"""Wake word and stop command detection logic."""
+"""Wake word detection and removal."""
 
-from typing import List, Optional
+from typing import List
 import re
 import difflib
 
@@ -33,9 +33,9 @@ def is_wake_word_detected(text_lower: str, wake_word: str, aliases: List[str], f
     if not all_aliases:
         return False
 
-    # Exact match first
+    # Match complete names, including configured multi-word aliases.
     for alias in all_aliases:
-        if alias in text_lower:
+        if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", text_lower):
             return True
     
     # Fuzzy matching for close variations
@@ -45,7 +45,7 @@ def is_wake_word_detected(text_lower: str, wake_word: str, aliases: List[str], f
             for alias in all_aliases:
                 ratio = difflib.SequenceMatcher(a=alias, b=token).ratio()
                 if ratio >= fuzzy_ratio:
-                    debug_log(f"wake word fuzzy match: '{alias}' ~ '{token}' (ratio: {ratio:.3f})", "wake")
+                    debug_log(f"wake word fuzzy match (ratio: {ratio:.3f})", "wake")
                     return True
     except Exception:
         pass
@@ -72,8 +72,8 @@ def extract_query_after_wake(text_lower: str, wake_word: str, aliases: List[str]
     fragment = text_lower
     
     # Remove all aliases from the text
-    for alias in all_aliases:
-        fragment = fragment.replace(alias, " ")
+    for alias in sorted(all_aliases, key=len, reverse=True):
+        fragment = re.sub(rf"(?<!\w){re.escape(alias)}(?!\w)", " ", fragment)
     
     # Clean up punctuation that might be left after wake word removal
     fragment = fragment.strip().lstrip(",.!?;:")
@@ -88,42 +88,3 @@ def is_bare_wake_word(text_lower: str, wake_word: str, aliases: List[str]) -> bo
         return False
     remainder = extract_query_after_wake(text_lower, wake_word, aliases)
     return not re.search(r"\w", remainder, re.UNICODE)
-
-
-def is_stop_command(text_lower: str, stop_commands: List[str], fuzzy_ratio: float = 0.8) -> bool:
-    """
-    Check if text contains a stop command.
-    
-    Args:
-        text_lower: Lowercase text to check
-        stop_commands: List of stop command phrases
-        fuzzy_ratio: Threshold for fuzzy matching short inputs
-    
-    Returns:
-        True if stop command detected
-    """
-    if not text_lower or not text_lower.strip():
-        return False
-    
-    # Check for exact matches
-    detected_commands = []
-    for cmd in stop_commands:
-        if cmd in text_lower:
-            detected_commands.append(cmd)
-    
-    # Check fuzzy matches for short inputs (2 words or less)
-    if len(text_lower.split()) <= 2:
-        try:
-            for word in text_lower.split():
-                for cmd in stop_commands:
-                    ratio = difflib.SequenceMatcher(a=cmd, b=word).ratio()
-                    if ratio >= fuzzy_ratio:
-                        detected_commands.append(f"{cmd}~{word}")
-        except Exception:
-            pass
-    
-    if detected_commands:
-        debug_log(f"stop command detected: {detected_commands[0]} in '{text_lower}'", "voice")
-        return True
-    
-    return False

@@ -9,6 +9,7 @@ Tests exercise VoiceListener._process_transcript with mocked TTS and intent judg
 but use real StateManager and EchoDetector instances to avoid coupling to internals.
 """
 
+from tests.judge_helpers import settle_judge
 import time
 from unittest.mock import patch, MagicMock
 
@@ -119,6 +120,7 @@ def _process_transcript(listener, text, **kwargs):
         captured_tts_start_time=listener.echo_detector._tts_start_time,
         **kwargs,
     )
+    settle_judge(listener)
 
 
 # ---------------------------------------------------------------------------
@@ -962,27 +964,16 @@ class TestEarlyEngagement:
 
     @patch("builtins.print")
     def test_engagement_stops_when_intent_judge_rejects(self, _print):
-        """Early engagement continues when intent judge rejects a wake-worded utterance.
-
-        The safety net catches wake-worded statements the judge incorrectly
-        flags as not directed — the wake word is present so the query is
-        accepted and the engagement continues.
-        """
+        """An explicit rejection of a leading wake request ends the engagement."""
         listener, _ = _create_listener(echo_tolerance=0.02, hot_window_seconds=3.0)
-
-        # Install judge that rejects — speech has wake word so early engagement fires,
-        # but the safety net catches it and falls through to wake word detection.
         _install_intent_judge(listener, _make_judgment(
             directed=False, query="", confidence="high",
             reasoning="narrative mention"))
 
         _process_transcript(listener, "jarvis is a cool name", utterance_energy=0.01)
 
-        # Query should be accepted (safety net catches wake-worded utterances
-        # the judge incorrectly rejects)
-        assert _accepted_query(listener) == "is a cool name"
-        # Engagement should continue — wake word was present
-        assert _is_engaged(listener)
+        assert _accepted_query(listener) == ""
+        assert not _is_engaged(listener)
         listener.state_manager.stop()
 
     @patch("builtins.print")
@@ -1441,7 +1432,6 @@ class TestStaleWakeTimestampAcrossUtterances:
         listener, _ = _create_listener(echo_tolerance=0.3, hot_window_seconds=3.0)
 
         # First utterance: has "jarvis", judge rejects as not directed.
-        # The safety net catches this and accepts the query via wake word detection.
         _install_intent_judge(listener, _make_judgment(
             directed=False, query="", confidence="high",
             reasoning="statement to self, not directed"))
@@ -1453,13 +1443,8 @@ class TestStaleWakeTimestampAcrossUtterances:
             utterance_start_time=now,
             utterance_end_time=now + 2.0,
         )
-        # Safety net accepts the query since the wake word is present
-        assert _accepted_query(listener) != "", (
-            "Wake-worded utterance should be accepted by safety net")
+        assert _accepted_query(listener) == ""
 
-        # Reset state as if the assistant processed the query (simulates
-        # the natural reply cycle that clears state between utterances)
-        listener.state_manager.clear_collection()
         # Second utterance: no wake word, judge hallucinates directed=true
         # (e.g. because the earlier "jarvis" is still in its context buffer)
         _install_intent_judge(listener, _make_judgment(
@@ -1630,6 +1615,7 @@ class TestEchoTranscribedAfterTtsEnds:
             captured_during_tts=True,
             captured_tts_start_time=captured_tts_start,
         )
+        settle_judge(listener)
 
         assert _accepted_query(listener) == ""
         assert not _is_engaged(listener)
@@ -1653,6 +1639,7 @@ class TestEchoTranscribedAfterTtsEnds:
             captured_during_tts=True,
             captured_tts_start_time=captured_tts_start,
         )
+        settle_judge(listener)
 
         assert _accepted_query(listener) == ""
         listener.state_manager.stop()
@@ -1674,6 +1661,7 @@ class TestEchoTranscribedAfterTtsEnds:
             captured_during_tts=True,
             captured_tts_start_time=captured_tts_start,
         )
+        settle_judge(listener)
 
         assert "tomorrow" in _accepted_query(listener)
         listener.state_manager.stop()

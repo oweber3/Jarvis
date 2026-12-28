@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from ..reply.cancellation import EarlyReply, current_cancel, wait_for_approval
 from ..utils.redact import redact
 from . import runtime
 from .modes import PROVIDERS
@@ -126,11 +127,14 @@ def run_bridge_reply(mode: str, db: Any, cfg: Any, tts: Any, redacted: str, dial
     settings = bridge_settings(cfg, mode)
     origin = origin or ("chat" if quiet else "voice")
     dialogue, shared_private = _shared_dialogue(dialogue_memory, settings)
-    outcome = service.run_request(
-        redacted, dialogue,
-        origin, language, db, quiet,
-        desktop=build_desktop_context(cfg, settings, origin, read_foreground), **extra,
-    )
+    desktop = build_desktop_context(cfg, settings, origin, read_foreground)
+    cancel = current_cancel()
+    if isinstance(cancel, EarlyReply) and not (
+        cancel.send_early and cancel.mode == mode and origin == "voice"
+        and getattr(cfg, "early_cloud_requests", False) is True
+    ):
+        wait_for_approval()
+    outcome = service.run_request(redacted, dialogue, origin, language, db, quiet, desktop=desktop, **extra)
     debug_log(f"{mode} request outcome: {outcome.kind}" + (f" ({outcome.reason})" if outcome.reason else ""),
               "bridge")
     if outcome.kind == "cancelled" or not (outcome.text or "").strip():

@@ -1,10 +1,10 @@
 """Microphone audio is kept while the listener is busy deciding on an utterance, within a fixed bound.
 
-The intent judge runs on the listener thread, so capture blocks wait in the
-capture queue for up to ``intent_judge_timeout_sec``. Speech the user starts
-in that time must still be there when the listener returns to it.
+The capture queue covers at least the configured judge timeout.
+Speech the user starts in that time still belongs to the request.
 """
 
+from tests.judge_helpers import settle_judge
 import numpy as np
 import pytest
 
@@ -94,6 +94,7 @@ def _hear_job_as(listener, text):
         end_time=job.end_time, speech_end_time=job.speech_end_time, energy=job.energy,
         dictation_generation=job.dictation_generation, captured_during_tts=job.captured_during_tts,
         captured_tts_start_time=job.captured_tts_start_time, speaker_verdict=None))
+    settle_judge(listener)
     listener._transcription_jobs_q.task_done()
 
 
@@ -120,6 +121,7 @@ def test_speech_said_while_the_judge_decides_joins_the_request():
         text="jarvis set a timer", language="en", low_confidence_events=(), start_time=now - 1.5,
         end_time=now - 0.1, speech_end_time=now - 0.2, energy=0.1, dictation_generation=0,
         captured_during_tts=False, captured_tts_start_time=0.0, speaker_verdict=None))
+    settle_judge(listener)
 
     _drain_capture(listener)
     listener._check_query_timeout()

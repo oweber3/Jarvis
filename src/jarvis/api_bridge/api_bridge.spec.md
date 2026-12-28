@@ -1,6 +1,6 @@
 # API replies
 
-The optional `api` mode sends accepted requests to one OpenAI-compatible Chat Completions provider. The provider bills separately from a ChatGPT or Claude plan. The shared [bridge contract](../bridge/bridge.spec.md) governs the entire turn, including the queue, deadline, privacy, safety, confirmations, deduplication, unknown outcomes and delivery. Local mode imports no API transport and starts no connection. The general model backend and its background work are independent.
+The optional `api` mode sends requests to one OpenAI-compatible Chat Completions provider, after acceptance unless `early_cloud_requests` allows earlier transmission under the shared bridge contract. The provider bills separately from a ChatGPT or Claude plan. The shared [bridge contract](../bridge/bridge.spec.md) governs the entire turn, including the queue, deadline, privacy, safety, confirmations, deduplication, unknown outcomes and delivery. Local mode imports no API transport and starts no connection. The general model backend and its background work are independent.
 
 ## Connection
 

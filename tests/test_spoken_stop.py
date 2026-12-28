@@ -6,6 +6,7 @@ stop transcribed after playback ended still cancels what follows, and a reply
 that merely contains a stop word does not interrupt itself.
 """
 
+from tests.judge_helpers import settle_judge
 import threading
 import time
 
@@ -37,6 +38,7 @@ def _hear_captured_during_tts(listener, text, *, started_ago=1.5, ended_ago=0.3)
         captured_during_tts=True,
         captured_tts_start_time=listener.echo_detector._tts_start_time,
     )
+    settle_judge(listener)
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +291,7 @@ def test_an_addressed_command_holding_a_stop_word_does_not_cancel_the_reply_bein
 
     listener._process_transcript(heard, 0.01, now - 1.0, now - 0.5,
                                  captured_during_tts=False, captured_tts_start_time=0.0)
+    settle_judge(listener)
 
     assert not generating.is_set()
     listener.state_manager.stop()

@@ -129,7 +129,7 @@ class EchoDetector:
         is_similar = best_score >= threshold
 
         if is_similar:
-            debug_log(f"text similarity match: score={best_score:.1f} (threshold={threshold}), heard='{heard_lower}', tts='{tts_lower[:100]}...'", "echo")
+            debug_log(f"text similarity match: score={best_score:.1f} (threshold={threshold})", "echo")
 
         return is_similar
     
@@ -193,7 +193,7 @@ class EchoDetector:
         # Phase 1: Check precise time-based segment
         relevant_tts_text = " ".join(tts_words[start_idx:end_idx])
         if relevant_tts_text:
-            debug_log(f"checking TTS portion: time_offset={time_offset:.2f}s, '{relevant_tts_text[:50]}...'", "echo")
+            debug_log(f"checking TTS portion: time_offset={time_offset:.2f}s", "echo")
             if self._check_text_similarity(heard_text, relevant_tts_text):
                 return True
 
@@ -208,7 +208,7 @@ class EchoDetector:
         if extended_end > extended_start:
             extended_segment = " ".join(tts_words[extended_start:extended_end])
             if extended_segment:
-                debug_log(f"checking extended TTS portion (drift +{extended_end - extended_start} words): '{extended_segment[:50]}...'", "echo")
+                debug_log(f"checking extended TTS portion (drift +{extended_end - extended_start} words)", "echo")
                 # Use higher threshold (90) to reduce false positives in extended search
                 if self._check_text_similarity(heard_text, extended_segment, threshold=90):
                     debug_log(f"matched in extended search (TTS timing drift)", "echo")
@@ -279,8 +279,7 @@ class EchoDetector:
 
         if 0 < max_overlap < len(heard_words) and max_overlap >= self._min_overlap_accept_words:
             cleaned_text = " ".join(heard_words[max_overlap:])
-            overlap_text = " ".join(heard_words[:max_overlap])
-            debug_log(f"cleaned leading echo during TTS. Overlap: '{overlap_text}'. Cleaned: '{cleaned_text}'", "echo")
+            debug_log(f"cleaned leading echo during TTS ({len(cleaned_text)} characters remain)", "echo")
             return cleaned_text
 
         # Phase 3: Fuzzy matching fallback for transcription differences
@@ -317,8 +316,7 @@ class EchoDetector:
                         # Only salvage if suffix is sufficiently DIFFERENT from TTS
                         if suffix_match < 70:
                             debug_log(
-                                f"salvage (fuzzy): prefix_score={score}, suffix_score={suffix_match}, "
-                                f"prefix='{heard_prefix[:40]}...', suffix='{suffix}'", "echo"
+                                f"salvage (fuzzy): prefix_score={score}, suffix_score={suffix_match}", "echo"
                             )
                             return suffix
 
@@ -409,8 +407,7 @@ class EchoDetector:
         if not salvaged:
             return None
         debug_log(
-            f"salvage_after_echo_tail: boundary={best_boundary}, "
-            f"salvaged='{salvaged}'",
+            f"salvage_after_echo_tail: boundary={best_boundary}",
             "echo",
         )
         return salvaged
@@ -499,8 +496,7 @@ class EchoDetector:
             else:
                 # Word count differs due to normalization - use normalized words
                 cleaned_text = " ".join(heard_words[max_overlap:])
-            overlap_text = " ".join(heard_words[:max_overlap])
-            debug_log(f"cleaned leading echo. Overlap: '{overlap_text}'. Cleaned: '{cleaned_text}'", "echo")
+            debug_log(f"cleaned leading echo ({len(cleaned_text)} characters remain)", "echo")
             return cleaned_text
 
         return heard_text
@@ -562,14 +558,14 @@ class EchoDetector:
         # of valid follow-up speech
         similarity_threshold = 92 if in_hot_window else 85
 
-        debug_log(f"echo check: heard='{heard_text[:50]}...', tts_available=True, is_during_tts={is_during_tts}, energy={current_energy:.4f}, hot_window={in_hot_window}", "echo")
+        debug_log(f"echo check: tts_available=True, is_during_tts={is_during_tts}, energy={current_energy:.4f}, hot_window={in_hot_window}", "echo")
 
         # --- Case 1: During TTS Playback ---
         # Use segment matching first to allow for interruptions like "stop".
         # But also fallback to full-TTS check for long utterances with timing drift.
         if is_during_tts:
             if self._matches_tts_segment(heard_text, tts_rate, utterance_start_time):
-                debug_log(f"rejected as echo during TTS (segment match): '{heard_text}'", "echo")
+                debug_log(f"rejected as echo during TTS (segment match)", "echo")
                 return True
 
             # Fallback: For long utterances (>4 words), check against full TTS at lower threshold.
@@ -583,11 +579,11 @@ class EchoDetector:
                     # If there's user speech in the suffix, we should salvage it, not reject
                     salvaged = self._salvage_suffix_from_echo(heard_text, tts_rate, utterance_start_time)
                     if salvaged and salvaged != heard_text:
-                        debug_log(f"full-TTS fallback: salvaged suffix '{salvaged}' from mixed echo+speech", "echo")
+                        debug_log(f"full-TTS fallback: salvaged suffix from mixed echo+speech", "echo")
                         # Don't reject - there's user speech to salvage
                         # The caller should use cleanup_leading_echo_during_tts to get the clean text
                         return False
-                    debug_log(f"rejected as echo during TTS (full-TTS fallback, {word_count} words): '{heard_text}'", "echo")
+                    debug_log(f"rejected as echo during TTS (full-TTS fallback, {word_count} words)", "echo")
                     return True
 
             debug_log("NOT echo during TTS - text does not match segment or full TTS.", "echo")
@@ -603,15 +599,15 @@ class EchoDetector:
             if 0 <= time_since_finish < self.echo_tolerance:
                 is_low_energy = current_energy < self._tts_energy_baseline * self.energy_spike_threshold
                 if text_matches_full_tts and is_low_energy:
-                    debug_log(f"rejected as echo in cooldown (text match + low energy): '{heard_text}'", "echo")
+                    debug_log(f"rejected as echo in cooldown (text match + low energy)", "echo")
                     return True
                 else:
-                    debug_log(f"accepted in cooldown (high energy or no text match): '{heard_text}'", "voice")
+                    debug_log(f"accepted in cooldown (high energy or no text match)", "voice")
 
             # Extended Delayed-Echo Window (e.g., < 1.5s)
             elif self.echo_tolerance <= time_since_finish < 1.5:
                 if text_matches_full_tts:
-                    debug_log(f"rejected as delayed echo in extended window (text match): '{heard_text}'", "echo")
+                    debug_log(f"rejected as delayed echo in extended window (text match)", "echo")
                     return True
 
         # --- Default Case ---

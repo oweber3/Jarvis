@@ -723,7 +723,7 @@ class ConfirmationStore:
             else:
                 self._drop_locked()
                 debug_log(
-                    f"Pending confirmation abandoned due to unrelated input: '{transcript}'",
+                    "Pending confirmation abandoned due to unrelated input",
                     "safety",
                 )
                 return VoiceResponseStatus.UNRELATED

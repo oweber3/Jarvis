@@ -21,7 +21,7 @@ from ..tools.builtin.stop import STOP_SIGNAL
 from ..tools.schema_validation import validate_arguments
 from ..assistant_state import AssistantState, set_state
 from ..debug import debug_log
-from .cancellation import check_cancelled, current_cancel, run_query
+from .cancellation import check_cancelled, current_cancel, run_query, wait_for_approval
 from ..llm import (
     extract_text_from_response,
     get_embedding_backend,
@@ -992,7 +992,7 @@ def _console_tool_error(tool_name: str, error: str) -> str:
 def _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet, *,
                    record_tools=None, error=False):
     """Shared reply output and dialogue recording for every engine route."""
-    check_cancelled()
+    wait_for_approval()
     safe_reply = reply.strip()
     # A reply that quoted an opt-in private source (the activity log, documents, a calendar or email) stays out
     # of the diary and the console log.
@@ -1099,6 +1099,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     _conf_store = get_confirmation_store()
     # A pending question is the owner's: a "yes" or anything else heard by a shared speaker leaves it alone.
     if policy is None and _conf_store.has_pending_voice():
+        wait_for_approval()
         _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en")
         if _conf_status == VoiceResponseStatus.AFFIRMATIVE:
             _approved = _conf_store.claim_approved()
@@ -1131,7 +1132,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     else:
         fast_match = match_command(redacted, cfg, language, addressed=addressed)
     if fast_match is not None:
-        check_cancelled()
+        wait_for_approval()
         fast_reply = dispatch(fast_match, db, cfg, redacted, language,
                               executor=partial(run_tool_with_retries, request_ref=_confirmation_ref), quiet=quiet)
         check_cancelled()
@@ -1157,6 +1158,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                 deliver=_deliver_reply, origin=origin,
                                 read_foreground=lambda: _foreground_window(cfg, origin),
                                 attachments=attachments)
+    # Redaction and deterministic routing can overlap the judge. Even the
+    # first local model call must wait, since the server may serialise it.
+    wait_for_approval()
     debug_log('LLM_ROUTE', 'routing')
 
     # Step 2: Check for recent dialogue context

@@ -1,5 +1,6 @@
 """The listener keeps hearing: an empty setting or one failing transcript never costs voice input."""
 
+from tests.judge_helpers import settle_judge
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -59,6 +60,7 @@ def test_an_empty_speech_rate_still_salvages_a_follow_up_after_tts():
     listener._process_transcript(
         "with sunshine and showers what about paris tomorrow then", 0.01, now + 0.05, now + 1.5,
         captured_during_tts=True, captured_tts_start_time=listener.echo_detector._tts_start_time)
+    settle_judge(listener)
 
     assert "paris" in listener.state_manager.get_pending_query()
     listener.state_manager.stop()

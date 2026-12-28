@@ -351,14 +351,7 @@ class OpenAICompatibleBackend(LLMBackend):
         payload = self._chat_payload(chat_model, messages, extra_options, tools, thinking)
 
         try:
-            with requests.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=timeout_sec,
-            ) as resp:
-                resp.raise_for_status()
-                data = resp.json()
+            data = self._post_json(self._chat_url, payload, timeout_sec)
             if isinstance(data, dict):
                 return _normalise_response(data)
         except requests.exceptions.Timeout:

@@ -16,6 +16,7 @@ These integration evals verify the COUPLING:
 Requires: Ollama running with the fast-tier model (EVAL_FAST_MODEL, default the product fast model).
 """
 
+from tests.judge_helpers import settle_judge
 import time
 from unittest.mock import patch, MagicMock
 
@@ -175,6 +176,7 @@ def _process_transcript(listener, text, *, utterance_energy=0.0, utterance_start
         captured_during_tts=captured_during_tts,
         captured_tts_start_time=echo._tts_start_time,
     )
+    settle_judge(listener)
 
 
 # ---------------------------------------------------------------------------
