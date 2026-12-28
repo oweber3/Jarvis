@@ -26,6 +26,7 @@ from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QRectF
 from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 
 from jarvis import credentials
+from jarvis import api_connection
 from jarvis.config import (
     LIVE_ASSISTANT_KEYS, ORB_COLOURS, get_default_config,
     _config_path as default_config_path, _load_json, read_migrated_config, update_config_values,
@@ -1130,7 +1131,6 @@ def get_input_devices() -> List[tuple[str, str]]:
 def validate_field(fm, value):
     from ipaddress import ip_address
     from urllib.parse import urlsplit
-    from jarvis import api_connection
 
     if fm.required and not value:
         return f"{fm.label} cannot be empty."
@@ -1189,6 +1189,13 @@ class Switch(QCheckBox):
 
 
 _SUMMARIES = {
+    "update_check_on_startup": "Ask GitHub about new releases when the installed app starts.",
+    "gesture_snap_enabled": "Use your webcam for hand gestures. Frames stay in memory on this computer.",
+    "open_logs_on_startup": "Show Logs when the desktop app starts.",
+    "tts_piper_voice": "Missing voices download when selected. Speech stays on this computer.",
+    "tts_kokoro_voice": "Kokoro downloads its model and voices on first use. Speech stays on this computer.",
+    "llm_api_key": "Send this key to the configured model server with requests.",
+    "embedding_api_key": "Send this key to the embedding server. An empty field uses the chat key.",
     "early_cloud_requests": "Your provider may receive unfinished requests, even if you stop. This can cost extra.",
     "screen_awareness_enabled": "On request, send the screen image and text to the answering model, including cloud providers.",
     "web_search_enabled": "Send search terms to a search engine when online information is needed.",
@@ -1675,7 +1682,6 @@ class SettingsWindow(QDialog):
         return w
 
     def _create_secret_widget(self, fm):
-        from jarvis import api_connection
         container = QWidget()
         line = QHBoxLayout(container)
         line.setContentsMargins(0, 0, 0, 0)
@@ -2152,6 +2158,16 @@ class SettingsWindow(QDialog):
         if key.startswith(("smarthome_ha_", "smarthome_mqtt_")):
             self._save_connection(key)
             return
+        if key == "api_base_url" and self._merged.get(key) and (
+                api_connection.base_address(self._merged[key]) != api_connection.base_address(value)):
+            if QMessageBox.question(
+                self, "Change API provider?",
+                "When you use this address, the new provider will receive your requests and everything "
+                "allowed in the Custom API column of Privacy. Keep those permissions for this address?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                self._restore(key, self._merged[key])
+                return
         if fm.column and (value is True or (fm.field_type == "int" and value > self._display[key])):
             if QMessageBox.question(
                 self, "Share with " + PROVIDERS[fm.column] + "?",

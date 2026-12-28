@@ -31,6 +31,8 @@ def _permissions(cfg: Any, mode: str) -> dict:
     if not isinstance(cfg, Settings):
         return getattr(cfg, "__dict__", {})
     saved = read_config_file()
+    if saved.get(f"{mode}_enabled") is not True:
+        return {}
     if mode == "api" and saved.get("api_base_url", "") != cfg.api_base_url:
         return {}
     return saved

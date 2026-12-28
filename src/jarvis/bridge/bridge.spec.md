@@ -192,3 +192,5 @@ Behaviours that automated tests assert with fake children, a loopback HTTP serve
 ## Live desktop edits
 
 Settings sends changed key names after the edit commits. The daemon accepts only recognised live keys. It reloads the saved values under the mode switch lock to avoid replaying an earlier selection. Allowing a provider makes it available without entering it. Use activates an allowed provider. Revoking the active mode selects Local. The active service refreshes changed model and effort settings, restarting just that service if it cannot reconfigure. The mode listener updates the tray after permission changes too. A model belonging to a pending server change waits for the restart.
+
+The first config write resolves shared grants before applying an edit that could allow a new recipient. Disabling a recipient immediately withholds its grants from outstanding calls, including access to recent history and private results.

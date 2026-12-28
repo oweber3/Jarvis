@@ -1028,6 +1028,9 @@ def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None, *
                 data = {}
             if not isinstance(data, dict):
                 return False
+            # The first edit may allow a provider. Resolve grants against the previous recipients first.
+            if any(key.endswith("_share_with_cloud") for key in data) and data.get("_config_version", 0) < 7:
+                data = _migrate_config(path, data)
             for key, seen in (expected or {}).items():
                 if data.get(key, defaults.get(key)) != seen:
                     return False

@@ -240,3 +240,20 @@ def test_general_and_orb_menu_share_size_colour_and_pin_without_restart(window, 
     finally:
         dialog.close()
         face.close()
+
+
+def test_declining_a_change_of_recipient_leaves_sharing_at_the_original_api(window, monkeypatch):
+    previous = "https://one.invalid"
+    config.update_config_values({"api_base_url": previous, "api_enabled": True, "api_share_calendar": True})
+    window._sync_external()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    address = window._widgets["api_base_url"]
+    address.setText("https://two.invalid")
+    address.editingFinished.emit()
+    assert config.read_config_file()["api_base_url"] == previous
+    assert address.text() == previous
+
+
+def test_startup_updates_name_the_recipient_before_expanding_help(window):
+    from PyQt6.QtWidgets import QLabel
+    assert any("GitHub" in label.text() for label in window.findChildren(QLabel) if label.isVisible())

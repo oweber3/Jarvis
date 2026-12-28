@@ -95,3 +95,22 @@ def test_revoke_during_execution_withholds_result_and_replay(path, source, tool,
         result, _, images = runner.execute(req.id, call_id, {"request_id": req.id, "tool_name": tool},
                                            "t", "u", None, "en", True, "test")
         assert result["status"] == "refused" and "sensitive" not in str(result) and not images
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_disabled_recipient_has_no_outstanding_grants(path, mode):
+    path.write_text(json.dumps({f"{mode}_enabled": True, f"{mode}_share_calendar": True,
+                                f"{mode}_share_long_term_memory": True, "calendar_enabled": True}))
+    cfg = config.load_settings()
+    assert "calendar" in bridge_settings(cfg, mode).shared_private_sources
+    assert config.update_config_values({f"{mode}_enabled": False})
+    settings = bridge_settings(cfg, mode)
+    assert not settings.shared_private_sources
+    assert not settings.share_recent_dialogue and not settings.share_lists_reminders
+
+
+def test_first_write_cannot_give_a_new_recipient_the_legacy_grant(path):
+    path.write_text(json.dumps({"_config_version": 6, "email_share_with_cloud": True, "codex_enabled": True}))
+    assert config.update_config_values({"claude_enabled": True})
+    cfg = config.load_settings()
+    assert cfg.codex_share_email and not cfg.claude_share_email

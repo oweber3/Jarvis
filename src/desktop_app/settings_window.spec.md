@@ -63,3 +63,5 @@ These fields are managed elsewhere or are too complex for a simple form:
 - `speaker_reject_threshold`, `speaker_accept_threshold`, `speaker_barge_in_threshold`, `barge_in_verify_ms`: speaker verification tuning (`listening/listening.spec.md`)
 - `fast_commands_locales`, `extensions_enabled`, `extensions_dir`, `tts_voice`: set in `config.json`
 - The Windows features named in the Computer control page's config-only note
+
+Changing an existing custom API destination needs confirmation that this recipient may keep the permissions in the Custom API column. The key is bound to the address. Declining restores the existing address.

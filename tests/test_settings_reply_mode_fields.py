@@ -170,13 +170,13 @@ def test_api_key_is_masked_bound_to_the_address_replaced_and_removed(open_window
     assert not key._edit.text() and key._status.text() != "Stored"
     assert not api_connection.read_key("https://other.invalid")
     key._edit.setText("replacement")
+    from PyQt6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     second._widgets["api_base_url"].editingFinished.emit()
     key._store.click()
     assert not api_connection.read_key(address)
     assert api_connection.read_key("https://other.invalid") == "replacement"
     third = SettingsWindow()
-    from PyQt6.QtWidgets import QMessageBox
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
     third._widgets["api_key"]._remove.click()
     assert not api_connection.read_key("https://other.invalid")
 
