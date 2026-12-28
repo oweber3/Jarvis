@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
+from ..bridge.tools import unique_fields
 from ..debug import debug_log
 
 MAX_MESSAGE_BYTES = 1024 * 1024
@@ -73,6 +74,7 @@ def session_args(*, model: str, effort: Optional[str], max_turns: int, system_pr
     (``--max-turns`` is accepted but not listed there)."""
     args = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--include-partial-messages",
         "--tools", "",
         "--strict-mcp-config",
         "--mcp-config", json.dumps({"mcpServers": {MCP_SERVER: {"type": "sdk", "name": MCP_SERVER}}}),
@@ -166,6 +168,7 @@ class ClaudeSession:
         self._proc: Any = None
         self._closed = True
         self._events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        self._stream_gap = False
 
     @property
     def alive(self) -> bool:
@@ -314,7 +317,7 @@ class ClaudeSession:
 
     def _dispatch(self, line: bytes) -> None:
         try:
-            message = json.loads(line)
+            message = json.loads(line, object_pairs_hook=unique_fields)
         except ValueError:
             raise _ProtocolError("malformed") from None
         if not isinstance(message, dict):
@@ -333,7 +336,11 @@ class ClaudeSession:
             return
         # Progress messages beyond the bound are dropped; the turn's result never is.
         if kind != "result" and self._events.qsize() >= MAX_EVENTS:
+            if not self._stream_gap and kind in ("stream_event", "assistant"):
+                self._events.put({"kind": "stream_gap"})
+                self._stream_gap = True
             return
+        self._stream_gap = False
         self._events.put({"kind": "message", "type": kind, "message": message})
 
     @staticmethod

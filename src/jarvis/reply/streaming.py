@@ -1,4 +1,4 @@
-"""Speak a local reply sentence by sentence while the model is still writing it.
+"""Speak a reply sentence by sentence while the model is still writing it.
 
 ``next_unit`` cuts the text into pieces worth saying on their own, and ``VoiceReply`` hands them to
 speech, holds back what must not be heard and keeps one record of the turn. See ``streaming.spec.md``.
@@ -123,6 +123,11 @@ def without_reasoning_block(text: str) -> str:
     return text
 
 
+def contains_protocol(text: str) -> bool:
+    """Tool, reasoning or model control text is never a spoken answer."""
+    return bool(_PROTOCOL.search(text))
+
+
 class Speech(Protocol):
     """The voice of one reply, opened by its first sentence. Supplied by the listener."""
 
@@ -136,7 +141,7 @@ class Speech(Protocol):
 
 
 class VoiceReply:
-    """One voice request's local reply on its way to speech and into the conversation.
+    """One voice request's reply on its way to speech and into the conversation.
 
     The engine opens a response with ``stream`` only when nothing the model writes can be replaced
     (``streaming.spec.md``, Which responses are spoken early). The first sentence handed over makes the
@@ -182,7 +187,7 @@ class VoiceReply:
             if end is None:
                 return
             unit = self._raw[self._taken:end]
-            if _PROTOCOL.search(unit):
+            if contains_protocol(unit):
                 self._held = True
                 debug_log("streamed reply: tool or control text withheld", "voice")
                 return
@@ -206,12 +211,21 @@ class VoiceReply:
 
     # -- when the response is complete ------------------------------------------
 
+    def accepts_final(self, content: str) -> bool:
+        """A validated final answer may revise only the part still waiting to be spoken."""
+        prefix = self._raw[:self._taken]
+        rest = content[self._taken:]
+        if rest and self._raw[self._taken:self._taken + 1].isspace() and not rest[0].isspace():
+            return False
+        return (content.startswith(prefix)
+                and scrub_secrets(content) == scrub_secrets(prefix) + scrub_secrets(rest))
+
     def settle(self, content: str, lookup_dropped: bool = False) -> str:
         """The delivered text of an answer that has begun. Raises when the response turned out malformed."""
         self._raw = content
         end = self._taken
         for unit in split_units(content[self._taken:]):
-            if _PROTOCOL.search(unit):
+            if contains_protocol(unit):
                 debug_log("streamed reply: tool or control text dropped", "voice")
                 break
             end += len(unit)
@@ -224,10 +238,11 @@ class VoiceReply:
             reply = f"{reply} {NOT_LOOKED_UP}"
         return reply
 
-    def speak(self, reply: str) -> None:
+    def speak(self, reply: str, *, whole: bool = False) -> None:
         """Hand over the whole reply, or what is left of one already begun, and end it."""
         try:
-            for unit in split_units(reply if self._rest is None else self._rest):
+            remaining = reply if self._rest is None else self._rest
+            for unit in (remaining,) if whole else split_units(remaining):
                 self._say(unit)
             if not self.opened and reply.strip():
                 wait_for_approval()
@@ -306,8 +321,8 @@ class VoiceReply:
         debug_log("interrupted reply: the conversation keeps only what was said", "voice")
 
     @property
-    def local(self) -> bool:
-        """The local model wrote the reply, so this object speaks it and nobody else does."""
+    def owns_reply(self) -> bool:
+        """This object speaks the reply and nobody else does."""
         return self.record is not None
 
     @staticmethod

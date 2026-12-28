@@ -458,7 +458,7 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
 
 
 class _ReplySpeech:
-    """The voice of one local reply (``reply/streaming.Speech``): one utterance, opened by its first sentence."""
+    """The voice of one reply (``reply/streaming.Speech``): one utterance, opened by its first sentence."""
 
     def __init__(self, listener: "VoiceListener", turn: Optional[TurnLatency], flag: threading.Event) -> None:
         self._listener, self._turn, self._flag = listener, turn, flag
@@ -534,7 +534,7 @@ class VoiceListener(threading.Thread):
     _pending_replies: tuple = ()  # Cancel flags of replies queued or being generated
     _latest_spoken_reply: Optional[threading.Event] = None  # The reply most recently handed to TTS
     _begun_reply: Optional[threading.Event] = None  # The pending reply already being spoken while it is written
-    _voice_replies: tuple = ()  # (cancel flag, VoiceReply) of local replies until their speech ends
+    _voice_replies: tuple = ()  # (cancel flag, VoiceReply) until speech ends
     _reply_lock = threading.RLock()
     _engagement_lock = threading.RLock()  # Engagement starts and ends on listener and reply threads
 
@@ -671,6 +671,8 @@ class VoiceListener(threading.Thread):
             self._should_stop = True
             for cancelled in self._pending_replies:
                 stop_request(cancelled)
+            if any(reply.opened for _, reply in self._voice_replies):
+                self._silence()  # speech may outlive the worker that stored the answer
             self._pending_replies = ()
             executor, self._reply_executor = self._reply_executor, None
         self._finish_judge()
@@ -1492,9 +1494,9 @@ class VoiceListener(threading.Thread):
             if cancelled.is_set():
                 debug_log("reply discarded: stopped while it was being generated", "voice")
                 return
-            if voice is not None and voice.local and reply:
+            if voice is not None and voice.owns_reply and reply:
                 if not voice.opened:
-                    voice.speak(reply)  # held until it was complete
+                    voice.speak(reply, whole=not getattr(self.cfg, "speak_replies_early", True))
             else:
                 self._speak_reply(reply, turn, reply_flag=cancelled)
         finally:
@@ -1612,7 +1614,7 @@ class VoiceListener(threading.Thread):
                     first_audio_callback=_on_first_audio)
 
     def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event) -> Optional[Any]:
-        """Open the utterance of a local reply spoken sentence by sentence, or None when it was stopped first."""
+        """Open the utterance of a reply spoken sentence by sentence, or None when it was stopped first."""
         callbacks = self._begin_speech(sentence, turn, flag)
         if callbacks is None:
             return None
@@ -1623,7 +1625,7 @@ class VoiceListener(threading.Thread):
         return utterance
 
     def _silence(self) -> None:
-        """Interrupt all speech. A local reply cut short keeps only what was said in the conversation."""
+        """Interrupt all speech. A reply cut short keeps only what was said in the conversation."""
         self.tts.interrupt()
         # One still being generated has said nothing yet and may be spoken later.
         opened = [entry for entry in self._voice_replies if entry[1].opened]

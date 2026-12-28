@@ -51,7 +51,7 @@ ISOLATION_OVERRIDES = tuple(f"features.{name}=false" for name in _FEATURES_OFF) 
 
 # Streaming notifications Jarvis never reads; suppressing them keeps the event queue small.
 OPTED_OUT_NOTIFICATIONS = (
-    "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
+    "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
     "item/reasoning/textDelta", "item/plan/delta", "item/commandExecution/outputDelta",
     "item/fileChange/outputDelta", "command/exec/outputDelta", "process/outputDelta",
     "account/rateLimits/updated", "turn/diff/updated",
@@ -187,6 +187,7 @@ class AppServerClient:
         self._next_id = 0
         self._pending: Dict[Any, _Pending] = {}
         self._events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        self._stream_gap = False
         self._token_usage: Dict[tuple[str, str], Dict[str, int]] = {}
 
     # -- lifecycle ---------------------------------------------------------------
@@ -421,8 +422,13 @@ class AppServerClient:
             self._record_token_usage(message.get("params"), generation)
             return
         kind = "request" if "id" in message else "notification"
-        if kind == "notification" and self._events.qsize() >= MAX_EVENTS:
+        if (kind == "notification" and self._events.qsize() >= MAX_EVENTS
+                and method not in ("item/completed", "turn/completed")):
+            if not self._stream_gap and method in ("item/started", "item/agentMessage/delta"):
+                self._events.put({"generation": generation, "kind": "stream_gap"})
+                self._stream_gap = True
             return
+        self._stream_gap = False
         self._events.put({"generation": generation, "kind": kind, "method": method,
                           "params": message.get("params") or {}, "id": message.get("id")})
 

@@ -111,7 +111,7 @@ def run_bridge_reply(mode: str, db: Any, cfg: Any, tts: Any, redacted: str, dial
                      language: Optional[str], quiet: bool, deliver: Callable[..., str],
                      origin: Optional[str] = None,
                      read_foreground: Callable[[], Any] = lambda: None,
-                     attachments: tuple = ()) -> Optional[str]:
+                     attachments: tuple = (), voice=None) -> Optional[str]:
     """Hand ``redacted`` to the running bridge of ``mode`` and deliver the validated result once.
 
     ``attachments`` go to the bridge with the request, never into the dialogue; a bridge that takes no
@@ -134,17 +134,25 @@ def run_bridge_reply(mode: str, db: Any, cfg: Any, tts: Any, redacted: str, dial
         and getattr(cfg, "early_cloud_requests", False) is True
     ):
         wait_for_approval()
-    outcome = service.run_request(redacted, dialogue, origin, language, db, quiet, desktop=desktop, **extra)
-    debug_log(f"{mode} request outcome: {outcome.kind}" + (f" ({outcome.reason})" if outcome.reason else ""),
-              "bridge")
-    if outcome.kind == "cancelled" or not (outcome.text or "").strip():
-        return None
     if shared_private:
         # A reply built on shared private data is as private as the turn that read it
         # (memory/activity_log.spec.md): out of the diary and the console log.
         from ..memory.activity_log import mark_turn_private
         mark_turn_private(*shared_private)
         debug_log("shared dialogue held private data; reply kept private", "bridge")
+    if voice is not None:
+        extra["voice"] = voice
+    outcome = service.run_request(redacted, dialogue, origin, language, db, quiet, desktop=desktop, **extra)
+    debug_log(f"{mode} request outcome: {outcome.kind}" + (f" ({outcome.reason})" if outcome.reason else ""),
+              "bridge")
+    if outcome.kind == "cancelled":
+        if voice is not None and voice.begun:
+            raise RequestCancelled()
+        return None
+    if voice is not None and voice.begun and outcome.kind != "reply":
+        return voice.broke_off()
+    if not (outcome.text or "").strip():
+        return None
     try:
         return deliver(outcome.text, redacted, cfg, tts, dialogue_memory, quiet)
     except RequestCancelled:
