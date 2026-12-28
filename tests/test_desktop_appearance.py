@@ -79,3 +79,20 @@ def test_dropdown_menu_and_orb_menu_have_clear_outer_corners(qapp):
     themes.set_appearance("dark")
     combo.close()
     face.close()
+
+
+def test_setup_links_retain_text_contrast_across_live_changes(qapp):
+    from PyQt6.QtGui import QPalette
+    from PyQt6.QtWidgets import QLabel
+    themes.apply_application_theme(qapp)
+    label = QLabel(themes.link("https://example.invalid", "Setup guide"))
+    label.show()
+    try:
+        for mode in ("dark", "light", "dark"):
+            themes.set_appearance(mode)
+            qapp.processEvents()
+            for role in (QPalette.ColorRole.Link, QPalette.ColorRole.LinkVisited):
+                ink = label.palette().color(role).name()
+                assert contrast(ink, themes.PALETTES[mode]["bg_card"]) >= 4.5
+    finally:
+        label.close()

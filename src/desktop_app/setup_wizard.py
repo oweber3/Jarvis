@@ -2403,7 +2403,7 @@ class ModelsPage(ScrollableWizardPage):
         cv = required_vram_mb(self._chat_model) or 0
         if self._linked or self._fast_model == self._chat_model:
             total = cv + overhead
-            detail = f"(chat {cv // 1024} GB + embed+whisper {overhead // 1024} GB — shared VRAM)"
+            detail = f"(chat {cv // 1024} GB + embed+whisper {overhead // 1024} GB, shared VRAM)"
         else:
             total = fv + cv + overhead
             detail = (f"(fast {fv // 1024} GB + chat {cv // 1024} GB "
@@ -4146,9 +4146,8 @@ class SearchProvidersPage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Jarvis uses DuckDuckGo for web search. When DuckDuckGo blocks a "
-            "request or has nothing useful, these optional fallbacks keep "
-            "answers flowing — all off by default except Wikipedia."
+            "If DuckDuckGo blocks a search or finds nothing useful, Jarvis can send "
+            "the search to these services. Only Wikipedia is on by default."
         )
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)

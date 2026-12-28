@@ -156,7 +156,10 @@ def test_no_window_draws_an_emoji(qapp, name, tmp_path, monkeypatch):
     try:
         if isinstance(widget, QWidget):
             widget.show()
-        assert _emoji_in(_on_screen_texts(widget)) == []
+        texts = _on_screen_texts(widget)
+        assert _emoji_in(texts) == []
+        if name.startswith("wizard-"):
+            assert [text for text in texts if "\N{EM DASH}" in text] == []
     finally:
         widget.close()
 

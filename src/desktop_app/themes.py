@@ -1472,6 +1472,16 @@ def current_appearance() -> str:
     return _appearance
 
 
+def _apply_application_colours(app) -> None:
+    from PyQt6.QtGui import QColor, QPalette
+    # Qt rich text takes link colours from the application palette, independently of label text.
+    palette = app.palette()
+    for role in (QPalette.ColorRole.Link, QPalette.ColorRole.LinkVisited):
+        palette.setColor(role, QColor(HUD_COLORS["focus"]))
+    app.setPalette(palette)
+    app.setStyleSheet(themed_stylesheet())
+
+
 def set_appearance(choice: str) -> None:
     """Apply the saved choice on the Qt thread, including existing top-level windows."""
     from PyQt6.QtWidgets import QApplication
@@ -1492,7 +1502,7 @@ def set_appearance(choice: str) -> None:
     if app is None:
         return
     if getattr(app, "_jarvis_themed", False):
-        app.setStyleSheet(themed_stylesheet())
+        _apply_application_colours(app)
     from PyQt6.QtWidgets import QMenu
     for window in app.topLevelWidgets():
         if isinstance(window, QMenu):
@@ -1583,4 +1593,4 @@ def apply_application_theme(app) -> None:
     timer.timeout.connect(reload_choice)
     app.styleHints().colorSchemeChanged.connect(lambda _: set_appearance(_appearance))
     reload_choice()
-    app.setStyleSheet(themed_stylesheet())
+    _apply_application_colours(app)
