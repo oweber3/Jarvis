@@ -422,6 +422,12 @@ def _words(text: str) -> list:
 class VoiceListener(threading.Thread):
     """Main voice listening thread that orchestrates all voice processing."""
 
+    # Speech engaged only because an Autopilot session is on: the utterance being processed, and the request.
+    _session_only = False
+    _request_session_only = False
+    # Whether the request is the words heard, not a model's reading of them.
+    _request_own_words = True
+
     # Diagnostics state; class defaults keep partially constructed listeners valid.
     _whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
     _whisper_device: Optional[str] = None  # "cpu" or "cuda" (resolved from CTranslate2)
@@ -534,11 +540,6 @@ class VoiceListener(threading.Thread):
         # Whether the request being collected or dispatched was addressed with the wake word (or the orb)
         # rather than engaged only by the hot window; short fast routes need it.
         self._request_addressed = True
-        # Speech engaged only because an Autopilot session is on: the utterance being processed, and the request.
-        self._session_only = False
-        self._request_session_only = False
-        # Whether the request is the words heard, not a model's reading of them.
-        self._request_own_words = True
 
         # Rolling transcript buffer for context-aware processing
         # Used for both retention and context passed to intent judge
