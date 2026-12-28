@@ -2120,7 +2120,7 @@ class VoiceListener(threading.Thread):
 
     def _start_speech_detector(self) -> Optional[threading.Thread]:
         """Start optional model setup without delaying capture or waiting for a download."""
-        if self._vad is None or getattr(self.cfg, "speech_detector", "webrtc") != "silero":
+        if getattr(self.cfg, "speech_detector", "webrtc") != "silero" or self._vad is None:
             return None
 
         def load():
