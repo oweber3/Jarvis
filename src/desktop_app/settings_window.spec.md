@@ -152,6 +152,10 @@ The Claude Model and Codex Model dropdowns list the models that runtime last rep
 
 The Listening page includes a device dropdown populated at window open time via `sounddevice.query_devices()`. It lists all input-capable devices with their index and name. The stored value is the device index as a string, or empty string for system default.
 
+## Concurrent writes
+
+The desktop and daemon serialise edits with the same interprocess file lock and replace the file atomically. Only the edited values are merged into the latest file. An edit based on a stale value is refused without applying any part of it, as is an edit to unreadable settings. General stores `appearance` as `dark` (default), `light` or `system`.
+
 ## Save Behaviour
 
 - A `required` text field left blank (the Wake Word) stops the save: the window shows that field's page and the message "<label> cannot be empty. Enter a value, then save again." and writes nothing, so a blank wake word never reaches `config.json`.
@@ -203,7 +207,11 @@ Opens `_MCPEditDialog` pre-filled with the selected server's config. Name is rea
 
 Prompts for confirmation, then removes the server from the in-memory dict.
 
-### Save Behaviour
+### Concurrent writes
+
+The desktop and daemon serialise edits with the same interprocess file lock and replace the file atomically. Only the edited values are merged into the latest file. An edit based on a stale value is refused without applying any part of it, as is an edit to unreadable settings. General stores `appearance` as `dark` (default), `light` or `system`.
+
+## Save Behaviour
 
 On save, the `mcps` dict is written to config.json if non-empty, or removed entirely if empty. On reset, all MCPs are cleared.
 

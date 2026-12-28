@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 from dotenv import load_dotenv
+from filelock import FileLock
 
 from .accounts.clients import BUILT_IN_OAUTH_CLIENTS
 
@@ -547,6 +548,7 @@ class Settings:
 
     # Opt-in web chat (see src/jarvis/webchat/webchat.spec.md): chats grouped into projects, shown in the
     # desktop app from a page the daemon serves on the loopback interface only. Off by default.
+    appearance: str = "dark"
     web_chat_enabled: bool = False
     web_chat_port: int = 8766
 
@@ -959,27 +961,62 @@ def read_config_file() -> Dict[str, Any]:
     return _load_json(_config_path())
 
 
-def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None) -> bool:
-    """Write ``updates`` to the config file (``path``, or the one Jarvis reads) the way the settings window does.
+def appearance_choice(value: Any) -> str:
+    return value if value in ("dark", "light", "system") else "dark"
 
-    A value equal to its default is removed rather than written, every other key is preserved, and
-    the write is atomic. Returns True on success.
-    """
+
+def _config_lock(path: Path) -> FileLock:
+    # The file being replaced cannot itself carry the lock. The daemon and desktop
+    # can run in different processes, and each process also has background writers.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(path) + ".lock", timeout=2)
+
+
+def read_migrated_config(path: Path) -> Dict[str, Any]:
+    """Read and upgrade the same revision under the writer lock."""
     from .credentials import SECRET_KEYS
+    data = _load_json(path)
+    if not data or (data.get("_config_version", 0) >= 7 and not data.keys() & set(SECRET_KEYS)):
+        return data
+    try:
+        with _config_lock(path):
+            data = _load_json(path)
+            return _migrate_config(path, data) if data else {}
+    except OSError:
+        return _load_json(path)
+
+
+def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None, *,
+                         expected: Optional[Dict[str, Any]] = None,
+                         defaults: Optional[Dict[str, Any]] = None) -> bool:
+    """Merge a small edit atomically. A stale editor can guard the keys it saw with expected."""
+    from .credentials import SECRET_KEYS
+    from .debug import debug_log
     secret = [key for key in updates if key in SECRET_KEYS or key in {"api_key", "api.connection"}]
     if secret:
         raise ValueError(f"API keys are stored with jarvis.credentials, not in config.json: {secret}")
     path = path or _config_path()
-    data = _load_json(path)
-    defaults = get_default_config()
-    for key, value in updates.items():
-        if key in defaults and value == defaults[key]:
-            data.pop(key, None)
-        else:
-            data[key] = value
-    saved = _save_json(path, data)
-    from .debug import debug_log
-    debug_log(f"config updated ({', '.join(sorted(updates))}): {'ok' if saved else 'failed'}", "config")
+    defaults = get_default_config() if defaults is None else defaults
+    try:
+        with _config_lock(path):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                data = {}
+            if not isinstance(data, dict):
+                return False
+            for key, seen in (expected or {}).items():
+                if data.get(key, defaults.get(key)) != seen:
+                    return False
+            for key, value in updates.items():
+                if key in defaults and value == defaults[key]:
+                    data.pop(key, None)
+                else:
+                    data[key] = value
+            saved = _save_json(path, data)
+    except (OSError, ValueError):
+        saved = False
+    debug_log(f"config update ({len(updates)} fields): {'ok' if saved else 'failed'}", "config")
     return saved
 
 
@@ -992,11 +1029,7 @@ def load_config() -> Dict[str, Any]:
     """
     cfg_path_env = os.environ.get("JARVIS_CONFIG_PATH")
     cfg_path = Path(cfg_path_env).expanduser() if cfg_path_env else default_config_path()
-    cfg_json = _load_json(cfg_path)
-
-    # Apply config migrations for version upgrades
-    if cfg_json:
-        cfg_json = _migrate_config(cfg_path, cfg_json)
+    cfg_json = read_migrated_config(cfg_path)
 
     defaults = get_default_config()
     return {**defaults, **cfg_json}
@@ -1204,6 +1237,7 @@ def get_default_config() -> Dict[str, Any]:
         "voice_link_port": 8771,
         "voice_link_voice": "",
         "voice_link_location": "",
+        "appearance": "dark",
         "web_chat_enabled": False,
         "web_chat_port": 8766,
         # Database & Storage
@@ -1423,11 +1457,7 @@ def load_settings() -> Settings:
         pass
 
     # Load JSON configuration (non-debug settings)
-    cfg_json = _load_json(cfg_path)
-
-    # Apply config migrations for version upgrades
-    if cfg_json:
-        cfg_json = _migrate_config(cfg_path, cfg_json)
+    cfg_json = read_migrated_config(cfg_path)
 
     # Get defaults and merge with JSON (JSON wins)
     defaults = get_default_config()
@@ -1764,6 +1794,7 @@ def load_settings() -> Settings:
         voice_link_port=_port(merged.get("voice_link_port"), defaults["voice_link_port"]),
         voice_link_voice=_text(merged.get("voice_link_voice"), ""),
         voice_link_location=_text(merged.get("voice_link_location"), ""),
+        appearance=appearance_choice(merged.get("appearance")),
         web_chat_enabled=merged.get("web_chat_enabled") is True,
         web_chat_port=_port(merged.get("web_chat_port"), defaults["web_chat_port"]),
         fast_commands_enabled=bool(merged.get('fast_commands_enabled', True)),
