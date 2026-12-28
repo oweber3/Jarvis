@@ -259,3 +259,99 @@ def test_saved_memory_permission_is_bound_to_the_running_api_recipient(tmp_path,
     assert "memorySearch" in tool_snapshot(cfg, "api")
     assert update_config_values({"api_base_url": "https://second.invalid"})
     assert "memorySearch" not in tool_snapshot(cfg, "api")
+
+
+@pytest.mark.parametrize("query,unrelated", [
+    ("car", "I was scared about the exam"),
+    ("кот", "Скотный двор"),
+    ("the telescope", "We watched the sea"),
+    ("мой телескоп", "Это мой велосипед"),
+    ("my new telescope", "My new bicycle arrived"),
+    ("мой новый телескоп", "Мой новый велосипед приехал"),
+])
+def test_unrelated_words_and_common_terms_disclose_nothing(diary, mock_config, query, unrelated):
+    mock_config.codex_share_long_term_memory = True
+    graph = GraphMemoryStore(diary.db_path)
+    try:
+        graph.create_node("A", "", unrelated, "root")
+    finally:
+        graph.close()
+    diary.upsert_conversation_summary("2024-02-04", unrelated)
+    assert execute(diary, mock_config, args={"query": query})["text"] == "No matching memories."
+
+
+def test_rare_words_outweigh_common_terms_for_diary_and_facts(diary, mock_config):
+    mock_config.codex_share_long_term_memory = True
+    graph = GraphMemoryStore(diary.db_path)
+    try:
+        for i in range(1, 8):
+            line = f"our summer bicycle {i}"
+            diary.upsert_conversation_summary(f"2025-07-0{i}", line)
+            graph.create_node(f"node{i}", "", line, "root")
+        diary.upsert_conversation_summary("2025-08-02", "our summer telescope")
+        graph.create_node("equipment", "", "our telescope", "root")
+    finally:
+        graph.close()
+    text = execute(diary, mock_config, args={"query": "our summer telescope"})["text"]
+    assert "our summer telescope" in text and "our telescope" in text and "bicycle" not in text
+
+
+def test_unsegmented_terms_match_diary_and_facts(diary, mock_config):
+    mock_config.codex_share_long_term_memory = True
+    diary.upsert_conversation_summary("2024-01-04", "来月は京都に行く。")
+    graph = GraphMemoryStore(diary.db_path)
+    try:
+        graph.create_node("A", "", "京都駅で待つ", "root")
+    finally:
+        graph.close()
+    text = execute(diary, mock_config, args={"query": "京都"})["text"]
+    assert "来月は京都" in text and "京都駅" in text
+
+
+def test_windows_near_the_answer_are_redacted_before_cutting(diary, mock_config):
+    mock_config.codex_share_long_term_memory = True
+    sentence = "A short entry. " * 58 + "quasar is blue. " + "ordinary " * 70
+    diary.upsert_conversation_summary("2024-01-04", sentence)
+    graph = GraphMemoryStore(diary.db_path)
+    try:
+        graph.create_node("A", "", "token=" + "z"*700 + " quasar is bright.", "root")
+    finally:
+        graph.close()
+    text = execute(diary, mock_config)["text"]
+    assert "quasar is blue" in text and "quasar is bright" in text and "zzzz" not in text
+    entries = json.loads(text[text.index("["):text.rindex("]")+1])
+    excerpt = entries[0]["text"]
+    assert len(excerpt) <= 480 and excerpt.startswith("… ") and excerpt.endswith(" …")
+    assert excerpt[2:].startswith(("A ", "short ", "entry.")) and excerpt.endswith("ordinary …")
+
+
+def test_meaning_only_hit_uses_the_most_similar_passage(diary, mock_config, monkeypatch):
+    from jarvis.llm import get_embedding_backend
+    mock_config.codex_share_long_term_memory = True
+    mock_config.embedding_model = "test"
+    sid = diary.upsert_conversation_summary("2024-01-02", "Washed dishes. " * 80 + "Bought an Orion telescope.")
+    diary.upsert_summary_embedding(sid, [1., 0.], model="test")
+    def embed(self, text, model, timeout_sec):
+        return [1., 0.] if text == "astronomy" or "Orion" in text else [0., 1.]
+    monkeypatch.setattr(type(get_embedding_backend(mock_config)), "embed", embed)
+    text = execute(diary, mock_config, args={"query": "astronomy"})["text"]
+    assert "Orion telescope" in text and "… " in text
+
+
+def test_strongest_meaning_match_wins_over_newer_days(diary, mock_config, monkeypatch):
+    from jarvis.llm import get_embedding_backend
+    mock_config.codex_share_long_term_memory = True
+    mock_config.embedding_model = "test"
+    for i in range(4):
+        sid = diary.upsert_conversation_summary(f"2024-01-0{i+1}", f"neighbour {i}")
+        diary.upsert_summary_embedding(sid, [1., i / 4], model="test")
+    monkeypatch.setattr(type(get_embedding_backend(mock_config)), "embed", lambda *a, **kw: [1., 0.])
+    text = execute(diary, mock_config, args={"query": "astronomy"})["text"]
+    assert "neighbour 0" in text and "neighbour 3" not in text
+
+
+def test_repeated_short_word_is_too_weak_on_its_own(diary, mock_config):
+    mock_config.codex_share_long_term_memory = True
+    for i in range(1, 6):
+        diary.upsert_conversation_summary(f"2024-01-0{i}", f"the answer {i}")
+    assert execute(diary, mock_config, args={"query": "the"})["text"] == "No matching memories."

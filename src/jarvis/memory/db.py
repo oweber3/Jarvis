@@ -1,7 +1,7 @@
 from __future__ import annotations
 import json
 import sqlite3
-import re
+import regex
 from typing import Sequence, Optional
 from pathlib import Path
 import threading
@@ -128,7 +128,7 @@ def store_rebuilt_vector(conn, row, model: str, values: Sequence[float]) -> bool
 
 def keyword_groups(raw: str) -> list[list[str]]:
     """Quote every Unicode token. Only an interior FTS OR separates alternatives."""
-    tokens = re.findall(r"[^\W_]+", raw)[:64]
+    tokens = regex.findall(r"[^\W_]+", raw)[:64]
     groups = [[]]
     for index, token in enumerate(tokens):
         if token == "OR" and groups[-1] and index + 1 < len(tokens):
@@ -282,6 +282,7 @@ class Database:
             debug_log(f"Diary candidates: {len(vectors)} vector, {len(keywords)} keyword", "memory")
             if not ids:
                 return []
+            semantic = {sid for sid, _ in vectors}
             placeholders = ",".join("?" for _ in ids)
             rows = self.conn.execute(f"""
                 SELECT id, date_utc, summary, topics FROM conversation_summaries
@@ -291,7 +292,7 @@ class Database:
             for sid, day, summary, topics in rows:
                 text = f"[{day}] {summary}" + (f" (Topics: {topics})" if topics else "")
                 results[sid] = dict(id=sid, score=scores[sid], text=text, result_type="summary",
-                                    date=day, summary=summary)
+                                    date=day, summary=summary, semantic=sid in semantic)
             return [results[sid] for sid in ids if sid in results]
 
     # --- Meals API ---

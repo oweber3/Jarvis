@@ -27,15 +27,29 @@ own recall path and does not offer this tool.
 - `query` is a topic of at most 200 characters with at least one letter or
   digit. Optional `from` and `to` are inclusive calendar days in YYYY-MM-DD
   order. Invalid bounds, reversed dates and empty topics fail closed.
-- Up to eight distinct Unicode terms search the diary by alternatives. The
-  configured embedding backend may embed the query once, only at a loopback
-  address with a direct connection, no redirects and a 750 ms timeout. Keyword
-  search remains available without it. Only compatible vectors with cosine
-  similarity at least 0.70 participate. See `memory/db.spec.md`.
+- A broad keyword search collects up to 50 dated hybrid candidates for at
+  most eight distinct Unicode terms. A configured loopback backend may embed
+  the query with a direct connection, no redirects and a 750 ms timeout. A
+  miss requests an idle warm-up. Keyword search works without embeddings.
+  Only compatible vectors with cosine similarity at least 0.70 qualify for
+  semantic matches. See `memory/db.spec.md`. The synthetic local
+  `evals/calibrate_memory_search.py` measures separation without a diary.
 - Read the fact graph through `get_all_nodes` on a read-only connection.
-  The date is the local day of the node's last update, not the date of an
-  event. Match individual lines by Unicode-normalised terms. Rank by number
-  of matching terms, then most recent update. No node access counts change.
+  The date is the local day of the node's last update. It need not be the
+  event date. No node access counts change.
+- Check whole words in both diary summaries and individual fact lines.
+  Unicode line-break classes ID, CJ and SA allow matches inside unsegmented
+  text. Weight terms by inverse frequency across the candidates. Each topic
+  (separated by an explicit interior `OR`) needs a rarest term and at least
+  two matches if it contains multiple terms. A single segmented word under
+  four characters that appears in at least four candidates and half the pool
+  cannot qualify alone. Rank by matched weight, breaking ties by hybrid order
+  in the diary and by latest update in the graph.
+- Scrub the full text first. Centre long excerpts on a rare matched word,
+  prefer word boundaries and mark omissions. For long meaning-only matches
+  compare up to six spread-out windows per summary against the query on the
+  same local backend. Each call has at most 150 ms and all windows together
+  have 600 ms. Use the middle passage if ranking is unavailable.
 - The caller waits at most two seconds for retrieval. Only one outstanding
   read is allowed. A timeout or busy reader returns an explicit error.
   An absent graph leaves diary search available.
@@ -43,7 +57,7 @@ own recall path and does not offer this tool.
 ## Result
 
 Return at most three dated diary excerpts and two matching fact lines with
-their update dates. Redact each before clipping to 480 characters. Defang
+their update dates. Limit each excerpt to 480 characters including omission marks. Defang
 stored markers and wrap the JSON in `UNTRUSTED MEMORY DATA` fences. Drop
 whole entries to fit 3,800 characters including the closing fence. No matches
 give a plain empty-result message. The bridge redacts again. Query words,
