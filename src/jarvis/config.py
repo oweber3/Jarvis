@@ -496,7 +496,7 @@ class Settings:
     document_search_rescan_minutes: int = 60
     # Read-only calendar (see src/jarvis/agenda/agenda.spec.md): Microsoft and Google sign-ins, secret ICS
     # addresses and classic Outlook. Addresses and sign-ins live in the credential store, never here. Off by
-    # default; added in Settings > Calendar & Email (or python -m jarvis.agenda).
+    # default; added in Settings > Connections > Calendar and email (or python -m jarvis.agenda).
     calendar_enabled: bool = False
     calendar_sources: list[Dict[str, Any]] = field(default_factory=list)
     calendar_cache_minutes: int = 15

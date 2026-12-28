@@ -1,4 +1,4 @@
-"""Settings > Smart Home: the access token and broker password, the Test buttons and the device list.
+"""Settings > Connections > Smart home: the access token and broker password, the Test buttons and the device list.
 
 The page only arranges widgets; testing, saving secrets and reading devices is ``jarvis.smarthome.setup``,
 run off the GUI thread. A token or password is saved to Windows Credential Manager only when its test passes,

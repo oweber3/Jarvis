@@ -29,7 +29,7 @@ def _cert(cfg, issue: Callable[[Path], IssuedCertificate]) -> int:
     if not remember(issued):
         print("   ❌ The certificate was saved but config.json could not be updated.")
         print(f"      💡 Set remote_access_tls_cert, remote_access_tls_key and remote_access_tls_host "
-              f"({issued.host}) in Settings > Extras > Phone access.")
+              f"({issued.host}) in Settings > Connections > Phone access.")
         return 1
     print(f"   ✅ Certificate saved for {issued.host}")
     print("   ⚙️ The three HTTPS settings are saved in config.json")
@@ -88,7 +88,7 @@ def _cert_local(cfg, share: Callable, force_share: bool) -> int:
     if not local_ca.remember(local):
         print("   ❌ The certificate was saved but config.json could not be updated.")
         print(f"      💡 Set remote_access_tls_cert, remote_access_tls_key and remote_access_tls_host "
-              f"({local.host}) in Settings > Extras > Phone access.")
+              f"({local.host}) in Settings > Connections > Phone access.")
         return 1
     print(f"   ✅ Certificate saved for {local.host}, valid until {local.expires:%d %b %Y}")
     print("   ⚙️ The three HTTPS settings are saved in config.json")
@@ -118,7 +118,7 @@ def main(argv=None, *, issue: Callable[[Path], IssuedCertificate] = issue_certif
         code = store.start_pairing()
         print("📱 Pair a phone with Jarvis")
         if not cfg.remote_access_enabled:
-            print("   ⚠️ Phone access is off. Turn it on in Settings > Extras > Phone access and restart Jarvis.")
+            print("   ⚠️ Phone access is off. Turn it on in Settings > Connections > Phone access and restart Jarvis.")
         print("   🔗 Open one of these on the phone:")
         for link in phone_links(cfg):
             print(f"      {link}")

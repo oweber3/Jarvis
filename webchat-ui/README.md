@@ -25,7 +25,7 @@ names an outside host, a hosted service or any tracking, and `tests/test_webchat
 
 ## Develop
 
-Turn on `web_chat_enabled` in Jarvis, start it, then:
+Start Jarvis, then run the development server.
 
 ```bash
 cd webchat-ui

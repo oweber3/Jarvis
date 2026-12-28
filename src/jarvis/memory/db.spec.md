@@ -103,7 +103,7 @@ They are never read by retrieval, the diary or the graph.
 
 ## Web chat
 
-The opt-in web chat keeps `chat_projects`, `chats`, `chat_messages` and `chat_state`
+The desktop chat keeps `chat_projects`, `chats`, `chat_messages` and `chat_state`
 in the same SQLite file, created and owned by `ChatStore` (`webchat/webchat.spec.md`),
 not by `Database`. Messages hold redacted text only. The tables are never read by
 retrieval, the diary or the graph.

@@ -31,7 +31,7 @@ _TAG = "smarthome"
 _SET_ORDER = ("brightness", "colour", "colour_temperature", "speed", "position", "temperature", "mode", "level")
 _RANGES = {"brightness": (0, 100), "speed": (0, 100), "position": (0, 100), "level": (0, 100),
            "colour_temperature": (1500, 9000), "temperature": (-50, 150)}
-_NOT_RUNNING = ("Smart home is not connected. Turn it on in Settings > Smart Home and connect Home Assistant or an "
+_NOT_RUNNING = ("Smart home is not connected. Turn it on in Settings > Connections > Smart home and connect Home Assistant or an "
                 "MQTT broker.")
 # Plural nouns for step notes in the web chat (English, like every other step note).
 _KIND_WORDS = {"light": ("light", "lights"), "switch": ("switch", "switches"), "fan": ("fan", "fans"),

@@ -28,7 +28,7 @@ def main(argv=None) -> int:
         code = store.start_pairing()
         print("🏠 Pair Home Assistant with Jarvis")
         if not cfg.voice_link_enabled:
-            print("   ⚠️ The voice link is off. Turn it on in Settings > Extras > Home Assistant voice and restart "
+            print("   ⚠️ The voice link is off. Turn it on in Settings > Connections > Home Assistant voice and restart "
                   "Jarvis.")
         print("   🔗 This PC's addresses (from another house, use the one that starts with 100.):")
         for address in local_addresses():

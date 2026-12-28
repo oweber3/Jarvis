@@ -108,7 +108,7 @@ def build(cfg: Any, *, warn=print) -> Optional[SmartHome]:
             warn("  ⚠️ Smart home: the Home Assistant address was refused. It must be on your home network.")
         else:
             if not token:
-                warn("  ⚠️ Smart home: no Home Assistant access token is saved. Add one in Settings > Smart Home.")
+                warn("  ⚠️ Smart home: no Home Assistant access token is saved. Add one in Settings > Connections > Smart home.")
             else:
                 from .home_assistant import HomeAssistantConnector
                 connectors["ha"] = HomeAssistantConnector(

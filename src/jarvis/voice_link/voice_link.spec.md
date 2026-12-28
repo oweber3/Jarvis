@@ -34,7 +34,7 @@ The voice link is a small sibling of phone access (`remote/`), not more routes o
 | `voice_link_voice` | `""` | `kokoro:<voice>` or `piper:<voice>`. Blank, or unknown, follows the PC's voice |
 | `voice_link_location` | `""` | The town the satellite is in, for its weather |
 
-Every key has a field in Settings > Extras > Home Assistant voice. Changes need a restart of Jarvis.
+Every key has a field in Settings > Connections > Home Assistant voice. Changes need a restart of Jarvis.
 
 ## API
 

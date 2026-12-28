@@ -1,4 +1,4 @@
-"""Settings > Smart Home without Qt: test before save, secrets saved only after a passing test."""
+"""Settings > Connections > Smart home without Qt: test before save, secrets saved only after a passing test."""
 import pytest
 
 from fake_home_assistant import FakeHomeAssistant, entity

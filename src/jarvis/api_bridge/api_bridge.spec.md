@@ -4,7 +4,7 @@ The optional `api` mode sends requests to one OpenAI-compatible Chat Completions
 
 ## Connection
 
-- Settings > API Replies holds `api_enabled` (off by default), `api_display_name`, `api_base_url` and `api_model` (empty by default), the masked key control and the shared bounds and switches under `api_*`. Only a real true enables the mode or a sharing switch.
+- Settings > Assistant > Custom API holds `api_enabled` (off by default), `api_display_name`, `api_base_url` and `api_model` (empty by default), the masked key control and the shared bounds and switches under `api_*`. Only a real true enables the mode or a sharing switch.
 - One Windows Credential Manager entry, `api.connection`, holds the canonical base address and key together. The address includes the scheme, host, explicit port and path prefix, ignoring trailing slashes. Changing it clears typed input and requires a matching key. Save replaces the pair or removes it. No key goes into settings, diagnostics, errors or object representations.
 - Readiness checks the address, model and presence of a matching key locally. A spare holds only the prepared catalogue, model and reasoning effort. There is no provider probe, model discovery or inference before a request. The picker shows the configured connection and its single model without an effort menu.
 - `api_reasoning_effort` defaults to the empty string (Provider default), which omits `reasoning_effort` from every POST. Other choices send `none`, `minimal`, `low`, `medium` or `high`. HTTP 400 tells the user to check the model, streaming and tool support, and reasoning effort.

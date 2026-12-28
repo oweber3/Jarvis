@@ -1,4 +1,4 @@
-"""Settings > Calendar & Email: the account list, the sign-in buttons, the add dialogs and how the page fits the
+"""Settings > Connections > Calendar and email: the account list, the sign-in buttons, the add dialogs and how the page fits the
 settings window and the restart offer. Qt widgets run offscreen; the account store is a stub, except in the
 window test, which uses the real store against a loopback calendar server."""
 import json

@@ -1,4 +1,4 @@
-"""What the Settings > Smart Home page does, without Qt: test a connection, store its secret only after
+"""What the Settings > Connections > Smart home page does, without Qt: test a connection, store its secret only after
 the test passes, refuse to save an untested address, and read the device list.
 
 Secrets go straight to the credential store and are never returned, shown or logged.

@@ -1,4 +1,4 @@
-"""Settings > Smart Home: the page, test-before-save, secrets in the credential store and the device list.
+"""Settings > Connections > Smart home: the page, test-before-save, secrets in the credential store and the device list.
 Qt widgets run offscreen against a loopback fake Home Assistant."""
 import json
 import time

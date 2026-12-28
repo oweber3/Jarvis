@@ -288,7 +288,7 @@ def _socket(endpoint: network.Endpoint, verify_tls: bool, deadline: _Deadline):
             raise HomeAssistantUnreachable(UNREACHABLE_MESSAGE) from None
         raise HomeAssistantUnreachable(
             "Home Assistant's certificate was not accepted. For a self-signed certificate, turn off certificate "
-            "checking in Settings > Smart Home.") from None
+            "checking in Settings > Connections > Smart home.") from None
 
 
 def _open(url: str, token: str, verify_tls: bool, deadline: _Deadline):

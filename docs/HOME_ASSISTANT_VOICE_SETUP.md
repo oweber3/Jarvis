@@ -18,7 +18,7 @@ If both are in the same house you can skip Tailscale and use the PC's home addre
 
 ## 3. Turn on the link in Jarvis
 
-1. In **Settings > Extras > Home Assistant voice**, turn on **Answer Home Assistant Speakers**.
+1. In **Settings > Connections > Home Assistant voice**, turn on **Answer Home Assistant Speakers**.
 2. Choose a **Speaker Voice**, and type the town the speaker is in under **Speaker Location**.
 3. Check that dictation is on, because Jarvis uses its speech model.
 4. For lights, connect the smart home in Jarvis too ([guide](SMART_HOME_SETUP.md)). In Codex or Claude mode also turn on sharing the smart home with the cloud.

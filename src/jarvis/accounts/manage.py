@@ -1,4 +1,4 @@
-"""Connect, test and remove calendars and mailboxes: the operations behind Settings > Calendar & Email,
+"""Connect, test and remove calendars and mailboxes: the operations behind Settings > Connections > Calendar and email,
 also used by the setup commands.
 
 Every add tests the account before anything is kept: secrets go to the credential store first and are

@@ -1,6 +1,6 @@
 # Connected accounts (sign-in for calendar and email)
 
-How the user connects the calendars and mailboxes that the read-only `calendar` and `email` tools read (`agenda/agenda.spec.md`, `mail/mail.spec.md`), without a terminal and without pasting secrets where it can be avoided: **Sign in with Microsoft**, **Sign in with Google**, Gmail with an app password, any IMAP mailbox, a pasted calendar link, and classic Outlook on this PC. The page that offers them is Settings > Calendar & Email (`desktop_app/settings_window.spec.md`); the setup commands use the same operations.
+How the user connects the calendars and mailboxes that the read-only `calendar` and `email` tools read (`agenda/agenda.spec.md`, `mail/mail.spec.md`), without a terminal and without pasting secrets where it can be avoided: **Sign in with Microsoft**, **Sign in with Google**, Gmail with an app password, any IMAP mailbox, a pasted calendar link, and classic Outlook on this PC. The page that offers them is Settings > Connections > Calendar and email (`desktop_app/settings_window.spec.md`); the setup commands use the same operations.
 
 ## Boundaries
 
@@ -41,7 +41,7 @@ Failures are `OAuthError` codes: `not_configured`, `browser`, `cancelled`, `time
 
 - A sign-in record holds the provider, the client ID (and Google's client secret) it was issued to, the scopes, the tenant and the refresh token, as JSON under `oauth_login:<provider>-<8 hex>`. Keeping the client means a sign-in keeps working if a later build ships a different client ID.
 - `logins.session_for(login_id)` is shared by every calendar and mailbox of that sign-in. It keeps the access token in memory only, refreshes it 60 seconds before it expires, one refresh at a time, and stores a rotated refresh token at once.
-- A refresh refused by the provider (400 or 401: revoked, expired, password changed, or a sign-in policy that needs the user) is `not_signed_in`; the tools then say to sign in again in Settings > Calendar & Email. No network is `unreachable` and a provider fault is `server_error`; neither touches the stored sign-in.
+- A refresh refused by the provider (400 or 401: revoked, expired, password changed, or a sign-in policy that needs the user) is `not_signed_in`; the tools then say to sign in again in Settings > Connections > Calendar and email. No network is `unreachable` and a provider fault is `server_error`; neither touches the stored sign-in.
 - A rotated refresh token is stored only while the record still holds the token the refresh started from, so a sign-in removed or replaced meanwhile (Settings and the daemon are separate processes) never comes back.
 - `bearer_get` sends the access token only to the API it was issued for. A 401 drops the cached token and retries once with a fresh one; a second 401 is `not_signed_in`. A 403 or 429 (rate limits, no mailbox licence, access denied for one resource) is `server_error` and keeps the token. Paging links are followed only when they have the API base's scheme, host and port.
 

@@ -32,7 +32,7 @@ def start(cfg, *, backend=None) -> Optional[VoiceLinkServer]:
         except OSError as exc:
             debug_log(f"voice link could not bind port {settings.port}: {type(exc).__name__}", "voicelink")
             print(f"⚠️ The Home Assistant voice link could not start on {settings.host}:{settings.port}", flush=True)
-            print(f"   💡 {exc.strerror or exc}. Pick another port in Settings > Extras > Home Assistant voice.",
+            print(f"   💡 {exc.strerror or exc}. Pick another port in Settings > Connections > Home Assistant voice.",
                   flush=True)
             return None
         _server = server
