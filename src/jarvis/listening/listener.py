@@ -43,6 +43,7 @@ from ..llm import get_embedding_backend
 from ..utils.location import is_location_available
 
 if TYPE_CHECKING:
+    from .speech_detector import Silero
     from ..memory.db import Database
     from ..memory.conversation import DialogueMemory
 
@@ -442,6 +443,7 @@ class VoiceListener(threading.Thread):
     _utterance_onset_time: float = 0.0  # Wall time the VAD heard the current utterance start
     _turn: Optional[TurnLatency] = None  # Latency marks for the turn being processed
     _speaker_verifier: Optional[Any] = None  # Set when speaker verification is on and enrolled
+    _silero: Optional[Silero] = None  # Published once by the loader, fed only by the listener
     _wake_sound: Optional[Any] = None  # WakeSoundDetector once its models load (listener thread only)
     _wake_sound_at: Optional[float] = None  # Capture time of a wake word sound the transcript has not settled
     _WAKE_SOUND_SETTLE_SEC = 1.0  # a sound with no speech or transcript after it this long was not the wake word
@@ -1751,6 +1753,9 @@ class VoiceListener(threading.Thread):
         self.is_speech_active = False
         self._silence_frames = 0
 
+        if self._silero is not None:
+            self._silero.reset()
+
         # Clear wake detection state
         self._wake_timestamp = None
         detector = self._wake_sound
@@ -1779,17 +1784,32 @@ class VoiceListener(threading.Thread):
         if self._vad is None:
             return rms >= float(getattr(self.cfg, "voice_min_energy", 0.0045))
 
-        # Use WebRTC VAD
+        # Keep WebRTC's history current even when Silero supplies the verdict.
+        pcm16 = None
         try:
             vad_audio = _resample(frame.flatten(), getattr(self, "_stream_samplerate", self._samplerate), 16000)
-            pcm16 = np.clip(vad_audio * 32768.0, -32768, 32767).astype(np.int16).tobytes()
-            return bool(self._vad.is_speech(pcm16, 16000))
+            pcm16 = np.clip(vad_audio * 32768.0, -32768, 32767).astype(np.int16)
+            fallback = bool(self._vad.is_speech(pcm16.tobytes(), 16000))
         except Exception as exc:
             if not self._vad_error_logged:
                 self._vad_error_logged = True
                 debug_log(f"VAD rejected audio frame: {exc}", "voice")
                 print("  ⚠️  Speech detection failed; using audio-level detection. Enable voice_debug for details.", flush=True)
-            return rms >= float(getattr(self.cfg, "voice_min_energy", 0.0045))
+            fallback = rms >= float(getattr(self.cfg, "voice_min_energy", 0.0045))
+
+        detector = self._silero
+        if detector is not None and pcm16 is not None:
+            try:
+                verdict = detector.feed(pcm16)
+                if verdict is not None:
+                    return verdict
+                if not detector.disabled:
+                    return fallback
+            except Exception as exc:
+                debug_log(f"Silero frame failed ({type(exc).__name__})", "voice")
+            self._silero = None
+            print("  ⚠️  Silero unavailable. Using WebRTC.", flush=True)
+        return fallback
 
     def _emit_low_confidence(self, event: LowConfidenceEvent) -> None:
         """Notify a consumer without allowing its failure to interrupt listening."""
@@ -2097,6 +2117,34 @@ class VoiceListener(threading.Thread):
         # even when there's no audio being processed
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
         self._settle_wake_sound()
+
+    def _start_speech_detector(self) -> Optional[threading.Thread]:
+        """Start optional model setup without delaying capture or waiting for a download."""
+        if getattr(self.cfg, "speech_detector", "webrtc") != "silero" or self._vad is None:
+            return None
+
+        def load():
+            from ..utils.model_files import models_dir
+            from .speech_detector import load_silero
+
+            print("  📥 Preparing Silero (first use may download 2.2 MB). Using WebRTC meanwhile.", flush=True)
+            detector = load_silero(models_dir(), download=True)
+            if self._should_stop:
+                return
+            if detector is None:
+                print("  ⚠️  Silero unavailable. Using WebRTC.", flush=True)
+            else:
+                self._silero = detector
+                print("  ✅ Silero speech detection ready", flush=True)
+
+        worker = threading.Thread(target=load, name="silero-load", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            debug_log("Silero loader could not start", "voice")
+            print("  ⚠️  Silero unavailable. Using WebRTC.", flush=True)
+            return None
+        return worker
 
     def _load_wake_sound(self) -> None:
         """Load the wake word sound detector (may fetch its models once); runs off the listener thread."""
@@ -3003,6 +3051,7 @@ class VoiceListener(threading.Thread):
         print("  🔥 Warming up models...", flush=True)
         self._llm_warmup_started_at = time.time()
         self._llm_warmup_threads = self._start_llm_warmup()
+        self._start_speech_detector()
         if np is not None and getattr(self.cfg, "wake_sound_enabled", False) is True:
             threading.Thread(target=self._load_wake_sound, name="wake-sound-load", daemon=True).start()
 
@@ -3429,6 +3478,8 @@ class VoiceListener(threading.Thread):
 
                 if item is None:
                     # Reset marker
+                    if self._silero is not None:
+                        self._silero.reset()
                     self._pending_audio = None
                     self.is_speech_active = False
                     self._silence_frames = 0
@@ -3490,8 +3541,9 @@ class VoiceListener(threading.Thread):
             if self._wake_sound is not None:
                 self._listen_for_wake_sound(frame, frame_timestamp)
 
-            if not self.is_speech_active:
-                if is_voice:
+            was_active = self.is_speech_active
+            if is_voice:
+                if not was_active:
                     self.is_speech_active = True
 
                     # Backdate start time by pre-roll duration — the
@@ -3503,25 +3555,26 @@ class VoiceListener(threading.Thread):
                     self.echo_detector.track_utterance_timing(utterance_start_time, 0.0)
                     self._utterance_onset_time = frame_timestamp
 
-                    # Seed with pre-roll
-                    if self._pre_roll:
-                        self._utterance_frames.extend(list(self._pre_roll))
-                    self._utterance_frames.append(frame.copy())
-                    self._silence_frames = 0
-                else:
-                    # Maintain pre-roll buffer
-                    self._pre_roll.append(frame.copy())
-                    while len(self._pre_roll) > self._pre_roll_max_frames:
-                        try:
-                            self._pre_roll.popleft()
-                        except Exception:
-                            break
+                if self._pre_roll:
+                    self._utterance_frames.extend(self._pre_roll)
+                    self._pre_roll.clear()
+                self._utterance_frames.append(frame.copy())
+                self._silence_frames = 0
             else:
-                if is_voice:
-                    self._utterance_frames.append(frame.copy())
-                    self._silence_frames = 0
-                else:
+                # Silero can hold silence over the start of a word, including
+                # after a pause within a phrase. Keep one window of native audio.
+                keep = 0 if was_active else self._pre_roll_max_frames
+                if self._silero is not None:
+                    window_frames = (self._silero.window_ms + self._frame_ms - 1) // self._frame_ms
+                    keep = max(keep, window_frames)
+                if keep:
+                    self._pre_roll.append(frame.copy())
+                while len(self._pre_roll) > keep:
+                    self._pre_roll.popleft()
+                if was_active:
                     self._silence_frames += 1
+
+            if was_active:
                 # The length cap applies even while speech continues: Jarvis's own
                 # echo keeps the VAD voiced during TTS, and the shorter cap then
                 # gets a spoken stop to Whisper promptly. Past the cap the cut
@@ -3533,13 +3586,10 @@ class VoiceListener(threading.Thread):
                 cut_in_pause = frames >= current_max_frames and not is_voice
                 forced_cut = frames >= current_max_frames + self._cap_grace_frames
                 if self._silence_frames >= self._endpoint_silence_frames or cut_in_pause or forced_cut:
-                    carried = []
                     if forced_cut and is_voice:
-                        carried = list(self._utterance_frames[-self._pre_roll_max_frames:])
+                        self._pre_roll.extend(self._utterance_frames[-self._pre_roll_max_frames:])
                         debug_log(f"utterance cut at {frames * self._frame_ms} ms while speech continues", "voice")
                     self._finalize_utterance(end_time=frame_timestamp)
-                    self._pre_roll.clear()
-                    self._pre_roll.extend(carried)
 
             self._barge_in_tick(is_voice)
 
@@ -3548,6 +3598,8 @@ class VoiceListener(threading.Thread):
 
     def _finalize_utterance(self, end_time: Optional[float] = None) -> None:
         """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
+        if self._silero is not None:
+            self._silero.reset()
         self._barge_in_voiced_frames = 0
         self._barge_in_next_check = 0
         self._barge_in_passes = 0

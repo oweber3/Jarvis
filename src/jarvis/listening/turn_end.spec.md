@@ -1,6 +1,7 @@
 # Local speech and turn detection
 
-These standalone detectors have no listener, configuration or microphone hooks.
+The listener uses WebRTC by default and optionally Silero (`speech_detector`).
+Smart Turn is standalone and has no effect on listener timing.
 All inference uses ONNX Runtime on the CPU with telemetry disabled. Audio stays
 in memory. Debug messages contain availability and error types only.
 
@@ -38,7 +39,7 @@ and does not revive a failed model or clear the miss count.
 
 ## Turn decisions
 
-On the listener thread, never the audio callback, call `SmartTurn.submit(audio)`
+Outside the audio callback, call `SmartTurn.submit(audio)`
 with mono 16 kHz float32 samples in [-1, 1]. Only the last eight seconds are
 copied. A busy detector or empty input returns None immediately. One daemon
 worker at a time left-pads with silence, normalises, extracts Whisper log-mel

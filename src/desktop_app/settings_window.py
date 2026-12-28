@@ -929,12 +929,16 @@ def _build_field_metadata() -> List[FieldMeta]:
         "Text recognised from audio that is probably silence is dropped when that chance is at or above this "
         "value. Lower drops more.",
         "float", min_val=0.0, max_val=1.0, step=0.05)
+    adv("speech_detector", "Speech Detector",
+        "Silero can help Jarvis hear when you finish speaking in background noise. It downloads a verified "
+        "2.2 MB model once and runs locally. WebRTC takes over if Silero is unavailable. Restart to apply.",
+        "choice", choices=[("webrtc", "WebRTC"), ("silero", "Silero")], shown_when=_on("vad_enabled"))
     heading("When Jarvis stops listening")
     adv("vad_enabled", "Speech Detection",
         "Separate speech from silence and background noise before recognising it.",
         "bool")
     adv("vad_aggressiveness", "Noise Filtering",
-        "How strictly background noise is filtered out, from 0 (least) to 3 (most).",
+        "How strictly WebRTC filters background noise, from 0 (least) to 3 (most).",
         "int", min_val=0, max_val=3, shown_when=_on("vad_enabled"))
     adv("voice_min_energy", "Minimum Speech Loudness",
         "Used only while Speech Detection is off, or if it fails: sounds quieter than this are ignored.",

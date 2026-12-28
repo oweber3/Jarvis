@@ -108,6 +108,12 @@ With the faster-whisper backend, `whisper_model` also accepts a Hugging Face
 model ID such as `deepdml/faster-whisper-large-v3-turbo-ct2`, or a local
 converted model directory.
 
+#### Speech detection
+
+If background noise makes Jarvis wait after you finish speaking, try **Silero** in **Settings → Advanced → Speech recognition → Speech Detector** and restart Jarvis. Tick **Show advanced settings** and leave **Speech Detection** on. In JSON, set `"speech_detector": "silero"`. The default is `"webrtc"`.
+
+Silero downloads a verified 2.2 MB model on first use and runs offline on the CPU. Audio stays on your PC. WebRTC keeps listening during setup and takes over whenever Silero is unavailable. **Noise Filtering** adjusts WebRTC. Switching **Speech Detection** off uses **Minimum Speech Loudness** alone. Neither detector changes the configured pause before Jarvis replies.
+
 #### GPU Acceleration (Windows)
 If you have an NVIDIA GPU, Jarvis can use CUDA for much faster speech recognition. The Windows installer offers an optional CUDA download during setup. For development:
 ```bash

@@ -217,6 +217,7 @@
   "whisper_hint_words": [],
   "whisper_language": "",
   "vad_enabled": true,
+  "speech_detector": "webrtc",
   "vad_aggressiveness": 2,
   "vad_frame_ms": 20,
   "vad_pre_roll_ms": 240,
