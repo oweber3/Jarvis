@@ -27,7 +27,7 @@ from jarvis import credentials
 from jarvis.config import (
     get_default_config, load_config,
     default_config_path, _save_json, _load_json, _move_secrets_to_store,
-    SUPPORTED_CHAT_MODELS, TOOL_USE_CHAT_MODELS,
+    API_REASONING_EFFORTS, SUPPORTED_CHAT_MODELS, TOOL_USE_CHAT_MODELS,
 )
 from jarvis.debug import debug_log
 from jarvis.output.kokoro import KOKORO_SPEED_RANGE, KOKORO_VOICES
@@ -561,6 +561,8 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Access")
     api("enabled", "Allow API Replies",
         "In API mode your chosen provider receives accepted requests, the context you allow and tool results. "
+        "If you already share your calendar, email, documents, activity log or smart home with Codex or Claude, "
+        "the same switches also let your API provider access those sources in API mode. "
         "It bills you separately from ChatGPT or Claude plans. Say \"use API mode\" or choose API in the tray.",
         "bool")
     heading("Connection")
@@ -570,11 +572,16 @@ def _build_field_metadata() -> List[FieldMeta]:
         "loopback. Changing the address requires the key again.", "str", shown_when=allowed)
     api("model", "Model", "The provider's model identifier. It must support streaming Chat Completions and tools.",
         "str", shown_when=allowed)
+    api("reasoning_effort", "Reasoning Effort",
+        "Lower effort can speed up replies. Choose Provider default if your model does not support this setting.",
+        "choice", choices=[("", "Provider default")] + [(v, v.title()) for v in API_REASONING_EFFORTS],
+        shown_when=allowed)
     api("key", "API Key", "Save one key for this address in Windows Credential Manager. "
         "A replacement or removal takes effect on Save.", "secret", shown_when=allowed)
     sharing_and_limits("api", api, allowed)
 
     # --- Privacy ---
+    recipients = "to OpenAI in Codex mode, Anthropic in Claude mode or your chosen provider in API mode."
     heading("Screen and files")
     f("screen_awareness_enabled", "Screen Awareness",
       "Let Jarvis look at your screen when you ask about it (\"what's on my screen?\", \"what does this "
@@ -618,7 +625,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("activity_log_share_with_cloud", "Share With Cloud Modes",
       "Off by default: the activity log is available only to the local model, and never leaves this PC. "
       "Turn on to let the cloud reply modes read it, which sends the parts they ask for "
-      "(application names and window titles) to the active provider (OpenAI, Anthropic or your chosen API).",
+      "(application names and window titles) " + recipients,
       "privacy", "bool", shown_when=logging)
     f("activity_log_idle_after_sec", "Idle After",
       "Time without keyboard or mouse input before time is recorded as idle instead of as the "
@@ -641,7 +648,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("document_search_share_with_cloud", "Share With Cloud Modes",
       "Off by default: document search is available only to the local model, and your documents never leave "
       "this PC. Turn on to let the cloud reply modes search them, which sends the passages they "
-      "ask for (with file names and paths) to the active provider (OpenAI, Anthropic or your chosen API).",
+      "ask for (with file names and paths) " + recipients,
       "privacy", "bool", shown_when=documents)
     f("document_search_max_file_mb", "Largest File",
       "Files bigger than this are not indexed.",
@@ -669,11 +676,11 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Sharing")
     f("calendar_share_with_cloud", "Share Calendar With Cloud Modes",
       "Off by default: your calendar is available only to the local model. Turn on to let the cloud "
-      "reply modes read it, which sends the events they ask for to the active provider (OpenAI, Anthropic or your chosen API).",
+      "reply modes read it, which sends the events they ask for " + recipients,
       "accounts", "bool", shown_when=calendar_on)
     f("email_share_with_cloud", "Share Email With Cloud Modes",
       "Off by default: your email is available only to the local model. Turn on to let the cloud "
-      "reply modes read it, which sends the messages they ask for to the active provider (OpenAI, Anthropic or your chosen API).",
+      "reply modes read it, which sends the messages they ask for " + recipients,
       "accounts", "bool", shown_when=email_on)
     heading("Smart home")
     smart_home = _on("smarthome_enabled")
@@ -713,7 +720,7 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Sharing")
     f("smarthome_share_with_cloud", "Share Smart Home With Cloud Modes",
       "Off by default: your devices are available only to the local model. Turn on to let the cloud "
-      "reply modes control them, which sends device names, rooms and states to the active provider (OpenAI, Anthropic or your chosen API).",
+      "reply modes control them, which sends device names, rooms and states " + recipients,
       "smarthome", "bool", shown_when=smart_home)
     heading("Location")
     located = _on("location_enabled")

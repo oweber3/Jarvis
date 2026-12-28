@@ -30,6 +30,8 @@ class Model:
         self.request_id = self.request["request_id"]
         self.results = []
         self.calls = []
+        self.finish = "tool_calls"
+        self.answer_finish = "stop"
         self.answer("completed", "Done.")
 
     def answer(self, status, reply):
@@ -49,8 +51,8 @@ class Model:
                 parts[0].append({**call, "function": {"name": fn["name"][:3], "arguments": fn["arguments"][:7]}})
                 parts[1].append({"index": call["index"], "function": {
                     "name": fn["name"][3:], "arguments": fn["arguments"][7:]}})
-            return stream(frame({"tool_calls": parts[0]}), frame({"tool_calls": parts[1]}, "tool_calls"))
-        return stream(frame({"content": self.content[:5]}), frame({"content": self.content[5:]}, "stop"))
+            return stream(frame({"tool_calls": parts[0]}), frame({"tool_calls": parts[1]}, self.finish))
+        return stream(frame({"content": self.content[:5]}), frame({"content": self.content[5:]}, self.answer_finish))
 
 
 class Provider(ThreadingHTTPServer):
@@ -61,6 +63,7 @@ class Provider(ThreadingHTTPServer):
             self.socket = tls.wrap_socket(self.socket, server_side=True)
             self.url = self.url.replace("http:", "https:")
         self.script = script
+        self.expected_key = FAKE_KEY
         self.bodies = []
         self.ports = []
         self.models = {}
@@ -76,6 +79,11 @@ class Provider(ThreadingHTTPServer):
         return SimpleNamespace(**{"api_base_url": self.url, "api_model": "vendor/chat", "api_enabled": True,
                                   "api_timeout_sec": 4, **changes})
 
+    def shutdown_request(self, request):
+        super().shutdown_request(request)
+        if self.fault != "stall":
+            self.disconnected.set()
+
     def stop(self):
         self.shutdown()
         self.server_close()
@@ -88,17 +96,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def finish(self):
-        super().finish()
-        if self.server.fault != "stall":
-            self.server.disconnected.set()
-
     def do_POST(self):
         server = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.bodies.append(body)
         server.ports.append(self.client_address[1])
-        if self.path != "/v1/chat/completions" or self.headers.get("Authorization") != "Bearer " + FAKE_KEY:
+        if self.path != "/v1/chat/completions" or self.headers.get("Authorization") != "Bearer " + server.expected_key:
             self.send_error(401)
             return
         if server.fault == "before":
@@ -121,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = model.response()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        if server.fault == "short":
+        if server.fault in ("short", "idle_close"):
             self.close_connection = True
         if server.fault == "chunked":
             self.send_header("Transfer-Encoding", "chunked")

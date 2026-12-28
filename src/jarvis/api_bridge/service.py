@@ -25,7 +25,8 @@ _FAILURES = {
     "no_credit": "The API provider reports that payment or credit is required.",
     "rate_limit": "The API provider's rate limit or credit allowance has been reached.",
     "model_unavailable": "The API provider could not find the model or endpoint. Check the model and base address.",
-    "tools_unsupported": "The API provider rejected the request. Check that the model supports streaming and tools.",
+    "tools_unsupported": "The API provider rejected the request. Check the model, streaming and tool support, "
+                         "and the reasoning effort setting.",
     "redirect": "The API address redirected the request. Check the base address.",
     "service_unavailable": "The API service is unavailable.",
     "unreachable": "I could not reach the API provider or the connection was lost.",
@@ -96,14 +97,15 @@ class ApiBridgeService(BridgeServiceBase[_Turn, tuple]):
         return bool(getattr(self, "_address", ""))
 
     def _session_key(self, tools: Tools):
-        return self._cfg.api_model, tools
+        return self._cfg.api_model, getattr(self._cfg, "api_reasoning_effort", ""), tools
 
     def _open_session(self, key, *, spare):
-        model, tools = key
+        model, effort, tools = key
         function = {"name": EXECUTE_TOOL, "description": execute_catalogue_description(),
                     "parameters": execute_input_schema(dict(sorted(tools.items())), catalogue=True)}
         return _Turn(uuid.uuid4().hex, payload={
             "model": model, "messages": [],
+            **({"reasoning_effort": effort} if effort else {}),
             "tools": [{"type": "function", "function": function}],
             "stream": True, "stream_options": {"include_usage": True},
         })

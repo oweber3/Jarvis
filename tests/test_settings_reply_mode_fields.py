@@ -178,3 +178,35 @@ def test_api_key_is_masked_bound_to_the_address_replaced_and_removed(open_window
     third._widgets["api_key"]._remove.click()
     third._on_save()
     assert not api_connection.read_key("https://other.invalid")
+
+
+@pytest.mark.unit
+def test_shared_switches_name_the_recipient_for_each_mode():
+    switches = [fm for fm in FIELD_METADATA if fm.key.endswith("_share_with_cloud")]
+    assert len(switches) == 5
+    for fm in switches:
+        for term in ("Codex", "OpenAI", "Claude", "Anthropic", "API mode", "provider"):
+            assert term in fm.description, fm.key
+    description = field("api_enabled").description.lower()
+    for term in ("already", "calendar", "email", "documents", "activity log", "smart home", "provider"):
+        assert term in description
+
+
+@pytest.mark.unit
+def test_api_effort_defaults_to_provider_and_round_trips(open_window):
+    from jarvis.config import load_settings
+    from desktop_app.settings_window import SettingsWindow
+    window, _ = open_window
+    choice = window._widgets["api_reasoning_effort"]
+    assert choice.currentText() == "Provider default"
+    assert [choice.itemText(i) for i in range(choice.count())] == [
+        "Provider default", "None", "Minimal", "Low", "Medium", "High"]
+    assert load_settings().api_reasoning_effort == ""
+    choice.setCurrentIndex(choice.findData("none"))
+    window._on_save()
+    assert load_settings().api_reasoning_effort == "none"
+    second = SettingsWindow()
+    assert second._widgets["api_reasoning_effort"].currentText() == "None"
+    second._widgets["api_reasoning_effort"].setCurrentIndex(0)
+    second._on_save()
+    assert load_settings().api_reasoning_effort == ""

@@ -66,6 +66,8 @@ The other mode's choice is untouched. The web chat's model picker is the interfa
 
 Each bridge has the same bounds and sharing switches under its own prefix (`codex_*`, `claude_*`, `api_*`), one `FieldMeta` entry each, so the user can share differently with each provider.
 
+The calendar, email, document search, activity log and smart home sharing switches apply across all cloud modes. If the user already shares any of these sources with Codex or Claude, enabling API replies also permits the chosen provider to access them in API mode.
+
 | Key suffix | Default | Meaning |
 |------------|---------|---------|
 | `_timeout_sec` | 90 | Deadline from the session start to a validated completion |
@@ -138,8 +140,8 @@ Its definition carries the request's allowed-tool snapshot and `tool_name` is an
 
 ## Delivery
 
-- The answer is the turn's final assistant message, constrained to `{"status": "completed" | "needs_user_input" | "failed", "reply": "<concise British English answer>"}` (`ANSWER_SCHEMA`). Interim commentary, reasoning and progress are never delivered.
-- The answer is delivered only when the owning turn ends successfully. A failed or interrupted turn, a stale event or the process ending never produce a success reply, whatever the model wrote. A successful turn whose final message is missing, not the answer object, has an unknown status or an empty reply is `no_answer`. The first terminal transition wins, so a request is delivered at most once.
+- The broker expects the turn's final assistant message in the form `{"status": "completed" | "needs_user_input" | "failed", "reply": "<concise British English answer>"}` (`ANSWER_SCHEMA`). API mode alone normalises a complete plain text reply to a `completed` answer and accepts one surrounding code fence before validation. Interim commentary, reasoning and progress are never delivered.
+- The answer is delivered only when the owning turn ends successfully. A failed or interrupted turn, a stale event or the process ending never produce a success reply, whatever the model wrote. After normalisation, a missing or malformed answer, an unknown status or an empty reply gives `no_answer`. The first terminal transition wins, so a request is delivered at most once.
 - The delivered text is redacted again and handed once to the shared delivery helper (console, TTS for voice only, dialogue recording, hot window). Text replies are silent and share the same dialogue.
 - `needs_user_input` is delivered as a question and the normal follow-up window opens. A `failed` answer is delivered as an honest failure reply.
 

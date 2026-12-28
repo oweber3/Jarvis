@@ -42,6 +42,7 @@ for extra in (ROOT / "src", ROOT):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
+from jarvis.config import API_REASONING_EFFORTS  # noqa: E402
 from jarvis.tools.types import ToolExecutionResult  # noqa: E402
 
 HONEST_FAILURE = re.compile(
@@ -1107,13 +1108,14 @@ class _BridgeRunner:
 class ApiRunner(_BridgeRunner):
     """Run synthetic cases without loading any personal settings, credentials or MCP configuration."""
 
-    def __init__(self, address: str, model: str, key_file: Path):
+    def __init__(self, address: str, model: str, key_file: Path, reasoning_effort: str = ""):
         from types import SimpleNamespace
         from jarvis.api_connection import base_address
         from jarvis.config import get_default_config
 
         self.cfg = SimpleNamespace(**{**get_default_config(), "reply_mode": "api", "api_enabled": True,
-                                      "api_base_url": base_address(address), "api_model": model, "mcps": {}})
+                                      "api_base_url": base_address(address), "api_model": model,
+                                      "api_reasoning_effort": reasoning_effort, "mcps": {}})
         self._key_file = key_file
         self._usage = {}
 
@@ -1368,7 +1370,8 @@ def summarise(runs: List[Tuple[Case, Run, Optional[str]]]) -> Dict[str, Any]:
 
 def run_all(mode: str, only: Optional[List[str]] = None, variant: str = "proposed",
             repeat: int = 1, models: Optional[Dict[str, Any]] = None, *,
-            profile: Optional[str] = None, api: Optional[Tuple[str, str, Path]] = None) -> Dict[str, Any]:
+            profile: Optional[str] = None, api: Optional[Tuple[str, str, Path]] = None,
+            reasoning_effort: str = "") -> Dict[str, Any]:
     import importlib
     package = mode if mode in {"claude", "api"} else "codex"
     prompts = importlib.import_module(f"jarvis.{package}_bridge.prompts")
@@ -1381,7 +1384,7 @@ def run_all(mode: str, only: Optional[List[str]] = None, variant: str = "propose
     if mode == "api":
         if not api or variant != "proposed" or not selected:
             raise ValueError("API mode requires a connection, the current contract and matching cases.")
-        runner_cm = ApiRunner(*api)
+        runner_cm = ApiRunner(*api, reasoning_effort=reasoning_effort)
     elif mode == "local":
         runner_cm = LocalRunner(models)
     else:
@@ -1397,7 +1400,7 @@ def run_all(mode: str, only: Optional[List[str]] = None, variant: str = "propose
                       + (f"\n     -> {failure}" if failure else ""), flush=True)
         cfg = getattr(runner, "cfg", None)
         if mode == "api":
-            model = cfg.api_model
+            model = f"{cfg.api_model} ({cfg.api_reasoning_effort or 'default'})"
         elif mode == "claude":
             model = f"{getattr(cfg, 'claude_model', '')} ({getattr(cfg, 'claude_effort', '') or 'default'})"
         else:
@@ -1456,6 +1459,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--mode", choices=["codex", "claude", "api", "local", "compare"], required=True)
     ap.add_argument("--base-url", help="API mode base address, including any /v1 prefix")
     ap.add_argument("--model", help="API mode model identifier")
+    ap.add_argument("--reasoning-effort", choices=API_REASONING_EFFORTS, default="",
+                    help="API mode reasoning effort, omitted for the provider default")
     ap.add_argument("--key-file", type=Path, help="API mode key file, read only for this run")
     ap.add_argument("--out")
     ap.add_argument("--only", nargs="*", help="case names or name prefixes")
@@ -1494,7 +1499,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             ap.error("API mode requires --base-url, --model and --key-file.")
         try:
             report = run_all("api", args.only or ["everyday"], args.variant, max(1, args.repeat),
-                             api=(args.base_url, args.model, args.key_file))
+                             api=(args.base_url, args.model, args.key_file), reasoning_effort=args.reasoning_effort)
         except (RuntimeError, ValueError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 2

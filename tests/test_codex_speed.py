@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 from codex_bridge_fakes import LUNA, make_cfg, scripted
 from test_codex_bridge_service import build, run
 
@@ -71,7 +73,8 @@ def test_token_counts_bypass_the_turn_event_queue(tmp_path):
         client.close()
 
 
-def test_api_benchmark_times_a_complete_inert_tool_call(tmp_path, capsys):
+@pytest.mark.parametrize("finish, effort", [("tool_calls", ""), ("stop", "minimal")])
+def test_api_benchmark_times_a_complete_inert_tool_call(tmp_path, capsys, finish, effort):
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -94,7 +97,7 @@ def test_api_benchmark_times_a_complete_inert_tool_call(tmp_path, capsys):
                 {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {
                     "name": "jarvis_execute", "arguments": '{"tool_name":"getTime","request_id":"benchmark-time",'}}]}}]},
                 {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {
-                    "arguments": '"arguments":{"location":"Tokyo"}}'}}]}, "finish_reason": "tool_calls"}]},
+                    "arguments": '"arguments":{"location":"Tokyo"}}'}}]}, "finish_reason": finish}]},
                 {"choices": [], "usage": {"completion_tokens": 7}},
             ):
                 self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
@@ -109,6 +112,7 @@ def test_api_benchmark_times_a_complete_inert_tool_call(tmp_path, capsys):
             assert benchmark_api_latency.main([
                 "--base-url", f"http://127.0.0.1:{server.server_port}/v1", "--model", "fake-model",
                 "--key-file", str(key_file), "--requests", "1",
+                *(["--reasoning-effort", effort] if effort else []),
             ]) == 0
         finally:
             server.shutdown()
@@ -116,6 +120,10 @@ def test_api_benchmark_times_a_complete_inert_tool_call(tmp_path, capsys):
     assert len(requests) == 1
     path, body = requests[0]
     assert path == "/v1/chat/completions"
+    if effort:
+        assert body["reasoning_effort"] == effort
+    else:
+        assert "reasoning_effort" not in body
     assert body["tools"][0]["function"]["name"] == "jarvis_execute"
     output = capsys.readouterr().out
     assert "first_token_seconds" in output and "complete_tool_seconds" in output

@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 
 from .accounts.clients import BUILT_IN_OAUTH_CLIENTS
 
+API_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+
 
 # ============================================================================
 # SUPPORTED CHAT MODELS - Single Source of Truth
@@ -438,6 +440,7 @@ class Settings:
     api_display_name: str = ""
     api_base_url: str = ""
     api_model: str = ""
+    api_reasoning_effort: str = ""
     api_timeout_sec: float = 90.0
     api_queue_limit: int = 1
     api_share_recent_dialogue: bool = True
@@ -1110,6 +1113,7 @@ def get_default_config() -> Dict[str, Any]:
         "api_display_name": "",
         "api_base_url": "",
         "api_model": "",
+        "api_reasoning_effort": "",
         "api_timeout_sec": 90.0,
         "api_queue_limit": 1,
         "api_share_recent_dialogue": True,
@@ -1651,6 +1655,7 @@ def load_settings() -> Settings:
         api_display_name=_text(merged.get("api_display_name"), ""),
         api_base_url=_text(merged.get("api_base_url"), ""),
         api_model=_text(merged.get("api_model"), ""),
+        api_reasoning_effort=_text(merged.get("api_reasoning_effort"), "").lower(),
         api_timeout_sec=_bounded_number(merged.get("api_timeout_sec", 90.0), 90.0, 5.0),
         api_queue_limit=_bounded_number(merged.get("api_queue_limit", 1), 1, 0, int),
         api_share_recent_dialogue=merged.get("api_share_recent_dialogue", True) is True,

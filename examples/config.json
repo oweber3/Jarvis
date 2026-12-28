@@ -57,6 +57,7 @@
   "api_display_name": "",
   "api_base_url": "",
   "api_model": "",
+  "api_reasoning_effort": "",
   "api_timeout_sec": 90.0,
   "api_queue_limit": 1,
   "api_share_recent_dialogue": true,

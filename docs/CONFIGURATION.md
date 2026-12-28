@@ -840,8 +840,9 @@ In **Settings → API Replies**, set `api_enabled` and enter `api_display_name`,
 
 In `api` mode only accepted requests, allowed context, explicit attachments and tool results go to that provider, billed separately from a ChatGPT or Claude plan. The `llm_provider` setting still controls the general model backend, including background calls. A direct API reply does not change it.
 
+- **Reasoning Effort** (`api_reasoning_effort`) defaults to an empty string. **Provider default** leaves the field out. **None** explicitly sends `none`. The other choices send `minimal`, `low`, `medium` or `high`. A lower setting can speed up replies if your provider and model support it.
 - `api_share_recent_dialogue` defaults to true with `api_recent_dialogue_messages` set to 6. `api_share_desktop_referents`, `api_share_foreground_window` and `api_share_lists_reminders` default to true. Phone requests never include the foreground window.
-- `api_share_long_term_memory` defaults to false. The separate activity, document, calendar, email and smart home sharing switches also apply.
+- `api_share_long_term_memory` defaults to false. The activity log, document search, calendar, email and smart home sharing switches apply across all cloud modes. Any you have already enabled for Codex or Claude also apply to your chosen provider in API mode.
 - `api_timeout_sec` defaults to 90 seconds, `api_queue_limit` to 1 waiting request and `api_max_tool_calls` to 8. Stop closes the stream. The log viewer shows reported token counts without prices.
 
 ## Activity log

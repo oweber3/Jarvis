@@ -76,9 +76,35 @@ def _read(response: http.client.HTTPResponse) -> Response:
             return Response("disconnected")
     assembled = message.finish()
     calls = assembled.get("tool_calls", [])
-    if finish != ("tool_calls" if calls else "stop") or any(not c.get("id") for c in calls):
+    if finish != "stop" and not (calls and finish == "tool_calls"):
+        return Response("invalid_response")
+    if any(not call.get("id", "").strip() for call in calls):
         return Response("invalid_response")
     return Response(message=assembled, usage=usage)
+
+
+def _answer(content: str) -> dict | None:
+    """Normalise a complete final message before the shared broker validates it."""
+    text = content.strip()
+    fenced_json = False
+    if text.startswith("```"):
+        first, _, rest = text.partition("\n")
+        body, _, last = rest.rpartition("\n")
+        if last.strip() != "```" or "```" in body:
+            return None
+        fenced_json = first[3:].strip().lower() == "json"
+        text = body.strip()
+    if not text:
+        return None
+    if fenced_json or text.startswith(("{", "[", '"')):
+        try:
+            answer = _stream_json(text)
+        except (ValueError, StreamError, RecursionError):
+            return None
+        if isinstance(answer, dict) and isinstance(answer.get("reply"), str):
+            return answer
+        return None
+    return {"status": "completed", "reply": text}
 
 
 class Transport:
@@ -164,16 +190,13 @@ class Transport:
                 if result.error:
                     return result
                 if not result.message.get("tool_calls"):
-                    try:
-                        answer = _stream_json(result.message["content"])
-                    except (ValueError, StreamError, RecursionError):
+                    answer = _answer(result.message["content"])
+                    if answer is None:
                         return Response("no_answer", usage=result.usage)
-                    if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
-                        return Response("no_answer", usage=result.usage)
-                    if key in answer["reply"]:
+                    if len(key) >= 16 and key in answer["reply"]:
                         return Response("invalid_response", usage=result.usage)
                     result.message["content"] = answer
-                if key in json.dumps(result.message, ensure_ascii=False):
+                if len(key) >= 16 and key in json.dumps(result.message, ensure_ascii=False):
                     return Response("invalid_response", usage=result.usage)
                 reuse = not response.will_close and response.isclosed()
                 return result

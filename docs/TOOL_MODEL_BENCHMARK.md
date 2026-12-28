@@ -181,9 +181,11 @@ names to cover more behaviour.
 
 To measure the same Codex model via a Chat Completions API, replace the model identifier with the API's
 identifier for the configured Codex model. Supply a path to a file containing only the API key.
+Use the same `--reasoning-effort` for this benchmark and `evals/codex_runner.py --mode api`.
+Omit it in both commands to use the provider default.
 
 ```powershell
-& .mamba_env/python.exe scripts/benchmark_api_latency.py --base-url https://api.openai.com/v1 --model '<same Codex model ID>' --key-file '<path to key file>' --requests 3
+& .mamba_env/python.exe scripts/benchmark_api_latency.py --base-url https://api.openai.com/v1 --model '<same Codex model ID>' --key-file '<path to key file>' --reasoning-effort low --requests 3
 ```
 
 This submits three requests with no retries. It asks about the time in Tokyo and forces the inert

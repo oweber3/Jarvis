@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from jarvis.codex_bridge.service import execute_tool_spec
+from jarvis.config import API_REASONING_EFFORTS
 from jarvis.tools.builtin.time_tool import TimeTool
 from jarvis.tools.schema_validation import validate_arguments
 
@@ -46,11 +47,12 @@ def completion_url(base_url: str) -> str:
     return base_url.rstrip("/") + "/chat/completions"
 
 
-def request_body(model: str, tools: dict) -> dict:
+def request_body(model: str, tools: dict, reasoning_effort: str = "") -> dict:
     spec = execute_tool_spec(tools)
     name = spec["name"]
     return {
         "model": model,
+        **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
         "messages": [{"role": "user", "content": f"What time is it in Tokyo? Use the time tool with request_id {REQUEST_ID}."}],
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -95,7 +97,7 @@ def measure(opener, request: Request, tools: dict) -> dict:
                     has_token |= bool(names[-1] or arguments[-1])
                 if first_token is None and has_token:
                     first_token = elapsed
-                if choice.get("finish_reason") == "tool_calls" and len(calls) == 1:
+                if choice.get("finish_reason") in ("stop", "tool_calls") and len(calls) == 1:
                     names, arguments = next(iter(calls.values()))
                     args = json.loads("".join(arguments))
                     if ("".join(names) == "jarvis_execute" and isinstance(args, dict)
@@ -114,6 +116,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", required=True, help="API base URL, including any /v1 prefix")
     parser.add_argument("--model", required=True, help="Model identifier at that API")
+    parser.add_argument("--reasoning-effort", choices=API_REASONING_EFFORTS, default="",
+                        help="Reasoning effort, omitted for the provider default")
     parser.add_argument("--key-file", required=True, type=Path, help="File containing only the API key")
     parser.add_argument("--requests", type=int, choices=range(1, MAX_REQUESTS + 1), default=3)
     args = parser.parse_args(argv)
@@ -132,7 +136,7 @@ def main(argv=None) -> int:
 
     tool = TimeTool()
     tools = {tool.name: {"description": tool.description, "inputSchema": tool.inputSchema}}
-    body = json.dumps(request_body(args.model, tools)).encode("utf-8")
+    body = json.dumps(request_body(args.model, tools, args.reasoning_effort)).encode("utf-8")
     request = Request(url, data=body, headers={"Authorization": f"Bearer {key}",
                                              "Content-Type": "application/json",
                                              "Accept": "text/event-stream"})
@@ -146,7 +150,8 @@ def main(argv=None) -> int:
             return 1
     timings = {key: statistics.median(sample[key] for sample in samples)
                for key in ("first_token_seconds", "complete_tool_seconds")}
-    print("⏱ " + json.dumps({"requests": len(samples), "median": timings, "samples": samples}, ensure_ascii=True))
+    print("⏱ " + json.dumps({"requests": len(samples), "reasoning_effort": args.reasoning_effort or "default",
+                               "median": timings, "samples": samples}, ensure_ascii=True))
     return 0
 
 

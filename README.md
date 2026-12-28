@@ -252,7 +252,9 @@ The tray shows which mode is active, and the orb and chat window show a small ba
 
 **API mode sends requests to your chosen provider. The provider bills you separately from a ChatGPT or Claude plan.** It receives accepted requests, permitted context, attachments and the results of tools it calls. Speech recognition stays on your PC. Fast commands still run locally.
 
-1. In **Settings → API Replies**, enable **Allow API Replies**. Enter a display name, the base address including any `/v1` prefix, the model identifier and a key. Choose an OpenAI-compatible Chat Completions service with streaming and tool calling. Remote addresses require HTTPS.
+**Review existing sharing permissions before enabling API replies.** If you already share your calendar, email, documents, activity log or smart home with Codex or Claude, those switches also let your chosen provider access the same sources in API mode.
+
+1. In **Settings → API Replies**, enable **Allow API Replies**. Enter a display name, the base address including any `/v1` prefix, the model identifier and a key. Choose an OpenAI-compatible Chat Completions service with streaming and tool calling. Remote addresses require HTTPS. Leave **Reasoning Effort** at **Provider default** unless your model supports a specific level.
 2. Review the sharing switches, save and restart Jarvis. Windows Credential Manager holds the key for that address. Enter it again if you change the address.
 3. Say "use API mode" or choose **API** in the tray or chat. The log viewer shows the token counts the provider reports. Say "go local" to disconnect.
 

@@ -185,7 +185,7 @@ def test_an_echoed_key_never_reaches_the_reply(provider, api):
 
 
 def test_eval_profile_uses_the_selected_model_and_an_inert_executor(provider, tmp_path):
-    from evals.codex_runner import run_all
+    from evals.codex_runner import main
 
     def mute(model):
         model.execute("systemVolume", {"action": "mute"})
@@ -194,8 +194,13 @@ def test_eval_profile_uses_the_selected_model_and_an_inert_executor(provider, tm
     key = tmp_path / "synthetic"
     key.write_text(FAKE_KEY)
     assert keys.remove_key()
-    report = run_all("api", ["bridge_answer_after_tool"], api=(provider.url, "eval-model", key))
+    path = tmp_path / "report.json"
+    assert main(["--mode", "api", "--base-url", provider.url, "--model", "eval-model",
+                 "--key-file", str(key), "--only", "bridge_answer_after_tool",
+                 "--reasoning-effort", "low", "--out", str(path)]) == 0
+    report = json.loads(path.read_text(encoding="utf8"))
     assert report["summary"]["passed"] == 1 and provider.bodies[0]["model"] == "eval-model"
+    assert all(body["reasoning_effort"] == "low" for body in provider.bodies)
     assert FAKE_KEY not in str(report)
 
 
@@ -287,6 +292,11 @@ def test_untrusted_certificate_gets_no_request_then_trusted_tls_reuses_socket(tm
         monkeypatch.setattr(ssl, "create_default_context", lambda: trusted)
         assert ask().kind == "reply" and ask().kind == "reply"
         assert len(set(server.ports)) == 1
+        server.fault = "idle_close"
+        assert ask().kind == "reply" and server.disconnected.wait(1)
+        server.fault = None
+        assert ask().kind == "reply"
+        assert len(server.ports) == 4 and server.ports[-1] != server.ports[-2]
     finally:
         service.close()
         server.stop()
@@ -373,8 +383,118 @@ def test_chunked_sse_can_share_the_connection_between_turns(provider, api):
 
 
 def test_usage_survives_a_completed_stream_without_a_valid_answer(provider, api, capsys):
-    provider.script = lambda model: setattr(model, "content", "incomplete")
+    provider.script = lambda model: setattr(model, "content", '{"status":')
     result = api().ask()
     out = capsys.readouterr().out
     assert result.reason == "no_answer"
     assert "prompt_tokens=12" in out and "completion_tokens=7" in out
+
+
+@pytest.mark.parametrize("effort", ["", "none", "minimal", "low", "medium", "high"])
+def test_effort_applies_to_each_round_only_when_selected(provider, api, effort):
+    provider.script = lambda model: model.execute("one", {})
+    assert api(api_reasoning_effort=effort).ask().kind == "reply"
+    for body in provider.bodies:
+        assert "response_format" not in body
+        if effort:
+            assert body["reasoning_effort"] == effort
+        else:
+            assert "reasoning_effort" not in body
+
+
+def test_rejected_request_explains_what_to_check(provider, api):
+    provider.status = 400
+    result = api().ask()
+    assert all(term in result.text.lower() for term in ("model", "tool", "reasoning effort"))
+
+
+@pytest.mark.parametrize("text", [
+    "  Done.  ", '```json\n{"status":"completed","reply":"Done."}\n```',
+    '```\n{"status":"completed","reply":"Done."}\n```', "```text\nDone.\n```",
+])
+def test_compatible_final_answers_after_an_action(provider, api, text):
+    def script(model):
+        model.execute("one", {})
+        model.content = text
+    provider.script = script
+    bridge = api()
+    assert bridge.ask().text == "Done."
+    assert len(bridge.executor.calls) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "  ", '{"status":[],"reply":"Done."}', '{"reply":', '["Done."]', '{"status":"completed"}', '```json\n{"reply":"Done."',
+    '```json\n{"reply":\n```', '```\n```\nDone.\n```\n```', '"status":"completed","reply":"Done."}',
+])
+def test_invalid_answer_objects_are_never_read_as_plain_text(provider, api, text):
+    provider.script = lambda model: setattr(model, "content", text)
+    assert api().ask().kind == "error"
+
+
+@pytest.mark.parametrize("finish", ["tool_calls", "length", "content_filter", None])
+def test_plain_answer_requires_stop(provider, api, finish):
+    def script(model):
+        model.answer_finish = finish
+        model.content = "Done."
+    provider.script = script
+    assert api().ask().kind == "error"
+
+
+def test_plain_answers_are_redacted_and_bounded(provider, api):
+    from jarvis.bridge.broker import BrokerLimits
+    limit = BrokerLimits().max_reply_chars
+    provider.script = lambda model: setattr(model, "content", "abc@example.org " + "a" * limit + "omitted")
+    result = api().ask()
+    assert result.kind == "reply" and "abc@example.org" not in result.text and "omitted" not in result.text
+
+
+def test_plain_answer_cannot_override_an_uncertain_outcome(provider, api):
+    from jarvis.tools.types import ToolExecutionResult
+    bridge = api()
+    report = "Check whether the action completed."
+    bridge.executor.next = ToolExecutionResult(False, report, outcome_unknown=True)
+
+    def script(model):
+        model.execute("one", {})
+        model.content = "Done."
+    provider.script = script
+    assert bridge.ask().text == report
+
+
+@pytest.mark.parametrize("finish", ["stop", "tool_calls", "length", "content_filter", None])
+def test_only_successful_finish_reasons_authorise_complete_calls(provider, api, finish):
+    def script(model):
+        model.execute("one", {})
+        model.execute("two", {})
+        model.finish = finish
+    provider.script = script
+    bridge = api()
+    result = bridge.ask()
+    if finish in ("stop", "tool_calls"):
+        assert result.kind == "reply" and len(bridge.executor.calls) == 2
+    else:
+        assert result.kind == "error" and not bridge.executor.calls
+
+
+@pytest.mark.parametrize("field", ["id", "name", "arguments"])
+def test_stop_cannot_authorise_a_partly_valid_batch(provider, api, field):
+    def script(model):
+        model.execute("one", {})
+        model.execute("two", {})
+        model.finish = "stop"
+        call = model.calls[-1]
+        if field == "id":
+            call[field] = " "
+        else:
+            call["function"][field] = ""
+    provider.script = script
+    bridge = api()
+    assert bridge.ask().kind == "error" and not bridge.executor.calls
+
+
+@pytest.mark.parametrize("placeholder", ["x", "ollama", "a" * 15, "a" * 16], ids=["letter", "word", "15", "16"])
+def test_only_long_key_matches_block_a_reply(provider, api, placeholder):
+    provider.expected_key = placeholder
+    assert keys.store_key(provider.url, placeholder)
+    provider.script = lambda model: model.answer("completed", "Test " + placeholder)
+    assert api().ask().kind == ("reply" if len(placeholder) < 16 else "error")
