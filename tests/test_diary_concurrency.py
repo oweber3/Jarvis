@@ -112,10 +112,13 @@ def test_viewer_deletion_waits_for_inflight_writer(tmp_path, mock_config, monkey
 
 
 def test_completed_batch_survives_abrupt_process_exit(tmp_path, mock_config, monkeypatch):
+    import os
     import subprocess
     import sys
 
     path = str(tmp_path / "interrupted.db")
+    # A child process has only its own import path, wherever this one found Jarvis.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
     child = """
 import os
 import sys
@@ -129,7 +132,7 @@ conv.update_daily_conversation_summary(
     db, ["turn"] * (conv.DIARY_BATCH_CHUNKS + 1), SimpleNamespace(embedding_model=""),
     on_batch_stored=lambda count: os._exit(42))
 """
-    assert subprocess.run([sys.executable, "-c", child, path], timeout=20).returncode == 42
+    assert subprocess.run([sys.executable, "-c", child, path], env=env, timeout=20).returncode == 42
     db = Database(path)
     try:
         assert db.get_all_conversation_summaries()[0]["summary"] == "Committed"
