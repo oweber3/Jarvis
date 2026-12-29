@@ -1,5 +1,5 @@
 """Add, list, test and remove calendars from a terminal: ``python -m jarvis.agenda setup | list | test [name] |
-remove <name>``. Settings > Calendar & Email does the same without a terminal.
+remove <name>``. Settings > Connections > Calendar and email does the same without a terminal.
 
 Microsoft and Google accounts sign in in the browser. Secret addresses are typed hidden. Both go straight to
 the credential store and are never printed or written to ``config.json``. Adding a calendar turns the

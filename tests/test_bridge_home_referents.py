@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from jarvis.bridge.adapter import build_desktop_context
-from jarvis.bridge.settings import BridgeSettings
+from jarvis.bridge.settings import bridge_settings
 from jarvis.memory.desktop_referents import get_desktop_referents
 
 
@@ -19,17 +19,17 @@ def referents():
 
 
 def shared_devices(cfg):
-    desktop = build_desktop_context(cfg, BridgeSettings(share_desktop_referents=True), "voice")
+    desktop = build_desktop_context(cfg, bridge_settings(cfg, "codex"), "voice")
     return {entry.get("device") for entry in desktop.get("other_referents", [])}
 
 
 @pytest.mark.unit
 def test_home_devices_stay_local_while_smart_home_is_not_shared(referents):
-    cfg = SimpleNamespace(dialogue_memory_timeout=300, smarthome_enabled=True, smarthome_share_with_cloud=False)
+    cfg = SimpleNamespace(dialogue_memory_timeout=300, smarthome_enabled=True, codex_share_smarthome=False)
     assert shared_devices(cfg) == {"tv"}
 
 
 @pytest.mark.unit
 def test_home_devices_are_shared_with_the_switch_on(referents):
-    cfg = SimpleNamespace(dialogue_memory_timeout=300, smarthome_enabled=True, smarthome_share_with_cloud=True)
+    cfg = SimpleNamespace(dialogue_memory_timeout=300, smarthome_enabled=True, codex_share_smarthome=True)
     assert shared_devices(cfg) == {"tv", "ha:lock.front_door"}

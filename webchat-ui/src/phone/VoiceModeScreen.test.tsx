@@ -53,6 +53,13 @@ describe("the voice mode screen", () => {
     )
   })
 
+  it("has a transparent voice button with no heading painted over it", () => {
+    const html = render()
+    expect(html).not.toContain("J.A.R.V.I.S.")
+    expect(tagWith(html, 'aria-label="Stop and send"')).toContain("bg-transparent")
+    expect(html).toContain("listening")
+  })
+
   it("lets the owner tap the orb to talk, send or interrupt", () => {
     expect(render({ view: { phase: "idle", message: null, conversation: true } })).toContain('aria-label="Talk to Jarvis"')
     expect(render()).toContain('aria-label="Stop and send"')

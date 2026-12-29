@@ -84,7 +84,7 @@ class TestRoundTrip:
         assert {t["name"] for t in started["dynamicTools"]} == set(BRIDGE_TOOLS)
         assert started["config"] == {"mcp_servers.personal.enabled": False, "plugins.p@m.enabled": False}
         assert server.params_of("turn/start")[0]["effort"] == "low"
-        assert server.params_of("thread/unsubscribe")[0]["threadId"] == server.turns[0].thread_id
+        assert wait_for(lambda: server.turns[0].thread_id in server.unsubscribed)
 
     def test_a_codex_config_change_between_requests_is_followed(self):
         service, server, _, _ = build(scripted(("answer", "completed", "ok")))
@@ -476,7 +476,7 @@ class TestCancellationAndDeadline:
         service, server, executor, _ = build(lambda model: None, cfg=make_cfg(codex_timeout_sec=0.5))
         out = run(service)
         assert out.kind == "error" and out.reason == "timeout"
-        assert server.params_of("turn/interrupt")
+        assert wait_for(lambda: server.params_of("turn/interrupt"))
         assert executor.calls == []
 
     def test_stale_calls_from_an_abandoned_turn_are_refused_by_the_next_request(self):
@@ -558,7 +558,7 @@ class TestSpareThread:
         run(service)
         first, second = _turn_threads(server)
         assert second == ready[0] and second != first
-        assert first in server.unsubscribed and second in server.unsubscribed
+        assert wait_for(lambda: first in server.unsubscribed and second in server.unsubscribed)
 
     def test_a_thread_started_before_a_codex_config_change_is_not_used(self):
         service, server, _, _ = build(scripted(("answer", "completed", "ok")))
@@ -632,7 +632,7 @@ class TestNoCarryOver:
         assert "thread/resume" not in server.methods() and "thread/fork" not in server.methods()
         assert "context" not in script.payloads[1][0]
         assert "4721" not in str(script.payloads[1])
-        assert len(server.params_of("thread/unsubscribe")) == 2
+        assert wait_for(lambda: len(server.params_of("thread/unsubscribe")) == 2)
 
 
 @pytest.mark.unit

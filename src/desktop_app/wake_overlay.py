@@ -32,16 +32,13 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QWidget
 
-from desktop_app.orb_widget import (  # the orb's colour and easing helpers keep both visuals one look
+from desktop_app.orb_light import OrbState, _approach, _clamp01, synthetic_speech_level
+from desktop_app.orb_widget import (
     AudioLevelSource,
-    OrbState,
-    _approach,
-    _clamp01,
     _with_alpha,
     orb_state_for,
     shared_voice_level,
     state_colours,
-    synthetic_speech_level,
 )
 from desktop_app.themes import ORB_PALETTE
 from jarvis.debug import debug_log

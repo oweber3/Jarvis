@@ -1,12 +1,9 @@
 import { ThreadListPrimitive, useAuiState } from "@assistant-ui/react"
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderPlusIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react"
-import { ConfirmDialog } from "@/components/ConfirmDialog"
-import { JarvisMark } from "@/components/JarvisMark"
 import { ThreadListItem, ThreadListNew } from "@/components/thread-list.aui"
 import { TooltipIconButton } from "@/components/tooltip-icon-button"
 import { Input } from "@/components/ui/input"
-import { CONFIRM_WORD } from "@/confirm"
 import { cn } from "@/lib/utils"
 import { chatTitle } from "@/conversion"
 import { MIN_SEARCH_CHARS, useMessageSearch } from "@/hooks/use-message-search"
@@ -38,9 +35,7 @@ function writeCollapsed(ids: Set<string>) {
   }
 }
 
-// `canClearAll` is off in the phone app: deleting everything is a desktop action. In the phone's drawer
-// (`inDrawer`) the drawer has its own heading and there is no keyboard, so the mark and the key hints go.
-export const ProjectsSidebar: FC<{ canClearAll?: boolean; inDrawer?: boolean }> = ({ canClearAll = true, inDrawer = false }) => {
+export const ProjectsSidebar: FC<{ footer?: ReactNode }> = ({ footer }) => {
   const { library, actions } = useJarvis()
   const threadIds = useAuiState((s) => s.threads.threadIds)
   const [query, setQuery] = useState("")
@@ -65,20 +60,13 @@ export const ProjectsSidebar: FC<{ canClearAll?: boolean; inDrawer?: boolean }> 
 
   return (
     <nav aria-label="Chats and projects" className="flex h-full min-h-0 flex-col gap-2 p-2.5">
-      {!inDrawer && (
-        <div className="flex h-9 items-center gap-2 px-1.5">
-          <JarvisMark className="size-6" />
-          <span className="text-[15px] font-semibold tracking-tight">Jarvis</span>
-        </div>
-      )}
       <ThreadListPrimitive.Root className="flex flex-col gap-1">
         <ThreadListNew
-          className="border-primary/25 bg-primary/10 hover:bg-primary/15 data-active:bg-primary/10 h-9 border font-medium"
+          className={footer ? "h-9 font-medium" : "border-primary/25 bg-primary/10 hover:bg-primary/15 data-active:bg-primary/10 h-9 border font-medium"}
           aria-keyshortcuts="Control+N"
         >
           <PlusIcon className="size-4 shrink-0" aria-hidden />
           <span className="whitespace-nowrap">New chat</span>
-          {!inDrawer && <kbd className="text-muted-foreground ms-auto font-sans text-[11px] font-normal">Ctrl N</kbd>}
         </ThreadListNew>
       </ThreadListPrimitive.Root>
 
@@ -97,7 +85,7 @@ export const ProjectsSidebar: FC<{ canClearAll?: boolean; inDrawer?: boolean }> 
             else event.currentTarget.blur()
           }}
           aria-label="Search chats"
-          placeholder="Search chats and messages"
+          placeholder={footer ? "Search chats" : "Search chats and messages"}
           title="Search chats and messages (Ctrl+K)"
           aria-keyshortcuts="Control+K"
           className="bg-background/60 h-9 rounded-lg ps-8 text-sm"
@@ -168,48 +156,9 @@ export const ProjectsSidebar: FC<{ canClearAll?: boolean; inDrawer?: boolean }> 
             New project
           </button>
         )}
-        {canClearAll ? <DeleteEverything /> : null}
+        {footer}
       </div>
     </nav>
-  )
-}
-
-// Wipes every chat and project. Deliberately plain and a long way from "New chat", and it asks twice:
-// a dialog that spells out what goes, and a word to type.
-const DeleteEverything: FC = () => {
-  const { library, actions } = useJarvis()
-  const [open, setOpen] = useState(false)
-  const chats = library.chats.length
-  const projects = library.projects.length
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:text-destructive flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-sm transition-colors"
-      >
-        <Trash2Icon className="size-4" />
-        Delete everything
-      </button>
-      <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title="Delete everything?"
-        description={
-          <>
-            <p>
-              This deletes all {chats} {chats === 1 ? "chat" : "chats"}
-              {projects > 0 ? ` and ${projects} ${projects === 1 ? "project" : "projects"}` : ""}, with every message in
-              them, and empties the current conversation. This cannot be undone.
-            </p>
-            <p>Jarvis's diary of past conversations is kept.</p>
-          </>
-        }
-        confirmLabel="Delete everything"
-        requireWord={CONFIRM_WORD}
-        onConfirm={() => actions.clearHistory()}
-      />
-    </>
   )
 }
 

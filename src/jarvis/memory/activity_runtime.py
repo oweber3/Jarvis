@@ -166,23 +166,6 @@ def set_paused(paused: bool, *, persist: bool = True) -> bool:
     return bool(paused)
 
 
-# Set when the user switches cloud sharing off while Jarvis runs; switching it on waits for a restart.
-_sharing_stopped = False
-
-
-def stop_cloud_sharing() -> None:
-    """Withhold the activity log from Codex and Claude from now on, before the saved setting is reloaded."""
-    global _sharing_stopped
-    _sharing_stopped = True
-    print("🔒 Activity log no longer shared with Codex or Claude", flush=True)
-    debug_log("activity log cloud sharing stopped", "activity")
-
-
-def shared_with_cloud(cfg: Any) -> bool:
-    """Whether Codex and Claude may read the activity log: only a real ``True``, and not stopped since."""
-    return getattr(cfg, "activity_log_share_with_cloud", False) is True and not _sharing_stopped
-
-
 def delete_history(cfg: Any = None) -> int:
     """Delete every recorded session. Works whether or not recording is running."""
     service = _service

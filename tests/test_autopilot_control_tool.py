@@ -7,6 +7,7 @@ import pytest
 
 from jarvis.autopilot import protocol, session as sessions
 from tests.test_autopilot_session import Overlay, rig, show  # noqa: F401 - the fixture and its helpers
+from tests.judge_helpers import settle_judge
 from tests.test_hot_window_input import _accepted_query, _create_listener, _install_intent_judge, _make_judgment
 
 TOOL = "autopilotControl"
@@ -136,6 +137,7 @@ def hear(listener, text):
     listener._transcript_buffer.add(text, now - 0.6, now - 0.1, 0.01, False)
     listener._process_transcript(text, 0.01, now - 0.6, now - 0.1, captured_during_tts=False,
                                  captured_tts_start_time=listener.echo_detector._tts_start_time)
+    settle_judge(listener)
 
 
 @pytest.fixture
@@ -331,7 +333,7 @@ def test_text_the_daemon_prints_cannot_pass_for_an_event(monkeypatch):
         daemon_process=process, is_listening=False, _autopilot_key="k3y", _confirm_relay=None,
         _autopilot_signals=SimpleNamespace(event=SimpleNamespace(emit=seen.append)),
         _on_reply_mode_ipc_line=lambda line: None, log_signals=SimpleNamespace(new_log=MagicMock()))
-    app.JarvisSystemTray._read_daemon_logs(tray)
+    app.JarvisSystemTray._read_daemon_logs(tray, process, None)
     assert seen == [{**close, "session": 2}, None]
 
 

@@ -23,8 +23,8 @@ def test_speaker_verification_offers_off_soft_and_strict_with_off_as_default():
 
 def test_barge_in_is_a_listening_toggle():
     field = _field("barge_in_enabled")
-    assert field.field_type == "bool" and field.category == "listening"
-    assert _field("speaker_verification").category == "listening"
+    assert field.field_type == "bool" and field.category == "voice"
+    assert _field("speaker_verification").category == "voice"
 
 
 @pytest.fixture

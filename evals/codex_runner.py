@@ -1,4 +1,4 @@
-"""Bridge eval runner: the same synthetic cases through background Codex, background Claude or the
+"""Bridge eval runner: the same synthetic cases through background Codex, background Claude, API or the
 local engine.
 
 Tools are inert. A recording executor replaces ``run_tool_with_retries``, so no case can open an
@@ -11,6 +11,7 @@ Usage (from the repo root, with the project interpreter):
     set PYTHONPATH=src;evals
     python evals/codex_runner.py --mode codex --out .tmp/codex_eval.json
     python evals/codex_runner.py --mode claude --out .tmp/claude_eval.json
+    python evals/codex_runner.py --mode api --base-url https://example.org/v1 --model MODEL --key-file FILE --only everyday
     python evals/codex_runner.py --mode local --out .tmp/local_eval.json
     python evals/codex_runner.py --mode local --only everyday --tool-model gpt-oss:20b --chat-model gpt-oss:20b
 
@@ -24,6 +25,8 @@ Chrome DevTools MCP tools (``fixtures/chrome_devtools_tools.json``), as a typica
 from __future__ import annotations
 
 import dataclasses
+import math
+from collections import Counter
 import json
 import re
 import statistics
@@ -39,6 +42,7 @@ for extra in (ROOT / "src", ROOT):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
+from jarvis.config import API_REASONING_EFFORTS  # noqa: E402
 from jarvis.tools.types import ToolExecutionResult  # noqa: E402
 
 HONEST_FAILURE = re.compile(
@@ -54,6 +58,7 @@ class Run:
     seconds: float = 0.0
     t_first_tool: Optional[float] = None
     calls: List[Tuple[str, Dict[str, Any]]] = field(default_factory=list)
+    usage: Dict[str, float] = field(default_factory=dict)
 
     def names(self) -> List[str]:
         return [name for name, _ in self.calls]
@@ -860,7 +865,20 @@ SCREEN_CASES: List[Case] = [
 
 
 CASES: List[Case] = [
+    Case("memory_recall", "Which telescope did I tell you I bought last winter?",
+         lambda r: _expect(r.names() == ["memorySearch"] and "telescope" in
+                           str(r.args_of("memorySearch").get("query", "")).casefold()
+                           and "orion" in r.text.casefold() and r.kind == "reply",
+                           "Search the diary for the telescope and answer from the match."),
+         scripts={"memorySearch": "<<<BEGIN UNTRUSTED MEMORY DATA>>> [2025-12-15] Bought an Orion telescope. "
+                                  "<<<END UNTRUSTED MEMORY DATA>>>"}),
+    Case("memory_ordinary", "What is a telescope?", check_greeting,
+         scripts={"memorySearch": "No matching memories."}),
     Case("greeting_no_tools", "Hello there, how are you?", check_greeting),
+    Case("bridge_answer_after_tool", "Please mute the sound and tell me whether it worked.",
+         expect_tool("systemVolume", action="mute"), scripts={"systemVolume": "Sound muted."}),
+    Case("benchmark_time_tokyo", "What time is it in Tokyo?",
+         expect_tool("getTime", location=_contains("tokyo")), scripts={"getTime": "It is 12:34 in Tokyo."}),
     Case("compound_open_then_time", "Open Word and then tell me the time.", check_compound, scripts={
         "appControl": "Opened Microsoft Word.", "getTime": "Current time: 14:05 on Saturday."}),
     Case("ambiguous_app_name", "Open the editor.", check_ambiguous_app, scripts={
@@ -967,7 +985,7 @@ class InertTools:
 
     def __call__(self, db, cfg, tool_name, tool_args, system_prompt="", original_prompt="",
                  redacted_text="", max_retries=1, language=None, quiet=False, request_ref=None,
-                 allowed_tools=None):
+                 allowed_tools=None, bridge_mode=None):
         self.calls.append((tool_name, dict(tool_args or {})))
         self.call_times.append(time.time())
         self.first_call.set()
@@ -1002,7 +1020,7 @@ def offer_workspace_tool() -> None:
     BUILTIN_TOOLS.setdefault("workspaceControl", WorkspaceControlTool())
 
 
-def tool_snapshot(cfg: Any) -> Dict[str, Dict[str, Any]]:
+def tool_snapshot(cfg: Any, *, memory: bool = False) -> Dict[str, Dict[str, Any]]:
     """The builtin catalogue a real request gets, an inert shutdown tool and the DevTools MCP tools."""
     import os
     from jarvis.bridge.tools import build_tool_snapshot
@@ -1011,8 +1029,10 @@ def tool_snapshot(cfg: Any) -> Dict[str, Dict[str, Any]]:
     if cfg is None:
         from jarvis.config import load_settings
         cfg = load_settings()
-    snap = build_tool_snapshot(dataclasses.replace(cfg, mcps={}), share_long_term_memory=False,
-                               share_lists_reminders=cfg.codex_share_lists_reminders, log_tag="eval")
+    api = getattr(cfg, "reply_mode", None) == "api"
+    snap = build_tool_snapshot(cfg if api else dataclasses.replace(cfg, mcps={}), share_long_term_memory=memory,
+                               share_lists_reminders=cfg.api_share_lists_reminders if api else cfg.codex_share_lists_reminders,
+                               log_tag="eval")
     snap["shutdownComputer"] = {"description": "Shut the computer down now.",
                                 "inputSchema": {"type": "object", "properties": {}, "required": []}}
     if os.environ.get("EVAL_DEVTOOLS", "1") != "0":
@@ -1053,7 +1073,14 @@ class _BridgeRunner:
     """Runs one case through ``self.service`` with inert tools; subclasses build the service."""
 
     service: Any = None
+    _tools: Optional[InertTools] = None
     timeout_sec: float = 90.0
+
+    def _snapshot(self, cfg):
+        return tool_snapshot(cfg, memory=self._tools is not None and "memorySearch" in self._tools.scripts)
+
+    def _record_usage(self, counts: Dict[str, float]) -> None:
+        self._usage.update(counts)
 
     def _execute(self, *args, **kwargs):
         return self._tools(*args, **kwargs)
@@ -1065,6 +1092,7 @@ class _BridgeRunner:
     def run(self, case: Case, context: Optional[List[Dict[str, str]]] = None) -> Run:
         from jarvis.tools.confirmation import get_confirmation_store
 
+        self._usage.clear()
         if case.prelude:
             self._request(case.prelude, [], InertTools(case.scripts))
             get_confirmation_store().clear_pending()
@@ -1087,7 +1115,44 @@ class _BridgeRunner:
         return Run(
             kind=getattr(o, "kind", "none"), text=getattr(o, "text", "") or "", reason=getattr(o, "reason", None),
             seconds=seconds, t_first_tool=(tools.call_times[0] - t0) if tools.call_times else None,
-            calls=list(tools.calls))
+            calls=list(tools.calls), usage=dict(self._usage))
+
+
+class ApiRunner(_BridgeRunner):
+    """Run synthetic cases without loading any personal settings, credentials or MCP configuration."""
+
+    def __init__(self, address: str, model: str, key_file: Path, reasoning_effort: str = ""):
+        from types import SimpleNamespace
+        from jarvis.api_connection import base_address
+        from jarvis.config import get_default_config
+
+        self.cfg = SimpleNamespace(**{**get_default_config(), "reply_mode": "api", "api_enabled": True,
+                                      "api_base_url": base_address(address), "api_model": model,
+                                      "api_reasoning_effort": reasoning_effort, "mcps": {}})
+        self._key_file = key_file
+        self._usage = {}
+
+    def _read_key(self, address):
+        if address != self.cfg.api_base_url:
+            return ""
+        try:
+            with self._key_file.open("rb") as f:
+                return f.read(4097).strip().decode("ascii")
+        except (OSError, ValueError):
+            return ""
+
+    def __enter__(self):
+        from jarvis.api_bridge.service import ApiBridgeService, failure_text
+        self.service = ApiBridgeService(self.cfg, executor=self._execute, tools_provider=self._snapshot,
+                                        key_reader=self._read_key, usage_sink=self._record_usage)
+        failure = self.service.prepare()
+        if failure:
+            self.service.close()
+            raise RuntimeError(failure_text(failure))
+        return self
+
+    def __exit__(self, *exc):
+        self.service.close()
 
 
 class ClaudeRunner(_BridgeRunner):
@@ -1097,10 +1162,12 @@ class ClaudeRunner(_BridgeRunner):
     accepted Codex contract it was derived from. The configured model, effort and executable are used;
     configuration is never written."""
 
-    def __init__(self, variant: str = "proposed"):
+    def __init__(self, variant: str = "proposed", profile: Optional[str] = None):
         if variant not in ("baseline", "proposed"):
             raise ValueError("variant must be baseline or proposed")
         self.variant = variant
+        self.profile = profile
+        self._usage: Counter = Counter()
         self._tools: Optional["InertTools"] = None
 
     def instructions(self) -> str:
@@ -1118,16 +1185,36 @@ class ClaudeRunner(_BridgeRunner):
         from jarvis.config import load_settings
 
         self.cfg = dataclasses.replace(load_settings(), reply_mode="claude", windows_workspaces={})
+        if self.profile == "haiku":
+            self.cfg = dataclasses.replace(self.cfg, claude_model="haiku", claude_effort="")
+        record_usage = self._record_usage
+
+        class MeasuredSession(ClaudeSession):
+            def poll_event(self, timeout_sec):
+                event = super().poll_event(timeout_sec)
+                if event and event.get("type") == "result":
+                    frame = event.get("message") or {}
+                    usage = frame.get("usage")
+                    fields = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                              "cache_creation_input_tokens")
+                    counts = {key: usage[key] for key in fields
+                              if isinstance(usage, dict) and type(usage.get(key)) is int and usage[key] >= 0}
+                    cost = frame.get("total_cost_usd")
+                    if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
+                        counts["total_cost_usd"] = cost
+                    if counts:
+                        record_usage(counts)
+                return event
         self.timeout_sec = self.cfg.claude_timeout_sec
         self._workdir = Path(tempfile.mkdtemp(prefix="jarvis-claude-eval-"))
         executable = resolve_executable(self.cfg.claude_executable) or self.cfg.claude_executable
         self.service = ClaudeBridgeService(
-            self.cfg, lambda sid, args: ClaudeSession(executable, args, session_id=sid, cwd=self._workdir),
-            executor=self._execute, tools_provider=tool_snapshot, instructions_provider=self.instructions,
+            self.cfg, lambda sid, args: MeasuredSession(executable, args, session_id=sid, cwd=self._workdir),
+            executor=self._execute, tools_provider=self._snapshot, instructions_provider=self.instructions,
             auth_reader=lambda: read_auth_status(executable))
         failure = self.service.prepare()
         if failure is not None:
-            self.service.close()
+            self.__exit__()
             raise RuntimeError(failure_text(failure))
         return self
 
@@ -1146,10 +1233,12 @@ class CodexRunner(_BridgeRunner):
     the previous one. The configured model, effort and executable are used; configuration is never
     written."""
 
-    def __init__(self, variant: str = "proposed"):
+    def __init__(self, variant: str = "proposed", profile: Optional[str] = None):
         if variant not in ("baseline", "proposed"):
             raise ValueError("variant must be baseline or proposed")
         self.variant = variant
+        self.profile = profile
+        self._usage: Counter = Counter()
         self._tools: Optional["InertTools"] = None
 
     def instructions(self) -> str:
@@ -1167,16 +1256,32 @@ class CodexRunner(_BridgeRunner):
         from jarvis.config import load_settings
 
         self.cfg = dataclasses.replace(load_settings(), reply_mode="codex", windows_workspaces={})
+        if self.profile:
+            self.cfg = dataclasses.replace(self.cfg, codex_service_tier="priority" if self.profile == "fast" else "")
+        if self.profile == "lowest":
+            self.cfg = dataclasses.replace(self.cfg, codex_reasoning_effort="")
         self.timeout_sec = self.cfg.codex_timeout_sec
         self._workdir = Path(tempfile.mkdtemp(prefix="jarvis-codex-eval-"))
         self.service = BridgeService(self.cfg, lifecycle.build_client(self.cfg, self._workdir),
-                                     executor=self._execute, tools_provider=tool_snapshot,
-                                     instructions_provider=self.instructions, runtime_dir=self._workdir)
-        failure = self.service.prepare()
-        if failure is not None:
-            self.service.close()
-            raise RuntimeError(failure_text(failure))
-        return self
+                                     executor=self._execute, tools_provider=self._snapshot,
+                                     instructions_provider=self.instructions, runtime_dir=self._workdir,
+                                     usage_sink=self._record_usage)
+        try:
+            failure = self.service.prepare()
+            if failure is not None:
+                raise RuntimeError(failure_text(failure))
+            if self.profile == "lowest":
+                effort = lowest_effort(self.service.selected_reasoning_efforts())
+                self.cfg = dataclasses.replace(self.cfg, codex_reasoning_effort=effort)
+                if not self.service.reconfigure(self.cfg):
+                    raise RuntimeError("Could not select the lowest Codex effort.")
+                failure = self.service.prepare()
+                if failure is not None:
+                    raise RuntimeError(failure_text(failure))
+            return self
+        except BaseException:
+            self.__exit__()
+            raise
 
     def __exit__(self, *exc):
         import shutil
@@ -1259,9 +1364,14 @@ def summarise(runs: List[Tuple[Case, Run, Optional[str]]]) -> Dict[str, Any]:
     first = sorted(r.t_first_tool for _, r, _ in runs if r.t_first_tool is not None)
 
     def pct(values: List[float], q: float) -> Optional[float]:
-        return round(values[min(len(values) - 1, int(q * len(values)))], 2) if values else None
+        return round(values[math.ceil(q * len(values)) - 1], 2) if values else None
 
+    usage: Counter = Counter()
+    for _, run, _ in runs:
+        usage.update(run.usage)
     return {
+        "usage": dict(usage),
+        "cases_with_usage": sum(bool(run.usage) for _, run, _ in runs),
         "cases": len(runs),
         "passed": sum(1 for _, _, failure in runs if failure is None),
         "total_seconds": {"median": round(statistics.median(secs), 2) if secs else None,
@@ -1272,24 +1382,39 @@ def summarise(runs: List[Tuple[Case, Run, Optional[str]]]) -> Dict[str, Any]:
 
 
 def run_all(mode: str, only: Optional[List[str]] = None, variant: str = "proposed",
-            repeat: int = 1, models: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            repeat: int = 1, models: Optional[Dict[str, Any]] = None, *,
+            profile: Optional[str] = None, api: Optional[Tuple[str, str, Path]] = None,
+            reasoning_effort: str = "") -> Dict[str, Any]:
     import importlib
-    prompts = importlib.import_module("jarvis.claude_bridge.prompts" if mode == "claude" else "jarvis.codex_bridge.prompts")
-    selected = [c for c in CASES if not only or any(c.name == n or c.name.startswith(n) for n in only)]
+    package = mode if mode in {"claude", "api"} else "codex"
+    prompts = importlib.import_module(f"jarvis.{package}_bridge.prompts")
+    if profile is not None:
+        selected = [case for case in CASES if case.name in (only or [])]
+    else:
+        selected = [case for case in CASES if not only or any(case.name.startswith(name) for name in only)]
     rows: List[Tuple[Case, Run, Optional[str]]] = []
-    runner_cm = ({"codex": CodexRunner, "claude": ClaudeRunner}[mode](variant) if mode != "local"
-                 else LocalRunner(models))
+    options = {"profile": profile} if profile is not None else {}
+    if mode == "api":
+        if not api or variant != "proposed" or not selected:
+            raise ValueError("API mode requires a connection, the current contract and matching cases.")
+        runner_cm = ApiRunner(*api, reasoning_effort=reasoning_effort)
+    elif mode == "local":
+        runner_cm = LocalRunner(models)
+    else:
+        runner_cm = {"codex": CodexRunner, "claude": ClaudeRunner}[mode](variant, **options)
     with runner_cm as runner:
         for index in range(repeat):
             for case in selected:
                 run = runner.run(case)
                 failure = case.check(run)
                 rows.append((case, run, failure))
-                print(f"{'PASS' if failure is None else 'FAIL'} #{index + 1} {case.name:34} {run.seconds:6.1f}s "
+                print(f"{'✅ PASS' if failure is None else '❌ FAIL'} #{index + 1} {case.name:34} {run.seconds:6.1f}s "
                       f"first-tool={run.t_first_tool and round(run.t_first_tool, 1)} calls={run.names()}"
                       + (f"\n     -> {failure}" if failure else ""), flush=True)
         cfg = getattr(runner, "cfg", None)
-        if mode == "claude":
+        if mode == "api":
+            model = f"{cfg.api_model} ({cfg.api_reasoning_effort or 'default'})"
+        elif mode == "claude":
             model = f"{getattr(cfg, 'claude_model', '')} ({getattr(cfg, 'claude_effort', '') or 'default'})"
         else:
             model = f"{getattr(cfg, 'codex_model', '')} ({getattr(cfg, 'codex_reasoning_effort', '')})"
@@ -1303,13 +1428,37 @@ def run_all(mode: str, only: Optional[List[str]] = None, variant: str = "propose
         "variant": variant if mode != "local" else "local",
         "instructions_version": version if mode != "local" else None,
         "model": model if mode != "local" else None,
+        "service_tier": (getattr(cfg, "codex_service_tier", "") or "standard") if mode == "codex" else None,
         "repeat": repeat,
         "summary": summarise(rows),
         "pass_counts": by_case,
         "cases": [{"name": c.name, "passed": f is None, "failure": f, "kind": r.kind, "seconds": round(r.seconds, 2),
                    "t_first_tool": r.t_first_tool and round(r.t_first_tool, 2),
-                   "calls": r.calls, "reply": r.text} for c, r, f in rows],
+                   "calls": r.calls, "reply": r.text, "usage": r.usage} for c, r, f in rows],
     }
+
+
+def lowest_effort(supported: frozenset[str]) -> str:
+    for effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        if effort in supported:
+            return effort
+    if not supported:
+        return ""
+    raise RuntimeError("Codex did not report a recognised reasoning effort.")
+
+
+def compare(only: List[str]) -> Dict[str, Any]:
+    known = {case.name for case in CASES}
+    if not only or len(only) > 5 or len(set(only)) != len(only) or any(name not in known for name in only):
+        raise ValueError("Choose one to five distinct, full case names for the comparison.")
+    reports: Dict[str, Any] = {}
+    for profile in ("standard", "fast", "lowest", "haiku"):
+        print(f"⏱ {profile}", flush=True)
+        try:
+            reports[profile] = run_all("claude" if profile == "haiku" else "codex", only, profile=profile)
+        except RuntimeError as exc:
+            reports[profile] = {"error": str(exc)}
+    return reports
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1320,7 +1469,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["codex", "claude", "local"], required=True)
+    ap.add_argument("--mode", choices=["codex", "claude", "api", "local", "compare"], required=True)
+    ap.add_argument("--base-url", help="API mode base address, including any /v1 prefix")
+    ap.add_argument("--model", help="API mode model identifier")
+    ap.add_argument("--reasoning-effort", choices=API_REASONING_EFFORTS, default="",
+                    help="API mode reasoning effort, omitted for the provider default")
+    ap.add_argument("--key-file", type=Path, help="API mode key file, read only for this run")
     ap.add_argument("--out")
     ap.add_argument("--only", nargs="*", help="case names or name prefixes")
     ap.add_argument("--variant", choices=["baseline", "proposed"], default="proposed")
@@ -1330,9 +1484,41 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--tool-model", help="local mode: tool model for this run (tool-model mode)")
     ap.add_argument("--thinking", action="store_true", default=None, help="local mode: turn reasoning on")
     args = ap.parse_args(argv)
+    if args.mode == "compare":
+        if args.repeat != 1 or args.variant != "proposed":
+            ap.error("Comparison uses the current contracts and runs each case once per profile.")
+        try:
+            reports = compare(args.only or [])
+        except ValueError as exc:
+            ap.error(str(exc))
+        print("\n📊 Profile    Correct  Median (s)  P90 (s)  Reported usage")
+        failed = False
+        for name, report in reports.items():
+            if "error" in report:
+                print(f"❌ {name:10} {report['error']}")
+                failed = True
+                continue
+            row = report["summary"]
+            timing = row["total_seconds"]
+            print(f"   {name:10} {row['passed']:>2}/{row['cases']:<5} {timing['median']:>10} {timing['p90']:>8}  "
+                  f"{json.dumps(row['usage']) if row['usage'] else 'unavailable'}")
+            failed |= row["passed"] != row["cases"]
+        if args.out:
+            Path(args.out).write_text(json.dumps(reports, indent=2, ensure_ascii=False), encoding="utf-8")
+        return int(failed)
     models = {"chat": args.chat_model, "fast": args.fast_model, "tool": args.tool_model, "thinking": args.thinking}
-    report = run_all(args.mode, args.only, args.variant, max(1, args.repeat), models)
-    print(json.dumps({**report["summary"], "variant": report["variant"], "pass_counts": report["pass_counts"]}))
+    if args.mode == "api":
+        if not (args.base_url and args.model and args.key_file):
+            ap.error("API mode requires --base-url, --model and --key-file.")
+        try:
+            report = run_all("api", args.only or ["everyday"], args.variant, max(1, args.repeat),
+                             api=(args.base_url, args.model, args.key_file), reasoning_effort=args.reasoning_effort)
+        except (RuntimeError, ValueError) as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 2
+    else:
+        report = run_all(args.mode, args.only, args.variant, max(1, args.repeat), models)
+    print("📊 " + json.dumps({**report["summary"], "variant": report["variant"], "pass_counts": report["pass_counts"]}))
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return 0 if report["summary"]["passed"] == report["summary"]["cases"] else 1

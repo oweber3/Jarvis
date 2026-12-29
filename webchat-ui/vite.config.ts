@@ -30,7 +30,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss(), ...(phone ? [phoneIndex()] : [])],
     resolve: { alias: { "@": path.resolve(root, "src") } },
-    publicDir: phone ? path.resolve(root, "public-phone") : false,
+    publicDir: phone ? path.resolve(root, "public-phone") : path.resolve(root, "public-web"),
     build: {
       outDir: path.resolve(root, phone ? "../src/jarvis/remote/static" : "../src/jarvis/webchat/static"),
       emptyOutDir: true,

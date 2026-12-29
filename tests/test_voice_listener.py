@@ -380,61 +380,25 @@ class TestWindowsCudaDetection:
         assert "Missing: cuBLAS, cuDNN" in out
 
 
-class TestLargeV3TurboFallback:
-    """Tests for large-v3-turbo runtime fallback when faster-whisper is too old."""
+def test_turbo_loads_pinned_local_snapshot(tmp_path, monkeypatch):
+    from jarvis.listening import listener
+    import re
 
-    def test_turbo_falls_back_to_medium_when_unsupported(self, capsys):
-        """large-v3-turbo config falls back to medium when faster-whisper < 1.1.0."""
-        mock_whisper_model = MagicMock()
+    def download(repo_id, revision, **kwargs):
+        assert repo_id == "deepdml/faster-whisper-large-v3-turbo-ct2"
+        assert re.fullmatch("[0-9a-f]{40}", revision)
+        return str(tmp_path)
 
-        with patch("jarvis.listening.listener.sys") as mock_sys:
-            mock_sys.platform = "linux"
-            with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
-                    with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
-                        with patch("jarvis.listening.listener.sd") as mock_sd:
-                            with patch("jarvis.listening.listener._is_faster_whisper_turbo_supported", return_value=False):
-                                mock_sd.query_devices.return_value = [{"name": "Test Mic", "max_input_channels": 1}]
-                                mock_sd.InputStream.side_effect = Exception("Stop test here")
-
-                                from jarvis.listening.listener import VoiceListener
-
-                                mock_cfg = _create_mock_config(whisper_model="large-v3-turbo")
-                                listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
-                                listener.run()
-
-                                # Should load medium instead of large-v3-turbo
-                                mock_class.assert_called_once()
-                                assert mock_class.call_args[0][0] == "medium"
-
-        captured = capsys.readouterr()
-        assert "large-v3-turbo is not supported" in captured.out
-        assert "using medium instead" in captured.out
-        assert "Whisper settings" in captured.out
-
-    def test_turbo_kept_when_faster_whisper_supports_it(self):
-        """large-v3-turbo config is kept when faster-whisper >= 1.1.0."""
-        mock_whisper_model = MagicMock()
-
-        with patch("jarvis.listening.listener.sys") as mock_sys:
-            mock_sys.platform = "linux"
-            with patch("jarvis.listening.listener.FASTER_WHISPER_AVAILABLE", True):
-                with patch("jarvis.listening.listener.MLX_WHISPER_AVAILABLE", False):
-                    with patch("jarvis.listening.listener.WhisperModel", return_value=mock_whisper_model) as mock_class:
-                        with patch("jarvis.listening.listener.sd") as mock_sd:
-                            with patch("jarvis.listening.listener._is_faster_whisper_turbo_supported", return_value=True):
-                                mock_sd.query_devices.return_value = [{"name": "Test Mic", "max_input_channels": 1}]
-                                mock_sd.InputStream.side_effect = Exception("Stop test here")
-
-                                from jarvis.listening.listener import VoiceListener
-
-                                mock_cfg = _create_mock_config(whisper_model="large-v3-turbo")
-                                listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
-                                listener.run()
-
-                                # Should keep large-v3-turbo
-                                mock_class.assert_called_once()
-                                assert mock_class.call_args[0][0] == "large-v3-turbo"
+    monkeypatch.setattr("huggingface_hub.snapshot_download", download)
+    cfg = _create_mock_config(whisper_model="large-v3-turbo", whisper_device="cpu")
+    voice = listener.VoiceListener(MagicMock(), cfg, MagicMock(), MagicMock())
+    with patch.object(listener, "sd") as sd, patch.object(listener, "FASTER_WHISPER_AVAILABLE", True), \
+            patch.object(listener, "WhisperModel") as model, patch.object(voice, "_start_llm_warmup", return_value=[]):
+        sd.query_devices.return_value = [{"name": "Test Mic", "max_input_channels": 1}]
+        sd.InputStream.side_effect = Exception("Stop test here")
+        with patch.object(listener, "sys", platform="linux"):
+            voice.run()
+        assert model.call_args.args[0] == str(tmp_path)
 
 
 class TestRepetitiveHallucinationDetection:

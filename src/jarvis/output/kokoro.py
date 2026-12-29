@@ -306,13 +306,14 @@ class KokoroVoice:
         if pending:
             yield pending
 
-    def synthesize(self, text: str, _config=None) -> Iterator[SimpleNamespace]:
+    def synthesize(self, text: str, continuation: bool = False) -> Iterator[SimpleNamespace]:
         if not text.strip():
             return
         for index, clauses in enumerate(_espeak_phonemes(text, self._espeak_voice)):
             # The first sentence goes clause by clause so speech starts after its first clause is ready;
             # later sentences are synthesised while earlier ones play, and stay whole for smoother prosody.
-            groups = [[clause] for clause in clauses] if index == 0 and len(clauses) > 1 else [clauses]
+            split = not continuation and index == 0 and len(clauses) > 1
+            groups = [[clause] for clause in clauses] if split else [clauses]
             for group_index, group in enumerate(groups):
                 pause = SENTENCE_PAUSE_S if group_index == len(groups) - 1 else CLAUSE_PAUSE_S
                 yield from self._speak(group, pause)

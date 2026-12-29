@@ -215,10 +215,6 @@ class TestLoggedMealIsNeverDuplicated:
         from jarvis.memory.db import Database
         from jarvis.tools.base import ToolContext
         from jarvis.tools.builtin.nutrition import log_meal
-        from jarvis.utils import fast_vector_store, vector_store
-
-        monkeypatch.setattr(fast_vector_store, "_faiss_vector_store", None)
-        monkeypatch.setattr(vector_store, "_python_vector_store", None)
 
         def fake_llm(*, system_prompt, **kwargs):
             if system_prompt == log_meal.NUTRITION_SYS:

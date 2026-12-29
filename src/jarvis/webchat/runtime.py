@@ -1,4 +1,4 @@
-"""Starting and stopping the web chat with the daemon. Nothing runs unless the user turned it on.
+"""Starting and stopping the web chat with the daemon.
 
 The chat hub and its store are shared with phone access (``remote/remote.spec.md``, One hub, two servers):
 ``acquire_hub`` hands out the one hub, creating it for the first user, and ``release_hub`` lets the store go
@@ -60,26 +60,32 @@ def release_hub() -> None:
 
 
 def start(cfg, *, backend=None) -> Optional[WebChatServer]:
-    """Serve the web chat when ``web_chat_enabled`` is on. Returns the server, or ``None``."""
+    """Prefer the configured port. Let the OS allocate a free port if it is unavailable."""
     global _server
-    if getattr(cfg, "web_chat_enabled", False) is not True:
-        debug_log("webchat: the web chat is off", "webchat")
-        return None
     port = int(cfg.web_chat_port)
     with _lock:
         _stop_locked()
-        hub = acquire_hub(cfg, backend=backend)
-        server = WebChatServer(hub, ServerSettings(host=LOOPBACK, port=port))
         try:
-            server.start()
-        except OSError as exc:
-            release_hub()
-            debug_log(f"webchat: could not bind {LOOPBACK}:{port}: {type(exc).__name__}", "webchat")
-            print(f"⚠️ The web chat could not start on port {port}", flush=True)
-            print(f"   💡 {exc.strerror or exc}. Pick another port in Settings > Extras > Web chat.", flush=True)
+            hub = acquire_hub(cfg, backend=backend)
+        except Exception as exc:
+            debug_log(f"webchat: could not open the chat store: {type(exc).__name__}", "webchat")
+            print("⚠️ Chat storage is unavailable. Check the data folder and restart listening.", flush=True)
             return None
-        _server = server
-    print(f"💬 Web chat is on (port {server.port}, this PC only)", flush=True)
+        for candidate in dict.fromkeys((port, 0)):
+            server = WebChatServer(hub, ServerSettings(host=LOOPBACK, port=candidate))
+            server.requested_port = port
+            try:
+                server.start()
+            except OSError as exc:
+                debug_log(f"webchat: could not bind {LOOPBACK}:{candidate}: {type(exc).__name__}", "webchat")
+                continue
+            _server = server
+            break
+        else:
+            release_hub()
+            print("⚠️ Chat could not bind a local port. Check Settings > General and restart listening.", flush=True)
+            return None
+    print(f"💬 Web chat is on (port {server.port}, this computer only)", flush=True)
     return server
 
 

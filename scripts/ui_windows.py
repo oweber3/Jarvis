@@ -50,12 +50,6 @@ def load_fonts() -> None:
     _fonts_loaded = True
 
 
-class _DemoClock:
-    @staticmethod
-    def now():
-        return datetime(2026, 1, 1, 9, 41)
-
-
 class _MemoryCredentialStore:
     """Stands in for Windows Credential Manager so no stored key is ever read."""
 
@@ -96,25 +90,14 @@ def isolated() -> Iterator[Path]:
 
 
 def _show_chat():
-    from desktop_app import chat_window
-    with patch.object(chat_window, "get_hot_window_messages", return_value=[]), \
-            patch.object(chat_window, "datetime", _DemoClock):
-        window = chat_window.ChatWindow(submit_fn=lambda text: None)
-        window.resize(480, 720)
-        window._append_user("Help me make room for a slower morning.")
-        window._append_assistant(
-            "Start with one small thing.\n\nA coffee without a screen, a short walk, "
-            "or ten minutes with that book you keep meaning to read.\n\n"
-            "What does your morning look like?")
-        window._append_user("Coffee and a walk sounds perfect.")
-    return window
+    from desktop_app.web_chat_window import WebChatWindow
+    return WebChatWindow(8766, "stopped", view_factory=lambda: None)
 
 
 def _face():
     from desktop_app.face_widget import FaceWindow
     from desktop_app.orb_widget import OrbState
     window = FaceWindow()
-    window.resize(380, 440)
     window.orb.set_state_override(OrbState.LISTENING)
     for _ in range(40):
         window.orb.tick(1 / 30)
@@ -122,13 +105,11 @@ def _face():
 
 
 def _settings():
+    from types import SimpleNamespace
     from desktop_app.settings_window import SettingsWindow
-    window = SettingsWindow()
+    from desktop_app.face_widget import FaceWindow
+    window = SettingsWindow(daemon_owner=SimpleNamespace(face_window=FaceWindow()))
     window.resize(960, 680)
-    for index in range(window._sidebar.count()):
-        if "Speech Recognition" in window._sidebar.item(index).text():
-            window._sidebar.setCurrentRow(index)
-            break
     return window
 
 
@@ -159,7 +140,7 @@ def _splash():
     splash = SplashScreen()
     splash.set_status("Starting daemon...")
     for _ in range(40):
-        splash._orb.tick(1 / 30)
+        splash.orb.tick(1 / 30)
     return splash
 
 
@@ -313,6 +294,7 @@ def _tray_menu():
     tray.tray_icon = SimpleNamespace(setContextMenu=lambda menu: None)
     tray.is_listening = False
     tray.is_bundled = False
+    tray.face_window = desktop_app.FaceWindow()
     tray.create_menu()
     tray.activity_menu.refresh_from_settings()
     tray.menu._tray = tray
@@ -329,7 +311,7 @@ def _phone_access():
     store = DeviceStore(directory)
     store.complete_pairing(store.start_pairing(), "Demo phone")
     cfg = SimpleNamespace(remote_access_enabled=True, remote_access_port=8765, db_path=str(directory / "jarvis.db"))
-    with patch.object(phone_access_dialog, "phone_links", lambda port: [f"http://192.168.1.20:{port}/"]):
+    with patch.object(phone_access_dialog, "phone_links", lambda cfg: [f"http://192.168.1.20:{cfg.remote_access_port}/"]):
         return phone_access_dialog.PhoneAccessDialog(cfg)
 
 

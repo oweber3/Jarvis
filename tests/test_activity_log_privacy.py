@@ -128,7 +128,7 @@ class TestRestoreFromTheChatWindowsOwnArchive:
         memory.clear()
         monkeypatch.setattr(daemon, "_global_dialogue_memory", memory)
 
-        assert daemon.set_chat_messages(archived) is True
+        assert daemon.switch_chat_conversation(archived) is not None
 
         assert memory.get_pending_chunks() == []
         assert len(memory.get_recent_messages()) == 2
@@ -227,12 +227,10 @@ class TestCloudFollowUps:
     @pytest.fixture
     def cloud(self, mock_config, monkeypatch):
         from jarvis.bridge import modes
-        from jarvis.memory import activity_runtime
         from jarvis.tools.confirmation import get_confirmation_store
 
         get_confirmation_store().clear_pending()
         modes.reset()
-        monkeypatch.setattr(activity_runtime, "_sharing_stopped", False)
         mock_config.reply_mode = "claude"
         mock_config.claude_enabled = True
         mock_config.claude_share_recent_dialogue = True
@@ -240,7 +238,7 @@ class TestCloudFollowUps:
 
         def ask(memory, sharing, db):
             mock_config.activity_log_enabled = True
-            mock_config.activity_log_share_with_cloud = sharing
+            mock_config.claude_share_activity_log = sharing
             bridge = _FakeBridge("You spent about two hours in Budget-2026.xlsx.")
             modes.start(mock_config, factories={"claude": lambda cfg: bridge}, save=lambda values: True)
             assert modes.wait_for_warm_up(5)

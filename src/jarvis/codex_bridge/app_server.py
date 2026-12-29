@@ -20,6 +20,10 @@ from ..debug import debug_log
 
 MAX_MESSAGE_BYTES = 1024 * 1024
 MAX_EVENTS = 2000
+MAX_USAGE_RECORDS = 8
+_TOKEN_COUNTS = (
+    "totalTokens", "inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens",
+)
 _READ_CHUNK = 65536
 _ERROR_MESSAGE_CHARS = 300
 
@@ -47,10 +51,10 @@ ISOLATION_OVERRIDES = tuple(f"features.{name}=false" for name in _FEATURES_OFF) 
 
 # Streaming notifications Jarvis never reads; suppressing them keeps the event queue small.
 OPTED_OUT_NOTIFICATIONS = (
-    "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
+    "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
     "item/reasoning/textDelta", "item/plan/delta", "item/commandExecution/outputDelta",
     "item/fileChange/outputDelta", "command/exec/outputDelta", "process/outputDelta",
-    "thread/tokenUsage/updated", "account/rateLimits/updated", "turn/diff/updated",
+    "account/rateLimits/updated", "turn/diff/updated",
 )
 
 
@@ -183,6 +187,8 @@ class AppServerClient:
         self._next_id = 0
         self._pending: Dict[Any, _Pending] = {}
         self._events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        self._stream_gap = False
+        self._token_usage: Dict[tuple[str, str], Dict[str, int]] = {}
 
     # -- lifecycle ---------------------------------------------------------------
 
@@ -245,6 +251,7 @@ class AppServerClient:
             raise AppServerError("not_found") from None
         except OSError as exc:
             raise AppServerError("start_failed", type(exc).__name__) from None
+        self._token_usage.clear()
         self._generation += 1
         self._proc = proc
         self._launched = executable
@@ -411,11 +418,41 @@ class AppServerClient:
                 slot.response = message
                 slot.done.set()
             return
-        kind = "request" if "id" in message else "notification"
-        if kind == "notification" and self._events.qsize() >= MAX_EVENTS:
+        if method == "thread/tokenUsage/updated" and "id" not in message:
+            self._record_token_usage(message.get("params"), generation)
             return
+        kind = "request" if "id" in message else "notification"
+        if (kind == "notification" and self._events.qsize() >= MAX_EVENTS
+                and method not in ("item/completed", "turn/completed")):
+            if not self._stream_gap and method in ("item/started", "item/agentMessage/delta"):
+                self._events.put({"generation": generation, "kind": "stream_gap"})
+                self._stream_gap = True
+            return
+        self._stream_gap = False
         self._events.put({"generation": generation, "kind": kind, "method": method,
                           "params": message.get("params") or {}, "id": message.get("id")})
+
+    def _record_token_usage(self, params: Any, generation: int) -> None:
+        if not isinstance(params, dict):
+            return
+        thread_id, turn_id = params.get("threadId"), params.get("turnId")
+        usage = params.get("tokenUsage")
+        total = usage.get("total") if isinstance(usage, dict) else None
+        if not isinstance(thread_id, str) or not isinstance(turn_id, str) or not isinstance(total, dict):
+            return
+        counts = {key: total[key] for key in _TOKEN_COUNTS
+                  if type(total.get(key)) is int and total[key] >= 0}
+        with self._lock:
+            if counts and generation == self._generation:
+                self._token_usage.pop((thread_id, turn_id), None)
+                self._token_usage[thread_id, turn_id] = counts
+                if len(self._token_usage) > MAX_USAGE_RECORDS:
+                    del self._token_usage[next(iter(self._token_usage))]
+
+    def take_token_usage(self, thread_id: str, turn_id: str) -> Dict[str, int]:
+        """Return and remove the latest counts for this turn without waiting for an update."""
+        with self._lock:
+            return self._token_usage.pop((thread_id, turn_id), {})
 
     @staticmethod
     def _read_stderr(proc: Any) -> None:

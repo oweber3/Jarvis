@@ -1,6 +1,6 @@
 """Reply modes: which model answers requests, and switching between them at runtime.
 
-``local`` is the offline baseline and starts nothing. A cloud mode (``codex``, ``claude``) runs its
+``local`` is the offline baseline and starts nothing. A cloud mode (``codex``, ``claude``, ``api``) runs its
 bridge service, registered in ``runtime``, and can be switched to only when it is allowed in
 Settings (``<mode>_enabled``), so a misheard command never sends anything to the cloud. The active
 mode is process-wide runtime state initialised from ``reply_mode``; a switch is persisted back to it.
@@ -16,12 +16,32 @@ from typing import Any, Callable, Dict, List, Optional
 from ..debug import debug_log
 from . import runtime
 
-LOCAL, CODEX, CLAUDE = "local", "codex", "claude"
-CLOUD_MODES = (CODEX, CLAUDE)
+LOCAL, CODEX, CLAUDE, API = "local", "codex", "claude", "api"
+
+
+@dataclass(frozen=True)
+class Provider:
+    """The switchboard needs only names until the user enters this mode."""
+    label: str
+    short_name: str
+    destination: str
+    package: str
+
+    def create_service(self, cfg: Any) -> Any:
+        return importlib.import_module(f"{self.package}.lifecycle").create_service(cfg)
+
+    def failure_text(self, reason: str) -> str:
+        return importlib.import_module(f"{self.package}.service").failure_text(reason)
+
+
+PROVIDERS = {
+    CODEX: Provider("ChatGPT (Codex)", "Codex", "OpenAI through Codex", "jarvis.codex_bridge"),
+    CLAUDE: Provider("Claude", "Claude", "Anthropic through Claude Code", "jarvis.claude_bridge"),
+    API: Provider("API", "API", "your configured API provider (billed separately)", "jarvis.api_bridge"),
+}
+CLOUD_MODES = tuple(PROVIDERS)
 MODES = (LOCAL,) + CLOUD_MODES
-LABELS = {LOCAL: "Local", CODEX: "ChatGPT (Codex)", CLAUDE: "Claude"}
-_PROVIDERS = {CODEX: "OpenAI through Codex", CLAUDE: "Anthropic through Claude Code"}
-_SERVICE_MODULES = {CODEX: "jarvis.codex_bridge", CLAUDE: "jarvis.claude_bridge"}
+LABELS = {LOCAL: "Local", **{mode: provider.label for mode, provider in PROVIDERS.items()}}
 
 
 @dataclass(frozen=True)
@@ -33,7 +53,7 @@ class SwitchResult:
 
 
 _lock = threading.RLock()
-_switch_lock = threading.Lock()
+_switch_lock = threading.RLock()
 _cfg: Any = None
 _active = LOCAL
 _service: Any = None
@@ -90,6 +110,31 @@ def update_cfg(cfg: Any) -> None:
     with _lock:
         if _cfg is not None:
             _cfg = cfg
+
+
+def refresh_settings(read, keys) -> None:
+    """Read after any voice or tray switch and apply it without persisting a second time."""
+    with _switch_lock:
+        cfg = read()
+        if cfg is None:
+            return
+        current = active_mode()
+        wanted = cfg.reply_mode if "reply_mode" in keys else current
+        if wanted not in enabled_modes(cfg):
+            wanted = LOCAL
+        if wanted != current:
+            switch(wanted, persist=False)
+            return
+        if wanted != LOCAL and any(k.startswith(wanted + "_") and not k.endswith("_enabled") for k in keys):
+            service = runtime.get_service()
+            if service is not None and service.reconfigure(cfg):
+                recheck_active()
+            else:
+                # A running turn or spare prevents reconfiguration. Reopen only that provider.
+                switch(LOCAL, persist=False)
+                switch(wanted, persist=False)
+                return
+    _notify()
 
 
 def add_listener(callback: Callable[[str, List[str]], None]) -> None:
@@ -215,20 +260,12 @@ def reset() -> None:
 
 
 def _default_factories() -> Dict[str, Callable[[Any], Any]]:
-    def build(mode: str) -> Callable[[Any], Any]:
-        def factory(cfg: Any) -> Any:
-            return importlib.import_module(f"{_SERVICE_MODULES[mode]}.lifecycle").create_service(cfg)
-        return factory
-    return {mode: build(mode) for mode in CLOUD_MODES}
+    return {mode: provider.create_service for mode, provider in PROVIDERS.items()}
 
 
 def _persist(values: Dict[str, Any]) -> bool:
     from ..config import update_config_values
     return update_config_values(values)
-
-
-def _failure_text(mode: str, reason: str) -> str:
-    return importlib.import_module(f"{_SERVICE_MODULES[mode]}.service").failure_text(reason)
 
 
 def _start_service(mode: str) -> bool:
@@ -245,7 +282,7 @@ def _start_service(mode: str) -> bool:
         _service, _warm = service, warm
     runtime.set_service(service)
     print(f"🛰️ {LABELS[mode]} replies in the background", flush=True)
-    print(f"  ☁️ Requests, permitted context and tool results are sent to {_PROVIDERS[mode]}", flush=True)
+    print(f"  ☁️ Requests, permitted context and tool results are sent to {PROVIDERS[mode].destination}", flush=True)
     print("  🏠 Say \"go local\" or choose Local in the tray to switch back at any time", flush=True)
     warm.start()
     return True
@@ -259,7 +296,7 @@ def _warm_up(mode: str, service: Any) -> None:
     if failure is None:
         print(f"  ✅ {LABELS[mode]} is ready in the background", flush=True)
     else:
-        print(f"  ⚠️ {_failure_text(mode, failure)}", flush=True)
+        print(f"  ⚠️ {PROVIDERS[mode].failure_text(failure)}", flush=True)
 
 
 def _stop_service(reason: str) -> None:

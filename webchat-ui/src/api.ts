@@ -13,12 +13,13 @@ export type Chat = {
   last_mode: string
   last_model: string
   pinned: boolean
+  voice_joins: boolean
 }
 
 // One tool call made for a reply. The words are the tool's own and never hold a path, address or window title.
 export type ToolStep = {
   tool: string
-  status: "done" | "failed" | "declined" | "waiting"
+  status: "done" | "failed" | "unknown" | "declined" | "waiting"
   label: string
   summary: string | null
 }
@@ -67,6 +68,7 @@ export type Library = { projects: Project[]; chats: Chat[]; active_chat_id: stri
 export type Confirmation = { id: string; tool: string; action: string; target: string; consequence: string; expires_in: number }
 export type VoiceAudio = { status: "pending" | "ready" | "none"; url?: string }
 export type PhoneSnapshot = {
+  orb_colour?: string
   confirmation: Confirmation | null
   pc?: { cpu: number; ram: number } | null
   quick_actions: string[]
@@ -191,7 +193,6 @@ function pageQuery(page: { limit: number; before?: number; around?: number } | u
 export const api = {
   library: () => request<Library>("GET", "/api/library"),
   models: () => request<ModelsResponse>("GET", "/api/models"),
-  suggestions: () => request<unknown>("GET", "/api/suggestions"),
   /** A chat's messages: all of them, or a page (the newest ``limit``, those ``before`` a message, or ``around`` one). */
   chat: (id: string, page?: { limit: number; before?: number; around?: number }) =>
     request<ChatPage>("GET", `/api/chats/${id}${pageQuery(page)}`),
@@ -203,6 +204,7 @@ export const api = {
   renameChat: (id: string, title: string) => request<unknown>("PATCH", `/api/chats/${id}`, { title }),
   moveChat: (id: string, projectId: string | null) =>
     request<unknown>("PATCH", `/api/chats/${id}`, { project_id: projectId }),
+  setVoiceJoins: (id: string, voice_joins: boolean) => request<unknown>("PATCH", `/api/chats/${id}`, { voice_joins }),
   pinChat: (id: string, pinned: boolean) => request<unknown>("PATCH", `/api/chats/${id}`, { pinned }),
   search: (query: string, signal?: AbortSignal) =>
     request<{ results: SearchHit[] }>("GET", `/api/search?q=${encodeURIComponent(query)}`, undefined, signal),

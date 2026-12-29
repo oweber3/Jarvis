@@ -4,6 +4,7 @@ Run with the project Python, --output PATH. Capture and TTS are excluded.
 Only the requested routine tool can execute; other model-selected tools are
 reported and blocked. Memory is temporary and location/MCP enrichment is off.
 """
+from tests.judge_helpers import settle_judge
 import argparse
 from dataclasses import replace
 import json
@@ -116,6 +117,7 @@ def main():
              patch.object(engine, 'chat_with_messages', record_llm(engine.chat_with_messages)):
             listener._process_transcript(transcript, .1, stamp - 1, stamp,
                                          captured_during_tts=False, captured_tts_start_time=0)
+            settle_judge(listener)
             if listener.state_manager.is_collecting():
                 row['collection_skipped'] = False
                 while not listener.state_manager.check_collection_timeout():

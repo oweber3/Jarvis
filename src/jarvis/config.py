@@ -7,8 +7,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 from dotenv import load_dotenv
+from filelock import FileLock
 
 from .accounts.clients import BUILT_IN_OAUTH_CLIENTS
+
+API_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 
 # ============================================================================
@@ -130,6 +133,17 @@ def _default_db_path() -> str:
     return str(base / "jarvis.db")
 
 
+# The daemon adopts these without rebuilding the listener or changing model servers.
+# The IPC carries only names. The daemon loads and validates the values itself.
+LIVE_ASSISTANT_KEYS = frozenset({
+    "reply_mode", "personality", "personality_custom_text", "speak_replies_early",
+    "early_cloud_requests", "ollama_chat_model", "llm_chat_model",
+    "codex_enabled", "codex_model", "codex_reasoning_effort", "codex_service_tier",
+    "claude_enabled", "claude_model", "claude_effort",
+    "api_enabled", "api_base_url", "api_display_name", "api_model", "api_reasoning_effort",
+})
+
+
 @dataclass(frozen=True)
 class Settings:
     # Database & Storage
@@ -226,6 +240,7 @@ class Settings:
 
     # Voice Activity Detection (VAD)
     vad_enabled: bool
+    speech_detector: str
     vad_aggressiveness: int
     vad_frame_ms: int
     vad_pre_roll_ms: int
@@ -377,7 +392,6 @@ class Settings:
     smarthome_mqtt_hidden: list[str] = field(default_factory=list)
     # Device ids that always ask before any change.
     smarthome_confirm_devices: list[str] = field(default_factory=list)
-    smarthome_share_with_cloud: bool = False
     # Play songs, albums, artists and library playlists in the Apple Music app (Windows). Off by default:
     # catalogue searches send the search text to Apple's public iTunes Search API.
     apple_music_enabled: bool = False
@@ -401,11 +415,17 @@ class Settings:
     # Reply mode: who answers requests (see src/jarvis/bridge/bridge.spec.md). Cloud modes can be
     # switched to only when allowed here.
     reply_mode: str = "local"
+    early_cloud_requests: bool = False
+    speak_replies_early: bool = True
     codex_enabled: bool = False
     claude_enabled: bool = False
     # Optional background Codex reply mode (see src/jarvis/codex_bridge/codex_bridge.spec.md)
     codex_model: str = "gpt-6-luna"
     codex_reasoning_effort: str = "low"
+    codex_service_tier: str = ""
+    whisper_hints_enabled: bool = False
+    whisper_hint_words: list[str] = field(default_factory=list)
+    whisper_language: str = ""  # empty: detected per utterance
     codex_executable: str = "codex"
     codex_timeout_sec: float = 90.0
     codex_queue_limit: int = 1
@@ -414,6 +434,11 @@ class Settings:
     codex_share_desktop_referents: bool = True
     codex_share_foreground_window: bool = True
     codex_share_long_term_memory: bool = False
+    codex_share_calendar: bool = False
+    codex_share_email: bool = False
+    codex_share_document_search: bool = False
+    codex_share_activity_log: bool = False
+    codex_share_smarthome: bool = False
     codex_share_lists_reminders: bool = True
     codex_max_tool_calls: int = 8
     # Optional background Claude reply mode (see src/jarvis/claude_bridge/claude_bridge.spec.md)
@@ -427,8 +452,32 @@ class Settings:
     claude_share_desktop_referents: bool = True
     claude_share_foreground_window: bool = True
     claude_share_long_term_memory: bool = False
+    claude_share_calendar: bool = False
+    claude_share_email: bool = False
+    claude_share_document_search: bool = False
+    claude_share_activity_log: bool = False
+    claude_share_smarthome: bool = False
     claude_share_lists_reminders: bool = True
     claude_max_tool_calls: int = 8
+    api_enabled: bool = False
+    api_display_name: str = ""
+    api_base_url: str = ""
+    api_model: str = ""
+    api_reasoning_effort: str = ""
+    api_timeout_sec: float = 90.0
+    api_queue_limit: int = 1
+    api_share_recent_dialogue: bool = True
+    api_recent_dialogue_messages: int = 6
+    api_share_desktop_referents: bool = True
+    api_share_foreground_window: bool = True
+    api_share_long_term_memory: bool = False
+    api_share_calendar: bool = False
+    api_share_email: bool = False
+    api_share_document_search: bool = False
+    api_share_activity_log: bool = False
+    api_share_smarthome: bool = False
+    api_share_lists_reminders: bool = True
+    api_max_tool_calls: int = 8
 
     # Opt-in activity log (see src/jarvis/memory/activity_log.spec.md): foreground application and
     # redacted window title over time, kept in the local database. Off by default.
@@ -438,32 +487,24 @@ class Settings:
     activity_log_idle_after_sec: float = 300.0
     activity_log_excluded_processes: list[str] = field(default_factory=lambda: _activity_defaults()[0])
     activity_log_private_title_markers: list[str] = field(default_factory=lambda: _activity_defaults()[1])
-    # Whether Codex and Claude reply modes may use the activityLog tool. Off means activity data never
-    # leaves this PC.
-    activity_log_share_with_cloud: bool = False
 
     # Opt-in document search (see src/jarvis/documents/documents.spec.md): a local semantic index of the
     # listed folders inside the home folder, kept in the local database. Off by default.
     document_search_enabled: bool = False
     document_search_folders: list[str] = field(default_factory=lambda: list(DOCUMENT_SEARCH_FOLDERS))
-    # Whether Codex and Claude reply modes may use the documentSearch tool. Off means passages never
-    # leave this PC.
-    document_search_share_with_cloud: bool = False
     document_search_max_file_mb: int = 20
     document_search_rescan_minutes: int = 60
     # Read-only calendar (see src/jarvis/agenda/agenda.spec.md): Microsoft and Google sign-ins, secret ICS
     # addresses and classic Outlook. Addresses and sign-ins live in the credential store, never here. Off by
-    # default; added in Settings > Calendar & Email (or python -m jarvis.agenda).
+    # default; added in Settings > Connections > Calendar and email (or python -m jarvis.agenda).
     calendar_enabled: bool = False
     calendar_sources: list[Dict[str, Any]] = field(default_factory=list)
     calendar_cache_minutes: int = 15
-    calendar_share_with_cloud: bool = False
     # Read-only email (see src/jarvis/mail/mail.spec.md): IMAP, classic Outlook and Microsoft accounts.
     # Passwords and sign-ins live in the credential store. Off by default; added in Settings > Calendar &
     # Email (or python -m jarvis.mail).
     email_enabled: bool = False
     email_accounts: list[Dict[str, Any]] = field(default_factory=list)
-    email_share_with_cloud: bool = False
     # The OAuth apps behind "Sign in with Microsoft" and "Sign in with Google" (accounts/accounts.spec.md).
     # Defaults are jarvis.accounts.clients.BUILT_IN_OAUTH_CLIENTS; empty turns that sign-in off.
     microsoft_oauth_client_id: str = ""
@@ -515,9 +556,17 @@ class Settings:
     remote_access_tls_key: str = ""
     remote_access_tls_host: str = ""
 
-    # Opt-in web chat (see src/jarvis/webchat/webchat.spec.md): chats grouped into projects, shown in the
-    # desktop app from a page the daemon serves on the loopback interface only. Off by default.
-    web_chat_enabled: bool = False
+    # Voice link: Home Assistant uses Jarvis to hear, answer and speak (voice_link/voice_link.spec.md)
+    voice_link_enabled: bool = False
+    voice_link_host: str = "0.0.0.0"
+    voice_link_port: int = 8771
+    # "kokoro:<voice>" or "piper:<voice>"; blank follows the PC's own local voice.
+    voice_link_voice: str = ""
+    # Where the speaker stands, for its weather. Blank: Jarvis asks, and never assumes this PC's place.
+    voice_link_location: str = ""
+
+    # Desktop appearance and preferred port for the loopback chat.
+    appearance: str = "dark"
     web_chat_port: int = 8766
 
 
@@ -565,7 +614,7 @@ def _save_json(path: Path, data: Dict[str, Any]) -> bool:
         tmp_path = Path(tmp_name)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                json.dump({k: v for k, v in data.items() if k not in {"api_key", "api.connection"}}, f, indent=2)
             try:
                 tmp_path.chmod(0o600)
             except OSError:
@@ -582,7 +631,7 @@ def _save_json(path: Path, data: Dict[str, Any]) -> bool:
         return False
 
 
-REPLY_MODES = ("local", "codex", "claude")
+REPLY_MODES = ("local", "codex", "claude", "api")
 
 
 def _reply_mode(value: Any) -> str:
@@ -785,6 +834,9 @@ def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
 
     # Get current migration version (0 if not set = pre-migration config)
     migration_version = cfg_json.get("_config_version", 0)
+    if "web_chat_enabled" in cfg_json:
+        cfg_json.pop("web_chat_enabled")
+        modified = True
 
     # Migration v1: tts_engine "system" -> "piper"
     # Piper is now the default TTS with auto-download support.
@@ -869,6 +921,17 @@ def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
         cfg_json["_config_version"] = 6
         modified = True
 
+    # A single legacy grant covered all recipients allowed at the time of upgrade.
+    # Keep this recipient list fixed so a new bridge cannot inherit access.
+    if migration_version < 7:
+        for source in ("calendar", "email", "activity_log", "document_search", "smarthome"):
+            if cfg_json.pop(f"{source}_share_with_cloud", False) is True:
+                for mode in ("codex", "claude", "api"):
+                    if cfg_json.get(f"{mode}_enabled") is True:
+                        cfg_json.setdefault(f"{mode}_share_{source}", True)
+        cfg_json["_config_version"] = 7
+        modified = True
+
     # API keys belong in the credential store. Not tied to a version: a key that could not move
     # (no store available) is tried again on every load, and a key is never dropped unstored.
     if _move_secrets_to_store(cfg_json):
@@ -913,32 +976,86 @@ def _config_path() -> Path:
     return Path(cfg_path_env).expanduser() if cfg_path_env else default_config_path()
 
 
+ORB_COLOURS = ("blue", "grey", "violet", "emerald")
+
+
+def configured_orb_colour() -> str:
+    """Only a known colour name can reach the phone, even with hand-edited settings."""
+    value = read_config_file().get("orb_colour")
+    return value if value in ORB_COLOURS else ORB_COLOURS[0]
+
+
 def read_config_file() -> Dict[str, Any]:
     """The values written in the config file itself, without defaults or migrations ({} when absent)."""
     return _load_json(_config_path())
 
 
-def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None) -> bool:
-    """Write ``updates`` to the config file (``path``, or the one Jarvis reads) the way the settings window does.
+def appearance_choice(value: Any) -> str:
+    return value if value in ("dark", "light", "system") else "dark"
 
-    A value equal to its default is removed rather than written, every other key is preserved, and
-    the write is atomic. Returns True on success.
-    """
+
+def _config_lock(path: Path) -> FileLock:
+    # The file being replaced cannot itself carry the lock. The daemon and desktop
+    # can run in different processes, and each process also has background writers.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(path) + ".lock", timeout=2)
+
+
+def read_migrated_config(path: Path) -> Dict[str, Any]:
+    """Read and upgrade the same revision under the writer lock."""
     from .credentials import SECRET_KEYS
-    secret = [key for key in updates if key in SECRET_KEYS]
+    data = _load_json(path)
+    if not data or (data.get("_config_version", 0) >= 7 and "web_chat_enabled" not in data
+                    and not data.keys() & set(SECRET_KEYS)):
+        return data
+    try:
+        with _config_lock(path):
+            data = _load_json(path)
+            return _migrate_config(path, data) if data else {}
+    except OSError:
+        return _load_json(path)
+
+
+def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None, *,
+                         expected: Optional[Dict[str, Any]] = None,
+                         defaults: Optional[Dict[str, Any]] = None) -> bool:
+    """Merge a small edit atomically. A stale editor can guard the keys it saw with expected."""
+    from .credentials import SECRET_KEYS
+    from .debug import debug_log
+    secret = [key for key in updates if key in SECRET_KEYS or key in {"api_key", "api.connection"}]
     if secret:
         raise ValueError(f"API keys are stored with jarvis.credentials, not in config.json: {secret}")
     path = path or _config_path()
-    data = _load_json(path)
-    defaults = get_default_config()
-    for key, value in updates.items():
-        if key in defaults and value == defaults[key]:
-            data.pop(key, None)
-        else:
-            data[key] = value
-    saved = _save_json(path, data)
-    from .debug import debug_log
-    debug_log(f"config updated ({', '.join(sorted(updates))}): {'ok' if saved else 'failed'}", "config")
+    defaults = get_default_config() if defaults is None else defaults
+    try:
+        with _config_lock(path):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                data = {}
+            if not isinstance(data, dict):
+                return False
+            # The first edit may allow a provider. Resolve grants against the previous recipients first.
+            if any(key.endswith("_share_with_cloud") for key in data) and data.get("_config_version", 0) < 7:
+                data = _migrate_config(path, data)
+            for key, seen in (expected or {}).items():
+                if data.get(key, defaults.get(key)) != seen:
+                    return False
+            for key, value in updates.items():
+                if key in defaults and value == defaults[key]:
+                    data.pop(key, None)
+                else:
+                    data[key] = value
+            # Distinguish a deliberate return to Dark from a first visit that can import the browser choice.
+            if "appearance" in updates:
+                if updates["appearance"] == "dark":
+                    data["_appearance_chosen"] = True
+                else:
+                    data.pop("_appearance_chosen", None)
+            saved = _save_json(path, data)
+    except (OSError, ValueError):
+        saved = False
+    debug_log(f"config update ({len(updates)} fields): {'ok' if saved else 'failed'}", "config")
     return saved
 
 
@@ -951,11 +1068,7 @@ def load_config() -> Dict[str, Any]:
     """
     cfg_path_env = os.environ.get("JARVIS_CONFIG_PATH")
     cfg_path = Path(cfg_path_env).expanduser() if cfg_path_env else default_config_path()
-    cfg_json = _load_json(cfg_path)
-
-    # Apply config migrations for version upgrades
-    if cfg_json:
-        cfg_json = _migrate_config(cfg_path, cfg_json)
+    cfg_json = read_migrated_config(cfg_path)
 
     defaults = get_default_config()
     return {**defaults, **cfg_json}
@@ -1047,7 +1160,6 @@ def get_default_config() -> Dict[str, Any]:
         "smarthome_mqtt_discovery_prefix": "homeassistant",
         "smarthome_mqtt_hidden": [],
         "smarthome_confirm_devices": [],
-        "smarthome_share_with_cloud": False,
         "apple_music_enabled": False,
         "apple_music_country": "",
         "tts_pc_speakers_enabled": True,
@@ -1059,10 +1171,13 @@ def get_default_config() -> Dict[str, Any]:
         "personality_custom_text": "",
         "personality_voices": {},
         "reply_mode": "local",
+        "early_cloud_requests": False,
+        "speak_replies_early": True,
         "codex_enabled": False,
         "claude_enabled": False,
         "codex_model": "gpt-6-luna",
         "codex_reasoning_effort": "low",
+        "codex_service_tier": "",
         "codex_executable": "codex",
         "codex_timeout_sec": 90.0,
         "codex_queue_limit": 1,
@@ -1071,6 +1186,11 @@ def get_default_config() -> Dict[str, Any]:
         "codex_share_desktop_referents": True,
         "codex_share_foreground_window": True,
         "codex_share_long_term_memory": False,
+        "codex_share_calendar": False,
+        "codex_share_email": False,
+        "codex_share_document_search": False,
+        "codex_share_activity_log": False,
+        "codex_share_smarthome": False,
         "codex_share_lists_reminders": True,
         "codex_max_tool_calls": 8,
         "claude_model": "haiku",
@@ -1083,27 +1203,47 @@ def get_default_config() -> Dict[str, Any]:
         "claude_share_desktop_referents": True,
         "claude_share_foreground_window": True,
         "claude_share_long_term_memory": False,
+        "claude_share_calendar": False,
+        "claude_share_email": False,
+        "claude_share_document_search": False,
+        "claude_share_activity_log": False,
+        "claude_share_smarthome": False,
         "claude_share_lists_reminders": True,
         "claude_max_tool_calls": 8,
+        "api_enabled": False,
+        "api_display_name": "",
+        "api_base_url": "",
+        "api_model": "",
+        "api_reasoning_effort": "",
+        "api_timeout_sec": 90.0,
+        "api_queue_limit": 1,
+        "api_share_recent_dialogue": True,
+        "api_recent_dialogue_messages": 6,
+        "api_share_desktop_referents": True,
+        "api_share_foreground_window": True,
+        "api_share_long_term_memory": False,
+        "api_share_calendar": False,
+        "api_share_email": False,
+        "api_share_document_search": False,
+        "api_share_activity_log": False,
+        "api_share_smarthome": False,
+        "api_share_lists_reminders": True,
+        "api_max_tool_calls": 8,
         "activity_log_enabled": False,
         "activity_log_paused": False,
         "activity_log_retention_days": 30,
         "activity_log_idle_after_sec": 300.0,
         "activity_log_excluded_processes": _activity_defaults()[0],
         "activity_log_private_title_markers": _activity_defaults()[1],
-        "activity_log_share_with_cloud": False,
         "document_search_enabled": False,
         "document_search_folders": list(DOCUMENT_SEARCH_FOLDERS),
-        "document_search_share_with_cloud": False,
         "document_search_max_file_mb": 20,
         "document_search_rescan_minutes": 60,
         "calendar_enabled": False,
         "calendar_sources": [],
         "calendar_cache_minutes": 15,
-        "calendar_share_with_cloud": False,
         "email_enabled": False,
         "email_accounts": [],
-        "email_share_with_cloud": False,
         **BUILT_IN_OAUTH_CLIENTS,
         "screen_awareness_enabled": True,
         "file_delete_enabled": False,
@@ -1138,7 +1278,13 @@ def get_default_config() -> Dict[str, Any]:
         "remote_access_tls_cert": "",
         "remote_access_tls_key": "",
         "remote_access_tls_host": "",
-        "web_chat_enabled": False,
+
+        "voice_link_enabled": False,
+        "voice_link_host": "0.0.0.0",
+        "voice_link_port": 8771,
+        "voice_link_voice": "",
+        "voice_link_location": "",
+        "appearance": "dark",
         "web_chat_port": 8766,
         # Database & Storage
         "db_path": _default_db_path(),
@@ -1211,7 +1357,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Wake Word Detection
         "wake_word": "jarvis",
-        "wake_aliases": ["joris", "charis", "chavis", "jar is", "jaivis", "jervis", "jarvus", "jarviz", "javis", "jairus", "jarryst", "chyrus"],
+        "wake_aliases": ["joris", "charis", "chavis", "jaivis", "jervis", "jarvus", "jarviz", "javis", "jairus", "jarryst", "chyrus"],
         "wake_fuzzy_ratio": 0.78,
 
         # Whisper Speech Recognition
@@ -1222,9 +1368,13 @@ def get_default_config() -> Dict[str, Any]:
         "whisper_min_confidence": 0.3,  # Filter low-confidence segments (hallucinations)
         "whisper_no_speech_threshold": 0.5,  # Hard cutoff: reject segments where no_speech_prob >= this
         "whisper_min_audio_duration": 0.15,
+        "whisper_hints_enabled": False,  # Give Whisper the names it is likely to hear
+        "whisper_hint_words": [],  # Extra names to expect, on top of the ones Jarvis knows
+        "whisper_language": "",  # empty: detect the language of each utterance; otherwise a code such as "en"
 
         # Voice Activity Detection (VAD)
         "vad_enabled": True,
+        "speech_detector": "webrtc",
         "vad_aggressiveness": 2,
         "vad_frame_ms": 20,
         "vad_pre_roll_ms": 240,
@@ -1322,6 +1472,9 @@ def get_default_config() -> Dict[str, Any]:
 
         # Desktop app: light the screen edges while Jarvis is awake (read by desktop_app.wake_overlay)
         "wake_overlay_enabled": True,
+        # Desktop app: open the Logs window when the app launches.
+        "open_logs_on_startup": False,
+        "orb_colour": ORB_COLOURS[0],
         # Desktop app: ask GitHub for a newer release at start-up (read by desktop_app.updater). Off: offline first.
         "update_check_on_startup": False,
 
@@ -1353,11 +1506,7 @@ def load_settings() -> Settings:
         pass
 
     # Load JSON configuration (non-debug settings)
-    cfg_json = _load_json(cfg_path)
-
-    # Apply config migrations for version upgrades
-    if cfg_json:
-        cfg_json = _migrate_config(cfg_path, cfg_json)
+    cfg_json = read_migrated_config(cfg_path)
 
     # Get defaults and merge with JSON (JSON wins)
     defaults = get_default_config()
@@ -1489,6 +1638,9 @@ def load_settings() -> Settings:
     whisper_compute_type = str(merged.get("whisper_compute_type", "int8"))
     voice_min_energy = float(merged.get("voice_min_energy", 0.02))
     vad_enabled = bool(merged.get("vad_enabled", True))
+    speech_detector = str(merged.get("speech_detector")).strip().lower()
+    if speech_detector not in ("webrtc", "silero"):
+        speech_detector = defaults["speech_detector"]
     vad_aggressiveness = int(merged.get("vad_aggressiveness", 2))
     vad_frame_ms = int(merged.get("vad_frame_ms", 20))
     vad_pre_roll_ms = int(merged.get("vad_pre_roll_ms", 240))
@@ -1591,6 +1743,8 @@ def load_settings() -> Settings:
 
     return Settings(
         reply_mode=_reply_mode(merged.get("reply_mode", "local")),
+        early_cloud_requests=merged.get("early_cloud_requests") is True,
+        speak_replies_early=merged.get("speak_replies_early") is True,
         codex_enabled=merged.get("codex_enabled") is True,
         claude_enabled=merged.get("claude_enabled") is True,
         claude_model=_text(merged.get("claude_model"), defaults["claude_model"]),
@@ -1604,12 +1758,40 @@ def load_settings() -> Settings:
         claude_recent_dialogue_messages=_bounded_number(merged.get("claude_recent_dialogue_messages", 6), 6, 0, int),
         claude_share_desktop_referents=bool(merged.get("claude_share_desktop_referents", True)),
         claude_share_foreground_window=bool(merged.get("claude_share_foreground_window", True)),
-        claude_share_long_term_memory=bool(merged.get("claude_share_long_term_memory", False)),
+        claude_share_long_term_memory=merged.get("claude_share_long_term_memory", False) is True,
+        claude_share_calendar=merged.get("claude_share_calendar", False) is True,
+        claude_share_email=merged.get("claude_share_email", False) is True,
+        claude_share_document_search=merged.get("claude_share_document_search", False) is True,
+        claude_share_activity_log=merged.get("claude_share_activity_log", False) is True,
+        claude_share_smarthome=merged.get("claude_share_smarthome", False) is True,
         claude_share_lists_reminders=bool(merged.get("claude_share_lists_reminders", True)),
         claude_max_tool_calls=_bounded_number(merged.get("claude_max_tool_calls", 8), 8, 1, int),
+        api_enabled=merged.get("api_enabled") is True,
+        api_display_name=_text(merged.get("api_display_name"), ""),
+        api_base_url=_text(merged.get("api_base_url"), ""),
+        api_model=_text(merged.get("api_model"), ""),
+        api_reasoning_effort=_text(merged.get("api_reasoning_effort"), "").lower(),
+        api_timeout_sec=_bounded_number(merged.get("api_timeout_sec", 90.0), 90.0, 5.0),
+        api_queue_limit=_bounded_number(merged.get("api_queue_limit", 1), 1, 0, int),
+        api_share_recent_dialogue=merged.get("api_share_recent_dialogue", True) is True,
+        api_recent_dialogue_messages=_bounded_number(merged.get("api_recent_dialogue_messages", 6), 6, 0, int),
+        api_share_desktop_referents=merged.get("api_share_desktop_referents", True) is True,
+        api_share_foreground_window=merged.get("api_share_foreground_window", True) is True,
+        api_share_long_term_memory=merged.get("api_share_long_term_memory", False) is True,
+        api_share_calendar=merged.get("api_share_calendar", False) is True,
+        api_share_email=merged.get("api_share_email", False) is True,
+        api_share_document_search=merged.get("api_share_document_search", False) is True,
+        api_share_activity_log=merged.get("api_share_activity_log", False) is True,
+        api_share_smarthome=merged.get("api_share_smarthome", False) is True,
+        api_share_lists_reminders=merged.get("api_share_lists_reminders", True) is True,
+        api_max_tool_calls=_bounded_number(merged.get("api_max_tool_calls", 8), 8, 1, int),
         codex_model=_text(merged.get("codex_model"), defaults["codex_model"]),
         codex_reasoning_effort=_text(merged.get("codex_reasoning_effort"),
                                      defaults["codex_reasoning_effort"]).lower(),
+        codex_service_tier=_text(merged.get("codex_service_tier"), defaults["codex_service_tier"]).lower(),
+        whisper_hints_enabled=bool(merged.get("whisper_hints_enabled", False)),
+        whisper_hint_words=_string_list(merged.get("whisper_hint_words"), defaults["whisper_hint_words"]),
+        whisper_language=_text(merged.get("whisper_language"), defaults["whisper_language"]).lower(),
         codex_executable=_text(merged.get("codex_executable"), defaults["codex_executable"]),
         codex_timeout_sec=_bounded_number(merged.get("codex_timeout_sec", 90.0), 90.0, 5.0),
         codex_queue_limit=_bounded_number(merged.get("codex_queue_limit", 1), 1, 0, int),
@@ -1617,7 +1799,12 @@ def load_settings() -> Settings:
         codex_recent_dialogue_messages=_bounded_number(merged.get("codex_recent_dialogue_messages", 6), 6, 0, int),
         codex_share_desktop_referents=bool(merged.get("codex_share_desktop_referents", True)),
         codex_share_foreground_window=bool(merged.get("codex_share_foreground_window", True)),
-        codex_share_long_term_memory=bool(merged.get("codex_share_long_term_memory", False)),
+        codex_share_long_term_memory=merged.get("codex_share_long_term_memory", False) is True,
+        codex_share_calendar=merged.get("codex_share_calendar", False) is True,
+        codex_share_email=merged.get("codex_share_email", False) is True,
+        codex_share_document_search=merged.get("codex_share_document_search", False) is True,
+        codex_share_activity_log=merged.get("codex_share_activity_log", False) is True,
+        codex_share_smarthome=merged.get("codex_share_smarthome", False) is True,
         codex_share_lists_reminders=bool(merged.get("codex_share_lists_reminders", True)),
         codex_max_tool_calls=_bounded_number(merged.get("codex_max_tool_calls", 8), 8, 1, int),
         activity_log_enabled=merged.get("activity_log_enabled") is True,
@@ -1628,21 +1815,17 @@ def load_settings() -> Settings:
                                                      defaults["activity_log_excluded_processes"]),
         activity_log_private_title_markers=_string_list(merged.get("activity_log_private_title_markers"),
                                                         defaults["activity_log_private_title_markers"]),
-        activity_log_share_with_cloud=merged.get("activity_log_share_with_cloud") is True,
         document_search_enabled=merged.get("document_search_enabled") is True,
         document_search_folders=_string_list(merged.get("document_search_folders"),
                                              defaults["document_search_folders"]),
-        document_search_share_with_cloud=merged.get("document_search_share_with_cloud") is True,
         document_search_max_file_mb=_bounded_number(merged.get("document_search_max_file_mb", 20), 20, 1, int),
         document_search_rescan_minutes=_bounded_number(merged.get("document_search_rescan_minutes", 60), 60, 5,
                                                        int),
         calendar_enabled=merged.get("calendar_enabled") is True,
         calendar_sources=_named_entries(merged.get("calendar_sources"), _CALENDAR_SOURCE_FIELDS),
         calendar_cache_minutes=_bounded_number(merged.get("calendar_cache_minutes", 15), 15, 0, int),
-        calendar_share_with_cloud=merged.get("calendar_share_with_cloud") is True,
         email_enabled=merged.get("email_enabled") is True,
         email_accounts=_named_entries(merged.get("email_accounts"), _EMAIL_ACCOUNT_FIELDS),
-        email_share_with_cloud=merged.get("email_share_with_cloud") is True,
         **{key: _text(merged.get(key), default).strip() for key, default in BUILT_IN_OAUTH_CLIENTS.items()},
         screen_awareness_enabled=merged.get("screen_awareness_enabled", True) is True,
         file_delete_enabled=merged.get("file_delete_enabled") is True,
@@ -1661,7 +1844,12 @@ def load_settings() -> Settings:
         remote_access_tls_cert=_text(merged.get("remote_access_tls_cert"), ""),
         remote_access_tls_key=_text(merged.get("remote_access_tls_key"), ""),
         remote_access_tls_host=_text(merged.get("remote_access_tls_host"), ""),
-        web_chat_enabled=merged.get("web_chat_enabled") is True,
+        voice_link_enabled=merged.get("voice_link_enabled") is True,
+        voice_link_host=_text(merged.get("voice_link_host"), defaults["voice_link_host"]),
+        voice_link_port=_port(merged.get("voice_link_port"), defaults["voice_link_port"]),
+        voice_link_voice=_text(merged.get("voice_link_voice"), ""),
+        voice_link_location=_text(merged.get("voice_link_location"), ""),
+        appearance=appearance_choice(merged.get("appearance")),
         web_chat_port=_port(merged.get("web_chat_port"), defaults["web_chat_port"]),
         fast_commands_enabled=bool(merged.get('fast_commands_enabled', True)),
         fast_commands_locales=[locale.casefold().replace('_', '-').split('-')[0]
@@ -1700,7 +1888,6 @@ def load_settings() -> Settings:
                                          or defaults["smarthome_mqtt_discovery_prefix"]),
         smarthome_mqtt_hidden=_string_list(merged.get("smarthome_mqtt_hidden"), []),
         smarthome_confirm_devices=_string_list(merged.get("smarthome_confirm_devices"), []),
-        smarthome_share_with_cloud=merged.get("smarthome_share_with_cloud") is True,
         apple_music_enabled=merged.get("apple_music_enabled") is True,
         apple_music_country=_store_country(merged.get("apple_music_country")),
         tts_pc_speakers_enabled=bool(merged.get("tts_pc_speakers_enabled", True)),
@@ -1785,6 +1972,7 @@ def load_settings() -> Settings:
 
         # Voice Activity Detection (VAD)
         vad_enabled=vad_enabled,
+        speech_detector=speech_detector,
         vad_aggressiveness=vad_aggressiveness,
         vad_frame_ms=vad_frame_ms,
         vad_pre_roll_ms=vad_pre_roll_ms,

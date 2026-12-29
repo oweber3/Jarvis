@@ -343,7 +343,7 @@ class TestSetting:
 
         field = next(fm for fm in FIELD_METADATA if fm.key == "gesture_snap_pointer_ring")
         assert field.field_type == "bool"
-        assert field.category == "extras" and field.section == "Gesture control"
+        assert field.category == "computer" and field.section == "Gesture control"
 
 
 class TestTrayWiring:
@@ -370,23 +370,26 @@ class TestTrayWiring:
         assert not ring.is_polling()
 
     def test_saving_settings_applies_the_switch_at_once(self, qapp, tmp_path, monkeypatch):
-        from unittest.mock import patch
+        from desktop_app import settings_window
 
         from PyQt6.QtWidgets import QDialog
 
-        _config(tmp_path, monkeypatch, {"gesture_snap_pointer_ring": False})
+        _config(tmp_path, monkeypatch, {"gesture_snap_pointer_ring": True})
         ring = _ring(_Flag(True))
         ring.start()
         ring.poll()
         _settle(ring, 0.2)
         tray = self._tray(ring)
 
-        class _Saved:
-            def exec(self):
-                return QDialog.DialogCode.Accepted
+        monkeypatch.setattr(settings_window, "fields_for_platform", lambda fields, platform: fields)
 
-        with patch("desktop_app.settings_window.SettingsWindow", return_value=_Saved()):
-            tray.show_settings()
+        def change(window):
+            window._widgets["gesture_snap_pointer_ring"].click()
+            return QDialog.DialogCode.Rejected
+
+        monkeypatch.setattr(settings_window.SettingsWindow, "exec", change)
+        monkeypatch.setattr(settings_window, "get_input_devices", lambda: [])
+        tray.show_settings()
         assert not ring.is_enabled()
         assert not ring.is_following()
         ring.shutdown()

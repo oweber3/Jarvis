@@ -589,7 +589,7 @@ def _run(flow: Callable[[Desktop], PlayOutcome]) -> PlayOutcome:
         finally:
             _FLOW_LOCK.release()
 
-    return run_bounded(work, TOTAL_TIMEOUT_SEC + WORKER_GRACE_SEC)
+    return run_bounded(work, TOTAL_TIMEOUT_SEC + WORKER_GRACE_SEC, mutating=True)
 
 
 def play_target(target: Target) -> PlayOutcome:

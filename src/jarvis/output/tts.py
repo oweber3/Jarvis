@@ -1,24 +1,22 @@
 from __future__ import annotations
-import platform
-import subprocess
-import threading
-import queue
-from collections import deque
-import shutil
-import signal
-import tempfile
+
 import os
 import re
 import sys
+import tempfile
+import threading
 import time
 import warnings
+from collections import deque
+from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 from ..assistant_state import AssistantState, set_state
 from .. import voice_levels
 from ..debug import debug_log
+from ..desktop_events import DesktopEvent, emit as emit_desktop_event
 from ..utils.audio_lock import portaudio_lock, stream_closed, stream_opened
 from . import kokoro
 from .model_download import download_verified
@@ -70,35 +68,6 @@ def _download_piper_voice(voice_name: str, progress_callback: Optional[Callable[
                                  label=f"Piper {desc}", progress=progress_callback):
             return None
     return str(models_dir / f"{voice_name}.onnx")
-
-
-# Default speaking rates for TTS estimation
-DEFAULT_WPM = 200  # Default rate used in config (words per minute)
-AUDIO_BUFFER_DELAY_SEC = 0.5  # Extra delay for audio buffer latency
-
-
-def _estimate_tts_duration(text: str, wpm: int) -> float:
-    """
-    Estimate how long TTS audio will take to play.
-
-    Args:
-        text: The text being spoken
-        wpm: Words per minute rate
-
-    Returns:
-        Estimated duration in seconds
-    """
-    # Count words (simple split on whitespace)
-    words = len(text.split())
-
-    # Calculate duration based on WPM
-    if wpm <= 0:
-        wpm = DEFAULT_WPM
-
-    duration_sec = (words / wpm) * 60.0
-
-    # Add buffer for audio latency
-    return duration_sec + AUDIO_BUFFER_DELAY_SEC
 
 
 def _extract_domain_description(url: str) -> tuple[str, bool]:
@@ -274,14 +243,247 @@ def _preprocess_for_speech(text: str) -> str:
     return result
 
 
-class ChatterboxTTS:
+class Utterance:
+    """One FIFO entry. The producer owns append/finish and either side can cancel."""
+
+    def __init__(self, engine: _QueuedTTS, completion_callback: Optional[Callable[[], None]],
+                 duration_callback: Optional[Callable[[float], None]],
+                 first_audio_callback: Optional[Callable[[], None]]) -> None:
+        self._engine = engine
+        self._completion = completion_callback
+        self._duration = duration_callback
+        self._first_audio = first_audio_callback
+        self._sentences: deque[str] = deque()
+        self._finished = False
+        self._done = False
+        self._cancelled = threading.Event()
+        self._spoken: list[str] = []
+        self._heard_at: list[float] = []
+        self._audio: Optional[_StreamedAudio] = None
+
+    @property
+    def spoken_text(self) -> str:
+        """Preprocessed sentences whose playback has begun, also available after cancellation."""
+        return " ".join(self._spoken)
+
+    @property
+    def timeline(self) -> list[tuple[float, str]]:
+        """When each sentence began to play (wall time) and its text, for locating an echo in the reply."""
+        return list(zip(self._heard_at, self._spoken))
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether the reply was cancelled before it had played to its end."""
+        return self._cancelled.is_set()
+
+    def append(self, sentence: str) -> None:
+        """Add one sentence without waiting for synthesis or playback."""
+        if self._finished or not sentence.strip():
+            return
+        text = _preprocess_for_speech(sentence).strip()
+        with self._engine._ready:
+            if text and not self._finished:
+                self._sentences.append(text)
+                self._engine._ready.notify()
+
+    def finish(self) -> None:
+        """Seal the input. Playback continues until the last sample drains."""
+        with self._engine._ready:
+            self._finished = True
+            self._engine._ready.notify()
+
+    def cancel(self) -> None:
+        """Discard this reply alone, including speech already buffered for playback."""
+        with self._engine._ready:
+            if self._done or self._cancelled.is_set():
+                return
+            self._cancel()
+            if self._engine._active is not self:
+                self._engine._queue.remove(self)
+        audio = self._audio
+        if audio is not None:
+            audio.abort()
+        debug_log("TTS utterance cancelled", "tts")
+
+    def _cancel(self) -> None:
+        # Called under the queue condition. This signal is never recycled for another reply.
+        self._cancelled.set()
+        self._finished = True
+        self._sentences.clear()
+        self._engine._ready.notify()
+
+    def _sentences_to_speak(self) -> Iterator[str]:
+        while True:
+            with self._engine._ready:
+                self._engine._ready.wait_for(lambda: self._sentences or self._finished)
+                if not self._sentences:
+                    return
+                text = self._sentences.popleft()
+            yield text
+
+    def _heard(self, text: str) -> None:
+        self._heard_at.append(time.time())
+        self._spoken.append(text)
+        self._engine._last_spoken = self._spoken
+
+    def _started(self) -> None:
+        callback, self._first_audio = self._first_audio, None
+        self._notify(callback)
+
+    def _notify(self, callback, *args) -> None:
+        if callback is not None and not self._cancelled.is_set():
+            try:
+                callback(*args)
+            except Exception as exc:
+                debug_log(f"TTS callback failed ({type(exc).__name__})", "tts")
+
+
+class _QueuedTTS:
+    """One speaking thread per engine. Queue membership and cancellation share one condition."""
+
+    speaks_sentences = True  # a reply can be supplied through ``open_utterance`` while it is still written
+
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self._ready = threading.Condition()
+        self._queue: deque[Utterance] = deque()
+        self._active: Optional[Utterance] = None
+        self._last_spoken: list[str] = []
+        self._thread: Optional[threading.Thread] = None
+        self._start_lock = threading.Lock()
+        self._starting = False
+        self._stopping = False
+
+    def start(self) -> None:
+        self._start()
+
+    def _start(self, reply: Optional[Utterance] = None) -> None:
+        if not self.enabled or self._thread is not None:
+            return
+        with self._start_lock:
+            with self._ready:
+                if self._thread is not None or self._stopping or (reply and reply._cancelled.is_set()):
+                    return
+                self._starting = True
+            try:
+                self._prepare()
+                with self._ready:
+                    if not self._stopping:
+                        worker = threading.Thread(target=self._run, name="tts", daemon=True)
+                        worker.start()
+                        self._thread = worker
+            finally:
+                with self._ready:
+                    self._starting = False
+                    if self._thread is None:
+                        self._stopping = False
+
+    def open_utterance(self, completion_callback: Optional[Callable[[], None]] = None,
+                       duration_callback: Optional[Callable[[float], None]] = None,
+                       first_audio_callback: Optional[Callable[[], None]] = None,
+                       *, cancel: Optional[threading.Event] = None) -> Utterance:
+        reply = Utterance(self, completion_callback, duration_callback, first_audio_callback)
+        with self._ready:
+            if not self.enabled or self._stopping or (cancel is not None and cancel.is_set()):
+                reply._cancel()
+                return reply
+            # Register before a potentially slow voice load so an interrupt reaches this reply too.
+            self._queue.append(reply)
+        try:
+            self._start(reply)
+        except BaseException:
+            reply.cancel()
+            raise
+        return reply
+
+    def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
+              duration_callback: Optional[Callable[[float], None]] = None,
+              first_audio_callback: Optional[Callable[[], None]] = None,
+              *, cancel: Optional[threading.Event] = None) -> None:
+        if self.enabled and text.strip():
+            reply = self.open_utterance(completion_callback, duration_callback, first_audio_callback, cancel=cancel)
+            try:
+                reply.append(text)
+            finally:
+                reply.finish()
+
+    def interrupt(self) -> None:
+        """Cancel the active reply and all replies already waiting behind it."""
+        self._interrupt(shutdown=False)
+
+    def stop(self) -> None:
+        """Wake a waiting consumer. A slow synthesiser retains its worker until it returns."""
+        worker = self._interrupt(shutdown=True)
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=2.0)
+
+    def _interrupt(self, shutdown: bool) -> Optional[threading.Thread]:
+        with self._ready:
+            worker = self._thread
+            if shutdown and (worker is not None or self._starting):
+                self._stopping = True
+            for reply in self._queue:
+                reply._cancel()
+            self._queue.clear()
+            active = self._active
+            if active is not None:
+                active._cancel()
+            self._ready.notify()
+        audio = active._audio if active is not None else None
+        if audio is not None:
+            audio.abort()
+        debug_log("TTS stopped" if shutdown else "TTS interrupted", "tts")
+        return worker
+
+    def _run(self) -> None:
+        while True:
+            with self._ready:
+                self._ready.wait_for(lambda: self._stopping or (
+                    self._queue and (self._queue[0]._sentences or self._queue[0]._finished)))
+                if self._stopping:
+                    self._thread = None
+                    self._stopping = False
+                    return
+                reply = self._queue.popleft()
+                if reply._sentences:
+                    self._active = reply
+                else:
+                    reply._done = True
+            try:
+                if reply._sentences and not reply._cancelled.is_set():
+                    set_state(AssistantState.SPEAKING)
+                    self._speak_once(reply)
+            except Exception as exc:
+                debug_log(f"TTS playback failed ({type(exc).__name__})", "tts")
+            finally:
+                with self._ready:
+                    self._active = None
+                    reply._done = reply._finished = True
+                    reply._sentences.clear()
+                # Completion can enqueue speech or stop the engine, so never call it under the lock.
+                reply._notify(reply._completion)
+                del reply
+
+    def is_speaking(self) -> bool:
+        return self._active is not None
+
+    @property
+    def ready(self) -> bool:
+        """The voice is loaded, so opening an utterance does not wait for it."""
+        return self.enabled and self._thread is not None
+
+    def get_last_spoken_text(self) -> str:
+        return " ".join(self._last_spoken)
+
+
+class ChatterboxTTS(_QueuedTTS):
     """Experimental TTS implementation using Resemble AI's Chatterbox model."""
 
     def __init__(self, enabled: bool = True, voice: Optional[str] = None, rate: Optional[int] = None,
                  device: str = "cuda", audio_prompt_path: Optional[str] = None,
                  exaggeration: float = 0.5, cfg_weight: float = 0.5,
                  pc_speakers_enabled: bool = True) -> None:
-        self.enabled = enabled
+        super().__init__(enabled)
         self.voice = voice  # Not used in Chatterbox, kept for interface compatibility
         self.rate = rate    # Not directly supported in Chatterbox, kept for interface compatibility
         self.device = device
@@ -290,26 +492,9 @@ class ChatterboxTTS:
         self.cfg_weight = cfg_weight
         self.pc_speakers_enabled = pc_speakers_enabled  # off plays muted, keeping the reply's timing
 
-        # Threading and queue setup (same as TextToSpeech)
-        self._q: queue.Queue[str] = queue.Queue()
-        self._thread: Optional[threading.Thread] = None
-        self._stop = threading.Event()
-        self._is_speaking = threading.Event()
-        self._last_spoken_text: str = ""
-        self._completion_callback: Optional[Callable[[], None]] = None
-        self._duration_callback: Optional[Callable[[float], None]] = None
-        self._first_audio_callback: Optional[Callable[[], None]] = None
-        self._should_interrupt = threading.Event()
-        # Bumped by interrupt(); queued replies from an earlier generation are dropped.
-        self._interrupt_generation = 0
-
-        # Chatterbox model (eagerly loaded during initialization)
         self._model = None
         self._model_error = None
-        # Lazy initialization flags
         self._initialized = False
-        self._init_lock = threading.Lock()
-        self._start_lock = threading.Lock()  # a reply's lazy start waits for a start already loading the model
 
     def _initialize_with_logging(self) -> None:
         """Initialize Chatterbox with proper logging."""
@@ -335,217 +520,77 @@ class ChatterboxTTS:
             print(f"🚀 [TTS] Loading Chatterbox model on {actual_device.upper()}...", file=sys.stderr)
 
             # Load model with proper device specification
+            emit_desktop_event(DesktopEvent.CHATTERBOX_PREPARING)
             self._model = ChatterboxModel.from_pretrained(device=actual_device)
+            emit_desktop_event(DesktopEvent.CHATTERBOX_READY)
 
             print("✅ [TTS] Chatterbox neural voice synthesis ready!", file=sys.stderr)
 
         except ImportError as e:
+            emit_desktop_event(DesktopEvent.CHATTERBOX_UNAVAILABLE)
             self._model_error = f"Chatterbox dependencies not available: {e}"
             print(f"❌ [TTS] Missing dependencies: {self._model_error}", file=sys.stderr)
             warnings.warn(f"ChatterboxTTS initialization failed: {self._model_error}")
         except Exception as e:
+            emit_desktop_event(DesktopEvent.CHATTERBOX_UNAVAILABLE)
             self._model_error = f"Failed to load Chatterbox model: {e}"
             print(f"❌ [TTS] Model loading failed: {self._model_error}", file=sys.stderr)
             warnings.warn(f"ChatterboxTTS initialization failed: {self._model_error}")
 
-    def _ensure_initialized(self) -> None:
-        """Initialize heavy dependencies only once, when actually needed."""
-        if self._initialized or not self.enabled:
-            return
-        with self._init_lock:
-            if self._initialized:
-                return
+    def _prepare(self) -> None:
+        if not self._initialized:
             self._initialize_with_logging()
             self._initialized = True
 
-    def _ensure_model(self) -> bool:
-        """Check if Chatterbox model is loaded. Returns True if successful."""
-        # Ensure lazy initialization happens before checking model
-        self._ensure_initialized()
-        if self._model is not None:
-            return True
-        if self._model_error is not None:
-            return False
-        return False
-
-    def start(self) -> None:
-        if not self.enabled or self._thread is not None:
+    def _speak_once(self, reply: Utterance) -> None:
+        if self._model is None:
+            warnings.warn("Chatterbox TTS not available, skipping speech synthesis")
             return
-        with self._start_lock:
-            if self._thread is not None:
+
+        import pygame
+        import torchaudio as ta
+
+        duration = 0.0
+        for text in reply._sentences_to_speak():
+            if reply._cancelled.is_set():
                 return
-            # Initialize on first actual start
-            self._ensure_initialized()
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
-
-    def stop(self) -> None:
-        if self._thread is None:
-            return
-        # Ensure any active speech is interrupted immediately
-        try:
-            self.interrupt()
-        except Exception:
-            pass
-        self._stop.set()
-        try:
-            self._q.put_nowait("")
-        except Exception:
-            pass
-        self._thread.join(timeout=2.0)
-        self._thread = None
-        self._stop.clear()
-
-    def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
-              duration_callback: Optional[Callable[[float], None]] = None,
-              first_audio_callback: Optional[Callable[[], None]] = None) -> None:
-        if not self.enabled or not text.strip():
-            return
-        # Lazy start the worker thread and lazy init on first speak
-        if self._thread is None:
-            self.start()
-        # Preprocess text for speech (convert links to readable descriptions)
-        processed_text = _preprocess_for_speech(text)
-        try:
-            # Callbacks travel with their text so queued replies keep their own.
-            self._q.put_nowait((self._interrupt_generation, processed_text, completion_callback,
-                                duration_callback, first_audio_callback))
-        except Exception:
-            pass
-
-    def interrupt(self) -> None:
-        """Stop current speech immediately, with any replies queued behind it"""
-        self._interrupt_generation += 1
-        self._should_interrupt.set()
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                item = self._q.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if not item:
-                continue
-            generation, text, self._completion_callback, self._duration_callback, self._first_audio_callback = item
-            if generation != self._interrupt_generation:
-                debug_log("TTS dropped a reply queued before an interrupt", "tts")
-                continue
-            try:
-                self._speak_once(text)
-            except Exception:
-                continue
-
-    def _speak_once(self, text: str) -> None:
-        self._is_speaking.set()
-        self._last_spoken_text = text
-        self._should_interrupt.clear()
-        interrupted = False
-        
-        # Signal speaking state to face widget
-        self._notify_speaking_state(True)
-
-        try:
-            # Check if model is available
-            if not self._ensure_model():
-                # Fall back to system TTS if Chatterbox fails
-                warnings.warn("Chatterbox TTS not available, skipping speech synthesis")
-                return
-
-            # Generate audio using Chatterbox
-            import tempfile
-            import pygame
-            import os
-
-            # Generate speech
             wav = self._model.generate(
-                text,
-                audio_prompt_path=self.audio_prompt_path,
-                exaggeration=self.exaggeration,
-                cfg_weight=self.cfg_weight
+                text, audio_prompt_path=self.audio_prompt_path,
+                exaggeration=self.exaggeration, cfg_weight=self.cfg_weight,
             )
-
-            # Calculate exact duration from audio samples
-            exact_duration = wav.shape[-1] / self._model.sr
-            debug_log(f"Chatterbox TTS synthesis complete: {exact_duration:.2f}s", "tts")
-
-            # Notify listener of exact duration for precise echo detection
-            if self._duration_callback is not None:
-                try:
-                    self._duration_callback(exact_duration)
-                except Exception as e:
-                    debug_log(f"Chatterbox TTS duration callback error: {e}", "tts")
-
-            # Save to temporary file
+            if reply._cancelled.is_set():
+                return
+            if not wav.shape[-1]:
+                continue
+            duration += wav.shape[-1] / self._model.sr
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
                 tmp_path = tmp_file.name
-
             try:
-                # Save audio
-                import torchaudio as ta
                 ta.save(tmp_path, wav, self._model.sr)
-
-                # Play audio using pygame (cross-platform)
+                if reply._cancelled.is_set():
+                    return
                 pygame.mixer.init(frequency=self._model.sr, size=-16, channels=1, buffer=1024)
                 pygame.mixer.music.load(tmp_path)
                 if not self.pc_speakers_enabled:
                     pygame.mixer.music.set_volume(0.0)
-                    debug_log("Chatterbox TTS playing muted: PC voice is off", "tts")
-                pygame.mixer.music.play()
-                self._notify_first_audio()
-
-                # Wait for playback to complete or interruption
+                with self._ready:
+                    if reply._cancelled.is_set():
+                        return
+                    pygame.mixer.music.play()
+                    if self.pc_speakers_enabled:
+                        reply._heard(text)
+                reply._started()
                 while pygame.mixer.music.get_busy():
-                    if self._should_interrupt.is_set():
+                    if reply._cancelled.wait(0.05):
                         pygame.mixer.music.stop()
-                        interrupted = True
-                        break
-                    pygame.time.wait(100)  # Check every 100ms
-
+                        return
             finally:
-                # Cleanup
-                pygame.mixer.quit()
                 try:
+                    pygame.mixer.quit()
+                finally:
                     os.unlink(tmp_path)
-                except Exception:
-                    pass
-
-        except Exception as e:
-            warnings.warn(f"Chatterbox TTS error: {e}")
-        finally:
-            self._is_speaking.clear()
-            
-            # Signal speaking stopped to face widget
-            self._notify_speaking_state(False)
-
-            # An interrupt during synthesis ends without reaching the playback loop.
-            interrupted = interrupted or self._should_interrupt.is_set()
-            # Call completion callback if set and not interrupted
-            if self._completion_callback is not None and not interrupted:
-                try:
-                    self._completion_callback()
-                except Exception:
-                    pass
-                self._completion_callback = None
-    
-    def _notify_first_audio(self) -> None:
-        callback, self._first_audio_callback = self._first_audio_callback, None
-        if callback is not None:
-            try:
-                callback()
-            except Exception as e:
-                debug_log(f"TTS first-audio callback error: {e}", "tts")
-
-    def _notify_speaking_state(self, is_speaking: bool) -> None:
-        """Report SPEAKING when a reply starts; the listener owns the states that follow."""
-        if is_speaking:
-            set_state(AssistantState.SPEAKING)
-
-    # Loopback guard helpers (same interface as TextToSpeech)
-    def is_speaking(self) -> bool:
-        return self._is_speaking.is_set()
-
-    def get_last_spoken_text(self) -> str:
-        return self._last_spoken_text
+        if duration:
+            reply._notify(reply._duration, duration)
 
 
 class _StreamedAudio:
@@ -564,9 +609,15 @@ class _StreamedAudio:
     only queues bytes in the sink; the sink's own thread does the sending.
     """
 
-    def __init__(self, lead_in: int = 0, output: Optional["VoiceSink"] = None,
-                 scale: Optional[Callable] = None, audible: bool = True) -> None:
+    def __init__(self, output: Optional["VoiceSink"] = None,
+                 scale: Optional[Callable] = None, audible: bool = True,
+                 reply: Optional[Utterance] = None) -> None:
         self._lock = threading.Lock()
+        self._aborted = False
+        self._reply = reply
+        self._markers: deque[tuple[int, str]] = deque()
+        self.samples = 0
+        self.stream = None
         self._chunks: deque = deque()
         self._offset = 0
         self._finished = False
@@ -581,6 +632,11 @@ class _StreamedAudio:
         self._out_released = 0
         self._out_error: Optional[str] = None
         self.output_drained = threading.Event()  # every output byte released after synthesis finished
+        self._lead_in = 0
+
+    def add_lead(self, lead_in: int) -> None:
+        """Delay the PC voice once the first chunk establishes the playback rate."""
+        self._lead_in = lead_in
         if lead_in > 0:
             import numpy as np
 
@@ -594,9 +650,12 @@ class _StreamedAudio:
         """Fade towards ``gain`` over the next block (ducking and restoring)."""
         self._target_gain = max(0.0, min(1.0, float(gain)))
 
-    def append(self, samples, output_pcm: Optional[bytes] = None) -> None:
+    def append(self, samples, output_pcm: Optional[bytes] = None, text: str = "") -> None:
         """Queue one chunk; with an output sink, ``output_pcm`` is its audio (None stops the output)."""
         with self._lock:
+            if text:
+                self._markers.append((self.samples, text))
+            self.samples += len(samples)
             self._chunks.append(samples)
             if self._out is not None and self._out_error is None:
                 if output_pcm is None:
@@ -607,6 +666,19 @@ class _StreamedAudio:
     def finish(self) -> None:
         with self._lock:
             self._finished = True
+
+    def abort(self) -> None:
+        """Interrupt only this utterance's devices, even if another has already started."""
+        self.close_output(abort=True)
+        if self.stream is None:
+            return
+        with portaudio_lock:
+            if self.stream is not None and not self._aborted:
+                self._aborted = True
+                try:
+                    self.stream.abort()
+                except Exception as exc:
+                    debug_log(f"TTS stream abort failed ({type(exc).__name__})", "tts")
 
     def close_output(self, abort: bool) -> None:
         """End (or abort) the voice output once; the callback releases nothing after this."""
@@ -650,6 +722,13 @@ class _StreamedAudio:
             if self._out is not None and self._out_error is None:
                 self._release_output(start, target)
                 drained = self._finished and not self._out_chunks
+            # A sentence counts for echo only once an audible output reaches its first sample.
+            heard = self._taken - self._lead_in if self._audible else 0
+            if self._out is not None and self._out_error is None:
+                heard = max(heard, self._out_released)
+            while self._markers and self._markers[0][0] < heard:
+                _, text = self._markers.popleft()
+                self._reply._heard(text)
         if drained:
             self.output_drained.set()
         out[written:] = 0
@@ -695,7 +774,7 @@ class _StreamedAudio:
             self._out_error = f"write failed ({type(e).__name__})"
 
 
-class PiperTTS:
+class PiperTTS(_QueuedTTS):
     """TTS implementation using Piper (local neural TTS with exact duration).
 
     Piper generates actual audio samples, enabling precise duration calculation
@@ -722,7 +801,7 @@ class PiperTTS:
         pc_speakers_enabled: bool = True,
         voice_outputs: Sequence["VoiceOutput"] = (),
     ) -> None:
-        self.enabled = enabled
+        super().__init__(enabled)
         self.voice = voice  # Not used in Piper, kept for interface compatibility
         self.rate = rate    # Not directly supported, use length_scale instead
         self.model_path = model_path
@@ -734,32 +813,14 @@ class PiperTTS:
         self.pc_speakers_enabled = pc_speakers_enabled
         self.voice_outputs = list(voice_outputs)
 
-        # Threading and queue setup (same pattern as other TTS engines)
-        self._q: queue.Queue[str] = queue.Queue()
-        self._thread: Optional[threading.Thread] = None
-        self._stop = threading.Event()
-        self._is_speaking = threading.Event()
-        self._last_spoken_text: str = ""
-        self._completion_callback: Optional[Callable[[], None]] = None
-        self._duration_callback: Optional[Callable[[float], None]] = None
-        self._first_audio_callback: Optional[Callable[[], None]] = None
-        self._should_interrupt = threading.Event()
-        # Bumped by interrupt(); queued replies from an earlier generation are dropped.
-        self._interrupt_generation = 0
-        self._duck_gain = 1.0  # persists across sentences until restored or interrupted
-        self._playing: Optional[_StreamedAudio] = None
+        self._duck_gain = 1.0  # persists across sentences within an utterance
 
         # Piper voice (lazy loaded)
         self._voice = None
         self._sample_rate: int = 22050  # Piper default, updated on model load
         self._initialized = False
         self._init_lock = threading.Lock()
-        self._start_lock = threading.RLock()  # one start at a time; re-entrant for KokoroTTS.start
         self._init_error: Optional[str] = None
-
-        # Audio stream for interruption
-        self._audio_stream = None
-        self._audio_lock = threading.Lock()
 
     def _ensure_initialized(self) -> bool:
         """Load the voice once. Returns True when one is ready to speak."""
@@ -804,6 +865,8 @@ class PiperTTS:
 
                 downloaded_path = _download_piper_voice(voice_name, progress_callback=progress)
 
+                emit_desktop_event(DesktopEvent.PIPER_DOWNLOAD_READY if downloaded_path
+                                   else DesktopEvent.PIPER_DOWNLOAD_FAILED)
                 if not downloaded_path:
                     self._init_error = f"Failed to download voice: {voice_name}"
                     debug_log(f"Piper TTS init failed: {self._init_error}", "tts")
@@ -852,13 +915,41 @@ class PiperTTS:
 
         if not self._ensure_initialized():
             return None, self._sample_rate
-        chunks = [chunk.audio_int16_array for chunk in self._voice.synthesize(_preprocess_for_speech(text),
-                                                                              self._synthesis_config())]
+        rate = self._sample_rate
+        chunks = []
+        for samples, rate, _ in self._chunks(iter([_preprocess_for_speech(text)]), threading.Event()):
+            chunks.append(samples)
         samples = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
-        return samples, self._sample_rate
+        return samples, rate
+
+    def _chunks(self, sentences: Iterator[str], cancelled: threading.Event):
+        """Piper yields a chunk per sentence. Put the configured gap only between non-empty chunks."""
+        import numpy as np
+
+        config = self._synthesis_config()
+        voice = self._voice
+        rate = self._sample_rate
+        pause = round(min(2.0, max(0.0, self.sentence_silence)) * rate)
+        produced = False
+        for text in sentences:
+            if cancelled.is_set():
+                return
+            for chunk in voice.synthesize(text, config):
+                if cancelled.is_set():
+                    return
+                samples = chunk.audio_int16_array
+                if not len(samples):
+                    continue
+                if produced and pause:
+                    yield np.zeros(pause, dtype=np.int16), rate, ""
+                yield samples, rate, text
+                text = ""
+                produced = True
+                if cancelled.is_set():
+                    return
 
     def _synthesis_config(self):
-        """Piper's settings for one reply (a Kokoro voice ignores them)."""
+        """Piper's settings for one reply."""
         from piper.config import SynthesisConfig
         return SynthesisConfig(
             speaker_id=self.speaker,
@@ -867,23 +958,9 @@ class PiperTTS:
             noise_w_scale=self.noise_w,
         )
 
-    def start(self) -> None:
-        if not self.enabled or self._thread is not None:
-            return
-        # The daemon starts the voice while Whisper loads, so the first reply's lazy start can arrive
-        # mid-load: it waits here for that start instead of loading and warming a second time.
-        with self._start_lock:
-            if self._thread is not None:
-                return
-            # Initialize model eagerly at startup (downloads if needed)
-            # This provides better UX - download happens during startup, not first speech
-            self._ensure_initialized()
-            # An output's converter can take a second to load; keep it out of the first reply. It runs here,
-            # not on a thread: a DLL load racing the listener's microphone probe can deadlock on the Windows
-            # loader lock and stall start-up.
-            self._warm_voice_outputs()
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
+    def _prepare(self) -> None:
+        self._ensure_initialized()
+        self._warm_voice_outputs()
 
     def _warm_voice_outputs(self) -> None:
         """Let each output load its converter here: off the starting thread, DLL loads can deadlock."""
@@ -896,39 +973,6 @@ class PiperTTS:
             except Exception as e:
                 debug_log(f"Piper TTS voice output {output.name} warm-up failed: {type(e).__name__}", "tts")
 
-    def stop(self) -> None:
-        if self._thread is None:
-            return
-        try:
-            self.interrupt()
-        except Exception:
-            pass
-        self._stop.set()
-        try:
-            self._q.put_nowait("")
-        except Exception:
-            pass
-        self._thread.join(timeout=2.0)
-        self._thread = None
-        self._stop.clear()
-
-    def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
-              duration_callback: Optional[Callable[[float], None]] = None,
-              first_audio_callback: Optional[Callable[[], None]] = None) -> None:
-        if not self.enabled or not text.strip():
-            return
-        # Lazy start the worker thread
-        if self._thread is None:
-            self.start()
-        # Preprocess text for speech
-        processed_text = _preprocess_for_speech(text)
-        try:
-            # Callbacks travel with their text so queued replies keep their own.
-            self._q.put_nowait((self._interrupt_generation, processed_text, completion_callback,
-                                duration_callback, first_audio_callback))
-        except Exception:
-            pass
-
     @property
     def is_ducked(self) -> bool:
         return self._duck_gain < 1.0
@@ -936,32 +980,18 @@ class PiperTTS:
     def duck(self, gain: float = 0.15) -> None:
         """Lower the voice at once, within about one audio block, without stopping it."""
         self._duck_gain = max(0.0, min(1.0, float(gain)))
-        playing = self._playing
+        active = self._active
+        playing = active._audio if active is not None else None
         if playing is not None:
             playing.set_gain(self._duck_gain)
 
     def unduck(self) -> None:
         """Restore full volume."""
-        self._duck_gain = 1.0
-        playing = self._playing
-        if playing is not None:
-            playing.set_gain(1.0)
+        self.duck(1.0)
 
-    def interrupt(self) -> None:
-        """Stop current speech immediately, with any replies queued behind it."""
-        self._interrupt_generation += 1
-        self._should_interrupt.set()
+    def _interrupt(self, shutdown: bool) -> Optional[threading.Thread]:
         self._duck_gain = 1.0
-        playing = self._playing
-        if playing is not None:
-            playing.close_output(abort=True)
-        with self._audio_lock:
-            if self._audio_stream is not None:
-                try:
-                    with portaudio_lock:
-                        self._audio_stream.abort()
-                except Exception:
-                    pass
+        return super()._interrupt(shutdown)
 
     def _open_voice_output(self) -> Tuple[Optional["VoiceOutput"], Optional["VoiceSink"]]:
         """The first enabled output that opens a sink for this reply, or ``(None, None)``."""
@@ -978,199 +1008,91 @@ class PiperTTS:
             debug_log(f"Piper TTS voice output {output.name} unavailable at reply start", "tts")
         return None, None
 
-    def _output_audio(self, output: "VoiceOutput", samples) -> Optional[bytes]:
+    def _output_audio(self, output: "VoiceOutput", samples, rate: int) -> Optional[bytes]:
         """One chunk converted for the output, or None (which stops the output for this reply)."""
         try:
-            return output.convert(samples, self._sample_rate)
+            return output.convert(samples, rate)
         except Exception as e:
             debug_log(f"Piper TTS voice output conversion failed: {type(e).__name__}", "tts")
             return None
 
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                item = self._q.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if not item:
-                continue
-            generation, text, self._completion_callback, self._duration_callback, self._first_audio_callback = item
-            if generation != self._interrupt_generation:
-                debug_log("TTS dropped a reply queued before an interrupt", "tts")
-                continue
-            try:
-                self._speak_once(text)
-            except Exception as e:
-                debug_log(f"Piper TTS error in _speak_once: {e}", "tts")
-                continue
+    def _speak_once(self, reply: Utterance) -> None:
+        if reply._cancelled.is_set():
+            return
+        if not self._ensure_initialized():
+            if self._init_error:
+                print(f"  ⚠️ Piper TTS: {self._init_error}", flush=True)
+            return
 
-    def _speak_once(self, text: str) -> None:
-        self._is_speaking.set()
-        self._last_spoken_text = text
-        self._should_interrupt.clear()
-        interrupted = False
+        import sounddevice as sd
 
-        # Signal speaking state to face widget
-        self._notify_speaking_state(True)
+        start_time = time.monotonic()
+        pc_audible = bool(self.pc_speakers_enabled)
+        output, sink = self._open_voice_output()
+        audio = _StreamedAudio(output=sink, scale=output.scale if sink is not None else None,
+                               audible=pc_audible, reply=reply)
+        reply._audio = audio
+        audio.set_gain(self._duck_gain)
+        audio._gain = self._duck_gain
+        played_out = False
+
+        def audio_callback(outdata, frames, time_info, status):
+            if reply._cancelled.is_set():
+                raise sd.CallbackAbort()
+            if not audio.fill(outdata[:, 0]):
+                raise sd.CallbackStop()
 
         try:
-            # Initialize on first use
-            if not self._ensure_initialized():
-                if self._init_error:
-                    print(f"  ⚠️ Piper TTS: {self._init_error}", flush=True)
-                return
-
-            import sounddevice as sd
-
-            start_time = time.time()
-
-            debug_log(f"Piper TTS starting synthesis: {len(text.split())} words", "tts")
-
-            # Check for interruption before synthesis
-            if self._should_interrupt.is_set():
-                debug_log("Piper TTS interrupted before synthesis", "tts")
-                return
-
-            # Synthesis yields one chunk per sentence. Playback starts with the
-            # first chunk while the rest are synthesised.
-            syn_config = self._synthesis_config()
-            # The switches are honoured as set: an unavailable output never turns the PC voice on.
-            pc_audible = bool(self.pc_speakers_enabled)
-            output, sink = self._open_voice_output()
-            # With both voices on, the PC starts later so it lines up with the output's buffered playback.
-            lead_in = round(_output_lead_ms(output) * self._sample_rate / 1000) \
-                if sink is not None and pc_audible else 0
-            if sink is not None or not pc_audible:
-                debug_log(f"Piper TTS outputs: PC {'on' if pc_audible else 'off'}, "
-                          f"{output.name if sink is not None else 'no extra output'}, "
-                          f"PC delay {lead_in} samples", "tts")
-            audio = _StreamedAudio(lead_in=lead_in, output=sink,
-                                   scale=output.scale if sink is not None else None, audible=pc_audible)
-            audio.set_gain(self._duck_gain)
-            audio._gain = self._duck_gain  # a ducked reply starts ducked, without a fade-in
-            self._playing = audio
-            blocksize = 1024  # Small blocks for responsive interruption
-
-            def audio_callback(outdata, frames, time_info, status):
-                if self._should_interrupt.is_set():
-                    raise sd.CallbackAbort()
-                if not audio.fill(outdata[:, 0]):
-                    raise sd.CallbackStop()
-
-            total_samples = 0
-            played_out = False
-            try:
-                for chunk in self._voice.synthesize(text, syn_config):
-                    if self._should_interrupt.is_set():
-                        interrupted = True
-                        debug_log("Piper TTS interrupted during synthesis", "tts")
-                        return
-                    samples = chunk.audio_int16_array
-                    if len(samples) == 0:
-                        continue
-                    audio.append(samples, self._output_audio(output, samples) if audio.has_output else None)
-                    total_samples += len(samples)
-                    if self._audio_stream is None:
-                        with self._audio_lock:
-                            with portaudio_lock:
-                                self._audio_stream = sd.OutputStream(
-                                    samplerate=self._sample_rate,
-                                    channels=1,
-                                    dtype='int16',
-                                    blocksize=blocksize,
-                                    callback=audio_callback,
-                                )
-                                stream_opened(self._audio_stream)
-                                self._audio_stream.start()
-                        debug_log(f"Piper TTS first audio {(time.time() - start_time) * 1000:.0f} ms after synthesis began", "tts")
-                        self._notify_first_audio()
-                audio.finish()
-
-                if total_samples == 0:
-                    debug_log("Piper TTS: no audio generated", "tts")
+            for samples, rate, text in self._chunks(reply._sentences_to_speak(), reply._cancelled):
+                if reply._cancelled.is_set():
                     return
+                if audio.stream is None:
+                    # A first-chunk fallback can change the rate. Establish the lead with the actual voice.
+                    lead_in = round(_output_lead_ms(output) * rate / 1000) if sink is not None and pc_audible else 0
+                    audio.add_lead(lead_in)
+                pcm = self._output_audio(output, samples, rate) if audio.has_output else None
+                if reply._cancelled.is_set():
+                    return
+                audio.append(samples, pcm, text)
+                if audio.stream is None:
+                    with portaudio_lock:
+                        if reply._cancelled.is_set():
+                            return
+                        audio.stream = sd.OutputStream(samplerate=rate, channels=1, dtype="int16",
+                                                       blocksize=1024, callback=audio_callback)
+                        stream_opened(audio.stream)
+                        if reply._cancelled.is_set():
+                            return
+                        audio.stream.start()
+                    debug_log(f"TTS first audio {(time.monotonic() - start_time) * 1000:.0f} ms after synthesis began", "tts")
+                    reply._started()
+            audio.finish()
+            if audio.stream is None or reply._cancelled.is_set():
+                return
 
-                # Exact duration of the PC playback (sync delay included), for echo detection
-                exact_duration = (total_samples + lead_in) / self._sample_rate
-                debug_log(f"Piper TTS synthesis complete: {exact_duration:.2f}s, {total_samples} samples", "tts")
-                if self._duration_callback is not None:
-                    try:
-                        self._duration_callback(exact_duration)
-                    except Exception as e:
-                        debug_log(f"Piper TTS duration callback error: {e}", "tts")
-
-                # Wait for playback to complete
-                while self._audio_stream is not None and self._audio_stream.active:
-                    if self._should_interrupt.is_set():
-                        interrupted = True
-                        with self._audio_lock:
-                            if self._audio_stream is not None:
-                                with portaudio_lock:
-                                    self._audio_stream.abort()
-                        break
-                    if audio.has_output:
-                        # End as soon as the last output audio is queued, so the sink sends its final
-                        # partial block now rather than after the PC's delayed tail.
-                        if audio.output_drained.wait(0.05):
-                            audio.close_output(abort=False)
-                    else:
-                        time.sleep(0.05)
-                played_out = not self._should_interrupt.is_set()
-            finally:
-                audio.close_output(abort=not played_out)
-                self._playing = None
-                with self._audio_lock:
-                    if self._audio_stream is not None:
-                        try:
-                            with portaudio_lock:
-                                stream_closed(self._audio_stream)
-                                self._audio_stream.close()
-                        except Exception:
-                            pass
-                        self._audio_stream = None
-
-            actual_duration = time.time() - start_time
-            debug_log(f"Piper TTS complete: actual={actual_duration:.2f}s (audio={exact_duration:.2f}s)", "tts")
-
-        except Exception as e:
-            debug_log(f"Piper TTS error: {e}", "tts")
-            print(f"  ⚠️ Piper TTS error: {e}", flush=True)
+            duration = (audio.samples + lead_in) / rate
+            debug_log(f"TTS synthesis complete, {duration:.2f}s including pauses and lead", "tts")
+            reply._notify(reply._duration, duration)
+            while audio.stream.active and not reply._cancelled.is_set():
+                if audio.has_output:
+                    # Flush the sink's final partial block before the delayed PC tail.
+                    if audio.output_drained.wait(0.05):
+                        audio.close_output(abort=reply._cancelled.is_set())
+                else:
+                    reply._cancelled.wait(0.05)
+            played_out = not reply._cancelled.is_set()
         finally:
-            self._is_speaking.clear()
-            self._notify_speaking_state(False)
-
-            # interrupt() aborts the stream, so playback can end on an inactive
-            # stream before the wait loop sees the flag.
-            interrupted = interrupted or self._should_interrupt.is_set()
-            if interrupted:
-                debug_log("Piper TTS interrupted; completion callback skipped", "tts")
-            # Call completion callback if set and not interrupted
-            if self._completion_callback is not None and not interrupted:
-                try:
-                    self._completion_callback()
-                except Exception as e:
-                    print(f"  ⚠️ Piper TTS completion callback error: {e}", flush=True)
-                self._completion_callback = None
-
-    def _notify_first_audio(self) -> None:
-        callback, self._first_audio_callback = self._first_audio_callback, None
-        if callback is not None:
-            try:
-                callback()
-            except Exception as e:
-                debug_log(f"TTS first-audio callback error: {e}", "tts")
-
-    def _notify_speaking_state(self, is_speaking: bool) -> None:
-        """Report SPEAKING when a reply starts; the listener owns the states that follow."""
-        if is_speaking:
-            set_state(AssistantState.SPEAKING)
-
-    # Loopback guard helpers (same interface as TextToSpeech)
-    def is_speaking(self) -> bool:
-        return self._is_speaking.is_set()
-
-    def get_last_spoken_text(self) -> str:
-        return self._last_spoken_text
+            if played_out:
+                audio.close_output(abort=reply._cancelled.is_set())
+            else:
+                audio.abort()
+            reply._audio = None
+            self._duck_gain = 1.0
+            with portaudio_lock:
+                if audio.stream is not None:
+                    stream, audio.stream = audio.stream, None
+                    stream_closed(stream)
+                    stream.close()
 
 
 class KokoroTTS(PiperTTS):
@@ -1215,24 +1137,19 @@ class KokoroTTS(PiperTTS):
             self.engine_in_use = "piper"
 
     def _use_kokoro(self, voice) -> None:
-        self._voice = _GuardedKokoro(self, voice)
+        self._voice = voice
         self._sample_rate = kokoro.SAMPLE_RATE
         self.engine_in_use = "kokoro"
         self.fallback_reason = None
         print(f"🔊 Kokoro voice ready: {kokoro.KOKORO_VOICES.get(self.kokoro_voice, self.kokoro_voice)} "
               f"on the {getattr(voice, 'device', 'processor')}", flush=True)
 
-    def start(self) -> None:
-        if not self.enabled or self._thread is not None:
-            return
-        with self._start_lock:
-            if self._thread is not None:
-                return
-            super().start()
-            downloading = self._download_thread is not None and self._download_thread.is_alive()
-            if self.engine_in_use != "kokoro" and not downloading                 and not kokoro.kokoro_files_present(self.kokoro_model_dir):
-                self._download_thread = threading.Thread(target=self._download, daemon=True, name="kokoro-download")
-                self._download_thread.start()
+    def _prepare(self) -> None:
+        super()._prepare()
+        downloading = self._download_thread is not None and self._download_thread.is_alive()
+        if self.engine_in_use != "kokoro" and not downloading and not kokoro.kokoro_files_present(self.kokoro_model_dir):
+            self._download_thread = threading.Thread(target=self._download, daemon=True, name="kokoro-download")
+            self._download_thread.start()
 
     def _download(self) -> None:
         print(f"📥 Downloading the Kokoro voice files ({kokoro.KOKORO_DOWNLOAD_MB} MB, one time)", flush=True)
@@ -1242,17 +1159,18 @@ class KokoroTTS(PiperTTS):
             print(message, file=sys.stderr, flush=True)
 
         if kokoro.download_kokoro(self.kokoro_model_dir, progress):
+            emit_desktop_event(DesktopEvent.KOKORO_DOWNLOAD_READY)
             print("✅ Kokoro voice files downloaded; Kokoro speaks from the next reply", flush=True)
             self.kokoro_downloaded.set()
         else:
+            emit_desktop_event(DesktopEvent.KOKORO_DOWNLOAD_FAILED)
             print("⚠️ Kokoro voice files could not be downloaded; Piper keeps speaking", flush=True)
             print("   Choose Kokoro again in Settings to retry", flush=True)
 
-    def _speak_once(self, text: str) -> None:
-        # Switch on the speaking thread, between replies, so a reply never changes voice half-way.
+    def _speak_once(self, reply: Utterance) -> None:
+        # Switch on the speaking thread between utterances, even when the producer takes a long pause.
         if self.kokoro_downloaded.is_set() and self.engine_in_use != "kokoro":
             self.kokoro_downloaded.clear()
-            generation = self._interrupt_generation
             try:
                 self._use_kokoro(kokoro.load_kokoro_voice(self.kokoro_model_dir, self.kokoro_voice,
                                                          self.kokoro_speed, self.kokoro_device))
@@ -1261,35 +1179,40 @@ class KokoroTTS(PiperTTS):
                 self.fallback_reason = str(e)
                 print(f"⚠️ Kokoro voice unavailable: {e}", flush=True)
                 print("   🔁 Piper keeps speaking", flush=True)
-            if generation != self._interrupt_generation:
-                # Loading takes seconds; an interrupt meanwhile cancels this reply as it would mid-speech.
-                debug_log("Kokoro TTS reply interrupted while the voice loaded", "tts")
-                return
-        super()._speak_once(text)
+        super()._speak_once(reply)
 
+    def _chunks(self, sentences: Iterator[str], cancelled: threading.Event):
+        if self.engine_in_use != "kokoro":
+            yield from super()._chunks(sentences, cancelled)
+            return
 
-class _GuardedKokoro:
-    """A Kokoro voice that hands over to Piper when synthesis fails (for example the graphics card runs out of
-    memory), so a failure while speaking never silences Jarvis. Before any audio of the reply, Piper speaks
-    the whole reply; after some audio, the reply ends and later replies use Piper."""
-
-    def __init__(self, owner: "KokoroTTS", voice) -> None:
-        self._owner = owner
-        self._voice = voice
-        self.device = getattr(voice, "device", "processor")
-
-    def synthesize(self, text: str, config):
+        voice = self._voice
         produced = False
-        try:
-            for chunk in self._voice.synthesize(text, config):
-                produced = True
-                yield chunk
-        except Exception as e:
-            owner = self._owner
-            owner._fall_back_to_piper(f"Kokoro failed while speaking ({type(e).__name__}: {e})")
-            if produced or owner._voice is None:
-                raise
-            yield from owner._voice.synthesize(text, owner._synthesis_config())
+        for text in sentences:
+            if cancelled.is_set():
+                return
+            try:
+                for chunk in voice.synthesize(text, produced):
+                    if cancelled.is_set():
+                        return
+                    samples = chunk.audio_int16_array
+                    if len(samples):
+                        yield samples, kokoro.SAMPLE_RATE, text
+                        produced = True
+                        text = ""
+                    if cancelled.is_set():
+                        return
+            except Exception as exc:
+                if cancelled.is_set():
+                    return
+                with self._init_lock:
+                    if self._voice is voice:
+                        self._fall_back_to_piper(f"Kokoro failed while speaking ({type(exc).__name__}: {exc})")
+                if produced or self._voice is None:
+                    raise
+                # Before first audio, retry the failed sentence and carry on in the same voice.
+                yield from super()._chunks(chain([text], sentences), cancelled)
+                return
 
 
 # The longest the PC voice waits for an extra voice output (extensions/extensions.spec.md, Voice outputs).
@@ -1382,10 +1305,3 @@ def create_tts_engine(
                          **piper_kwargs)
     # Default to Piper TTS
     return PiperTTS(**piper_kwargs)
-
-
-def json_escape_ps(s: str) -> str:
-    # For PowerShell, use double quotes and escape internal double quotes
-    # This avoids issues with apostrophes in contractions like "you're"
-    escaped = s.replace('"', '""')
-    return '"' + escaped + '"'

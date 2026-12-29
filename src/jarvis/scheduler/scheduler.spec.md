@@ -41,12 +41,14 @@ When the scheduler starts, every pending item that came due more than 2 minutes 
 
 - prints the sentence (`⏰`) to the console;
 - records it in the shared dialogue memory as an assistant message, so "what was that?" works;
-- shows it in the chat: bundled chat views get it through `add_chat_result_listener`, and in subprocess mode the daemon emits a `notice` chat IPC event (`desktop_app/chat_window.spec.md`);
+- shows it in chat through the shared dialogue memory mirrored by `ChatHub` (`webchat/webchat.spec.md`),
 - speaks it through `VoiceListener.speak_announcement`, which uses the listener's normal reply output (`_speak_reply`), so a voice stop, the orb or barge-in interrupt it as they interrupt a reply, and the hot window opens after it for a follow-up. While the user is in the middle of a request or a reply is being generated, the announcement is only queued for speech after it: it never ends that engagement, changes the face or opens the hot window. Without a listener the TTS engine speaks it directly; with TTS off it is printed and shown only.
 
 The text is redacted before it goes anywhere. An announcement is spoken once; alarms do not repeat.
 
 `deliver_announcement(text, private_sources=...)` takes the private sources the announcement quoted (empty for timers, alarms, reminders and routines that read nothing private). A private announcement is a private turn, exactly as a reply that quoted those sources is (`reply/engine.py` `_deliver_reply`): it is stored in the dialogue memory with `diary=False` and its `private_sources`, so it never reaches the diary or the graph, the web chat stores it as private, and Codex and Claude see it in the recent dialogue only while every source it quoted is turned on and shared (`bridge.settings.share_private_turn`). The console prints `⏰ 🔒 Announcement withheld from the log (it quotes private data).` instead of the text. It is still spoken and shown in the chat views.
+
+Announcements sound at the PC only. A voice satellite's request therefore cannot set a timer, alarm or reminder (`voice_link/voice_link.spec.md`, Timers).
 
 ## Tool: `scheduleControl`
 
@@ -91,7 +93,7 @@ A routine (`routines/routines.spec.md`) runs on its own only when its definition
 A routine with `"report": "results"` is a briefing: what its steps found is the point. A morning briefing is simply such a routine whose steps are information tools, for example `getWeather`, `getTime` and a `webSearch` for the news; it uses whatever tools it lists, so a calendar tool added later can be a step without any change here.
 
 - Run by hand, `routineControl run` returns the report followed by each done step's label and result, and the reply model reads it out (briefings are therefore not fast commands).
-- Run on schedule, the done steps' results go to the local model in one call (`briefing.py`), fenced as data, with the instruction to say them as a short spoken briefing in the routine's language. The model is the `BACKGROUND` tier, which is local in every reply mode, so a briefing's results never reach a cloud provider through this path. If the call fails or returns nothing, Jarvis says the briefing ran but could not be put into words. See `docs/llm_contexts.md`.
+- Run on schedule, the done steps' results go to the local model in one call (`briefing.py`), fenced as data, with the instruction to say them as a short spoken briefing in the routine's language. The model is the `BACKGROUND` tier, which is local in every reply mode, so a briefing's results never reach a cloud provider through this path. If the call fails or returns nothing, Jarvis says the briefing ran but could not be put into words. See `docs/llm_contexts.md`. A briefing with an unknown step announces the step report alongside any briefing from the completed steps.
 - A scheduled run happens on the scheduler thread, outside the reply engine, so `run_scheduled_routine` owns the private-turn mark there: it consumes any stale mark before the steps run, consumes the sources the steps marked (`calendar`, `email`, `documentSearch`, `activityLog`) after them, and passes them with whatever it announces next (the briefing, the could-not-be-put-into-words sentence or a failure). The announcement is then private (Announcing). A run whose steps read nothing private announces as before.
 
 ## Daemon

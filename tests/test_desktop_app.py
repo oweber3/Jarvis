@@ -1602,6 +1602,7 @@ class TestDaemonSmokeTest:
         with patch("jarvis.daemon.load_settings") as mock_load, \
              patch("jarvis.daemon.Database") as mock_db, \
              patch("jarvis.daemon.start_mcp_discovery"), \
+             patch("jarvis.webchat.runtime.start", return_value=None), \
              patch("jarvis.daemon.DialogueMemory") as mock_dm, \
              patch("jarvis.daemon.get_location_context", return_value="Location: Test"), \
              patch("jarvis.daemon.create_tts_engine") as mock_tts, \
@@ -1797,45 +1798,12 @@ class TestRuntimeStatusDialog:
         assert close_btn, "dialog must expose a Close button"
 
 
-class TestTrayMenuLayout:
-    """The tray menu groups the listening controls together: the
-    Start/Stop Listening toggle sits directly above the listening Status
-    line in the same section of the menu."""
-
-    def _tray_menu(self, qapp):
-        from desktop_app.app import JarvisSystemTray
-        from PyQt6.QtWidgets import QSystemTrayIcon
-
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray.tray_icon = QSystemTrayIcon()
-        tray.create_menu()
-        return tray.menu
-
-    def test_listening_toggle_is_above_status_in_same_section(self, qapp):
-        menu = self._tray_menu(qapp)
-        actions = list(menu.actions())
-
-        toggle_idx = next(
-            i for i, a in enumerate(actions) if "Listening" in a.text()
-        )
-        status_idx = next(
-            i for i, a in enumerate(actions) if "Status:" in a.text()
-        )
-
-        assert toggle_idx < status_idx
-        between = actions[toggle_idx + 1 : status_idx]
-        assert not any(a.isSeparator() for a in between), (
-            "Start/Stop Listening and the Status line must share one menu section"
-        )
-
 class TestListeningWindowVisibility:
     """Starting or stopping the assistant must never change the visibility
     of the log viewer or the face window.
 
-    The windows open automatically once at app launch; after that the tray
-    menu's "View Logs" / "Show Face" actions are the only controls:
-    start_daemon must not force them open and stop_daemon must not hide
-    them (even when the diary dialog appears).
+    The launch hook owns the initial visibility. The tray offers Help > Logs
+    and Show Jarvis / Hide Jarvis. The diary dialog leaves those windows alone.
     """
 
     def _tray_for_start(self, monkeypatch):
@@ -1849,13 +1817,10 @@ class TestListeningWindowVisibility:
         tray.log_viewer = MagicMock()
         tray.face_window = MagicMock()
         tray.memory_viewer = MagicMock()
-        tray.chat_window = None
-        tray._chat_submit_fn = None
-        tray._chat_cancel_fn = None
-        tray._chat_control_fn = None
         tray.log_reader_threads = []
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.app = MagicMock()
@@ -1902,14 +1867,13 @@ class TestListeningWindowVisibility:
         tray.face_window = MagicMock()
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.app = MagicMock()
         tray.update_icon = MagicMock()
         tray._set_chat_daemon_status = MagicMock()
         tray._daemon_stop_expected = False
-        tray.chat_window = None
-        tray._chat_submit_fn = None
 
         fake_dialog = MagicMock()
         monkeypatch.setattr(app_mod, "DiaryUpdateDialog", MagicMock(return_value=fake_dialog))
@@ -1939,13 +1903,13 @@ class TestListeningWindowVisibility:
         tray.face_window = MagicMock()
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.app = MagicMock()
         tray.update_icon = MagicMock()
         tray._set_chat_daemon_status = MagicMock()
         tray._daemon_stop_expected = False
-        tray._chat_submit_fn = lambda text: None
 
         fake_proc = MagicMock()
         fake_proc.poll.return_value = 0  # process already exited
@@ -2006,11 +1970,11 @@ class TestListeningWindowVisibility:
         tray.face_window = MagicMock()
         tray.log_signals = MagicMock()
         tray.tray_icon = MagicMock()
+        tray._notifications = MagicMock()
         tray.toggle_action = MagicMock()
         tray.status_action = MagicMock()
         tray.update_icon = MagicMock()
         tray._set_chat_daemon_status = MagicMock()
-        tray._chat_submit_fn = lambda text: None
 
         fake_state, JarvisState = self._patch_face_state(monkeypatch)
         tray.check_daemon_status()
@@ -2026,22 +1990,6 @@ class TestListeningWindowVisibility:
         # ...but the log/face windows keep their current visibility.
         tray.face_window.hide.assert_not_called()
         tray.log_viewer.hide.assert_not_called()
-
-    def test_show_launch_windows_opens_log_and_face_windows(self, qapp):
-        """The launch hook opens the log and face windows once at startup."""
-        import desktop_app.app as app_mod
-
-        tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
-        tray.log_viewer = MagicMock()
-        tray.face_window = MagicMock()
-
-        tray.show_launch_windows()
-
-        tray.log_viewer.show.assert_called_once()
-        tray.log_viewer.raise_.assert_called_once()
-        tray.log_viewer.activateWindow.assert_called_once()
-        tray.face_window.show.assert_called_once()
-        tray.face_window.raise_.assert_called_once()
 
     def test_launch_flow_wires_launch_windows_after_daemon_start(self):
         """main() still auto-opens the windows on launch, but through the

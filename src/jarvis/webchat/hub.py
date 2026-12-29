@@ -1,9 +1,9 @@
 """The web chat's view of Jarvis: which chat is open, what lands in it, and what the page is told.
 
 Jarvis has one dialogue memory, so one chat is open at a time: the one whose turns the memory holds.
-The hub mirrors every turn the memory gains into that chat (typed replies, voice and the outcome of a
-confirmed action all arrive the same way), swaps the memory when another chat is opened, and keeps the
-page's long polls waiting on ``rev``. See ``webchat.spec.md``.
+The hub saves typed turns, confirmation outcomes and, by default, desktop voice exchanges in that
+chat. It swaps the memory when another chat is opened and keeps the page's long polls
+waiting on ``rev``. See ``webchat.spec.md``.
 """
 from __future__ import annotations
 
@@ -11,7 +11,10 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
+
+if TYPE_CHECKING:
+    from ..memory.conversation import StoredTurn
 
 from ..debug import debug_log
 from ..memory.chat_store import ANY_PROJECT, Chat, ChatStore, Message
@@ -58,7 +61,7 @@ class ModelResult:
 def chat_dict(chat: Chat) -> Dict[str, Any]:
     return {"id": chat.id, "project_id": chat.project_id, "title": chat.title, "created_at": chat.created_at,
             "updated_at": chat.updated_at, "last_mode": chat.last_mode, "last_model": chat.last_model,
-            "pinned": chat.pinned}
+            "pinned": chat.pinned, "voice_joins": chat.voice_joins}
 
 
 def message_dict(message: Message) -> Dict[str, Any]:
@@ -97,6 +100,8 @@ class ChatHub:
         self._outcomes: Dict[int, str] = {}
         self._memory = None
         self._cursor = 0.0
+        self._skip_voice_reply = False
+        self._unsaved_voice: set[float] = set()
         self._signature = None
         self._working = None  # the latest step of the typed request in flight, as last seen (``sync``)
         self._stop = threading.Event()
@@ -200,6 +205,8 @@ class ChatHub:
         keeps the thread the page shows while the owner reads."""
         self._let_go_of_memory()
         self._memory, self._cursor = memory, 0.0
+        self._skip_voice_reply = False
+        self._unsaved_voice.clear()
         if memory is None:
             return
         memory.keep_last_turns(self._restore_turns)
@@ -226,9 +233,30 @@ class ChatHub:
         self._store.set_active_chat_id(chat.id)
         return chat.id
 
+    def set_voice_joins(self, chat_id: str, enabled: bool) -> None:
+        with self._sync_lock:
+            self.sync()  # Finish mirroring speech already received under the current preference.
+            self._store.set_voice_joins(chat_id, enabled)
+
     def _store_turn(self, chat_id: str, turn) -> None:
+        # The request and reply can arrive in different passes. A phone voice request has its own
+        # pending record and always belongs to the chat, just like a typed message.
+        pending = self._typed_in_flight()
+        if turn.role == "user":
+            self._skip_voice_reply = not pending and not self._store.get_chat(chat_id).voice_joins
+            if self._skip_voice_reply:
+                # Keep only the timestamps still held in live memory. Never copy the text to a second store.
+                self._unsaved_voice.intersection_update(m.ts for m in self._memory.messages_after(0))
+                self._unsaved_voice.add(turn.ts)
+                return
+        elif self._skip_voice_reply:
+            self._skip_voice_reply = False
+            if not pending:
+                self._unsaved_voice.add(turn.ts)
+                self._take_steps(turn)
+                return
         last = self._store.last_messages(chat_id, 1)
-        if self._typed_in_flight():
+        if pending:
             source = self._inflight_source()
         elif turn.role == "assistant" and last and last[0].role == "assistant":
             source = "confirmed"  # a reply with no request before it: the outcome of a confirmed action
@@ -251,7 +279,7 @@ class ChatHub:
         if not found:
             return []
         self._step_cursor = found[-1].seq
-        debug_log(f"webchat: {len(found)} tool steps stored with a reply", "webchat")
+        debug_log(f"webchat: {len(found)} tool steps collected for a reply", "webchat")
         return [{"tool": s.tool, "status": s.status,
                  "label": humanise(s.tool) if turn.private else s.label,
                  "summary": None if turn.private else s.summary} for s in found]
@@ -264,7 +292,7 @@ class ChatHub:
         return [self._turn_payload(m) for m in self._store.last_messages(chat_id, self._restore_turns)]
 
     @staticmethod
-    def _turn_payload(m: Message) -> dict:
+    def _turn_payload(m: Message | StoredTurn) -> dict:
         """A stored message as the daemon takes a conversation's turn: a private one keeps its sources."""
         return {"role": m.role, "content": m.content,
                 **({"diary": False, "private_sources": list(m.private_sources)} if m.private else {})}
@@ -406,6 +434,8 @@ class ChatHub:
         that lands right after the swap still reaches the new chat."""
         self._store.set_active_chat_id(chat_id)
         self._cursor = cursor
+        self._skip_voice_reply = False
+        self._unsaved_voice.clear()
         self._drop_steps()
         with self._cond:
             self._notices.clear()
@@ -491,7 +521,15 @@ class ChatHub:
             if self._typed_in_flight():
                 return SubmitResult("busy", 0)
             words = stored[index].content if text is None else text
-            history = [self._turn_payload(m) for m in stored]
+            # Rewind checks the live conversation atomically against this history. Include just the
+            # unsaved voice turns still in that conversation, keeping their private source restrictions.
+            turns: list[Message | StoredTurn] = list(stored)
+            if self._unsaved_voice:
+                target = stored[index]
+                turns.extend(m for m in self._memory.messages_after(0) if m.ts in self._unsaved_voice)
+                turns.sort(key=lambda m: m.ts)
+                index = turns.index(target)
+            history = [self._turn_payload(m) for m in turns]
             # Refused before anything changed, a rewind is told by its answer alone: the page puts the chat and
             # the words back itself, so a notice would say it twice.
             query_id = self._register(source, on_finish, told_by_answer=True)
@@ -509,6 +547,8 @@ class ChatHub:
                     self._finish(query_id, "not_taken_back")
                     return False
                 self._cursor = cursor
+                self._skip_voice_reply = False
+                self._unsaved_voice = {ts for ts in self._unsaved_voice if ts <= cursor}
                 self._drop_steps()
                 with self._cond:
                     self._notices.clear()
@@ -684,7 +724,7 @@ class ChatHub:
                 "cloud": {**cloud, "models": self._backend.cloud_models()} if cloud else None}
 
     def suggestions(self) -> Dict[str, Any]:
-        """The start screen's cards. Never fails: a backend that cannot say gives the generic examples."""
+        """The phone start screen's cards. Never fails: a backend that cannot say gives the generic examples."""
         try:
             sources = self._backend.suggestion_sources()
             templates = suggestions.load_templates(self._backend.suggestion_languages())

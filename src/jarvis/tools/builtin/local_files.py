@@ -84,6 +84,16 @@ def resolve_path(raw: Any) -> Path:
     return path
 
 
+def _saved_folder(raw: Any, cfg: Any) -> Any:
+    """The path of a folder the user gave a name to (memory/saved_places.spec.md), or ``raw`` when it already
+    names something or is not a saved name."""
+    from ...memory import saved_places
+    text = str(raw).strip()
+    if any(char in text for char in '\\/:~') or text.casefold() in KNOWN_FOLDERS or resolve_path(text).exists():
+        return raw
+    return saved_places.lookup(getattr(cfg, 'db_path', None), text) or raw
+
+
 def inside_home(path: Path) -> bool:
     home = _home()
     return path == home or home in path.parents
@@ -295,6 +305,8 @@ class LocalFilesTool(Tool):
                 return ToolExecutionResult(success=False, reply_text="localFiles requires a JSON object with at least 'operation' and 'path'.")
 
             operation = str(args.get("operation") or "").strip().lower()
+            if operation in ('find', 'list') and args.get('path'):
+                args = {**args, 'path': _saved_folder(args['path'], context.cfg)}
             if operation == 'find':
                 return self._find(args, context)
             if operation in ('move', 'copy', 'rename'):

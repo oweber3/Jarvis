@@ -61,6 +61,24 @@ class TestDiarySummariserHygieneLive:
         )
         return summary or "", topics or ""
 
+    def test_previous_and_new_information_survive_an_incremental_save(self):
+        from jarvis.memory.conversation import generate_conversation_summary
+        summary, topics = generate_conversation_summary(
+            ["User: My sister lives in Lisbon.", "User: I just adopted a dog called Miso."],
+            "The user lives in Bristol.", make_eval_llm_config(), timeout_sec=60,
+        )
+        assert summary and topics
+        assert all(name in summary.casefold() for name in ("bristol", "lisbon", "miso"))
+
+    def test_keeps_both_topics_and_returns_usable_tags(self):
+        summary, topics = self._summarise([
+            "User: I live in Bristol.",
+            "Assistant: Understood.",
+            "User: My parrot is called Pepper.",
+        ])
+        assert "bristol" in summary.casefold() and "pepper" in summary.casefold()
+        assert len([tag for tag in topics.split(",") if tag.strip()]) >= 2
+
     def test_omits_deflection_narration_for_unknown_entity(self):
         """A conversation where the assistant deflected on an unknown entity,
         then eventually found an answer, must summarise only the resolved fact —

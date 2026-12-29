@@ -18,6 +18,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 SCENARIO = r"""
@@ -98,3 +100,17 @@ def test_listener_imports_without_portaudio():
         attr="sd",
     )
     _assert_ok(result)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("module", ["jarvis.listening.listener", "jarvis.dictation.dictation_engine"])
+def test_unreachable_audio_server_disables_capture_without_blocking_startup(module):
+    # PortAudioError derives directly from Exception and the import fails before
+    # sounddevice can expose the class to its caller.
+    _assert_ok(_run(
+        module,
+        dep="sounddevice",
+        error='type("PortAudioError", (Exception,), {})("Cannot connect to audio server")',
+        attr="sd",
+        extra="import jarvis.daemon",
+    ))

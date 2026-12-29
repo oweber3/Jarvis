@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer
 from PyQt6.QtGui import QFont
 
-from desktop_app.themes import apply_theme, divider, hud_heading
+from desktop_app.themes import apply_theme, divider, window_heading
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +144,7 @@ class DictationHistoryWindow(QMainWindow):
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(12)
 
-        title_section, _, self._subtitle = hud_heading("Dictation", "Dictation History", "No dictations yet")
+        title_section, _, self._subtitle = window_heading("Dictation History", "No dictations yet")
 
         header_layout.addWidget(title_section, 1)
 

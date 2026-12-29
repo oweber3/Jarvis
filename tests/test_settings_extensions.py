@@ -58,7 +58,7 @@ def test_extension_settings_save_like_built_in_ones(open_window):
     win._widgets["robot_level"].setValue(3)  # the default
     win._widgets["robot_blink"].setChecked(False)
     win._widgets["robot_host"].setText("10.0.0.9")
-    win._on_save()
+    win._widgets["robot_host"].editingFinished.emit()
     saved = json.loads(cfg.read_text())
     assert "robot_level" not in saved
     assert saved["robot_blink"] is False and saved["robot_host"] == "10.0.0.9"
@@ -69,8 +69,8 @@ def test_a_disabled_extension_has_no_page_and_keeps_its_values(open_window):
 
     win, cfg = open_window({"robot_level": 7})
     assert sidebar_labels(win) == [label for _key, label in CATEGORIES]
-    win._widgets["windows_tools_enabled"].setChecked(False)
-    win._on_save()
+    win._widgets["fast_commands_enabled"].click()
+    win._widgets["low_power_mode"].click()
     assert json.loads(cfg.read_text())["robot_level"] == 7
 
 
@@ -106,5 +106,4 @@ def test_a_key_two_extensions_declare_is_shown_once(open_window, tmp_path):
     win, cfg = open_window({"extensions_enabled": ["robot", "twin"], "robot_level": 7})
     assert [fm.key for fm in win._fields].count("robot_level") == 1
     win._widgets["robot_level"].setValue(5)
-    win._on_save()
     assert json.loads(cfg.read_text())["robot_level"] == 5

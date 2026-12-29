@@ -1,27 +1,23 @@
-"""
-🎨 Jarvis UI Theme
-
-The one look every Jarvis window wears: the cinematic cyan/blue HUD of the live
-orb. The orb's own colours (``ORB_PALETTE``) are the single source;
-``HUD_COLORS`` derives the UI palette from them, ``HUD_THEME_STYLESHEET``
-renders the shared Qt stylesheet from that palette, and ``LINE_ICONS`` are
-the line icons drawn in it. Window modules name roles (object names and a few
-dynamic properties) and never carry colours or stylesheets of their own.
-
-Nothing drawn on screen uses emoji: text is plain, and icons are the line
-icons below.
-"""
+"""Shared desktop surfaces, typography and icons. The orb has its own fixed colour palette."""
 
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from string import Template
 from typing import Optional
 
-# Colours of the live orb (``orb_widget``). The orb paints its states from
-# these, and the HUD palette below is derived from them, so every window and
-# the orb stay one look. Green, amber and red are the status hues.
+# assistant-ui voice orb variants, independent of window appearance.
+ORB_VARIANTS = {
+    "blue": ((0.2, 0.5, 1.0), (0.4, 0.7, 1.0), (0.1, 0.3, 0.8)),
+    "grey": ((0.55, 0.55, 0.6), (0.7, 0.7, 0.75), (0.4, 0.4, 0.45)),
+    "violet": ((0.6, 0.3, 1.0), (0.8, 0.5, 1.0), (0.4, 0.15, 0.8)),
+    "emerald": ((0.15, 0.75, 0.55), (0.3, 0.9, 0.7), (0.1, 0.55, 0.4)),
+    "error": ((0.9, 0.2, 0.2), (1.0, 0.45, 0.4), (0.7, 0.1, 0.15)),
+}
+
+# Fixed emblem and HUD colours.
 ORB_PALETTE = {
     "backdrop": "#05070c",
     "cyan": "#22d3ee",
@@ -43,11 +39,53 @@ ORB_PALETTE = {
     "red_light": "#f87171",
 }
 
-# The UI palette, taken from the orb. Muted text is the orb's lightest slate:
-# its mid slate is under 4.5:1 on the orb backdrop. Success, warning and error
-# keep their familiar hues. ``hairline`` is the faint cyan edge of HUD panels
-# and dividers; ``panel_top`` is the top-lit end of a panel's gradient.
-HUD_COLORS = {
+# A palette has the same roles in every window, including the memory viewer.
+def _palette(light: bool) -> dict[str, str]:
+    def tone(dark: str, day: str) -> str:
+        return day if light else dark
+
+    colours = {
+        "bg_primary": tone("#1c1c1b", "#fcfbf9"),
+        "bg_secondary": tone("#161615", "#f2f1ee"),
+        "bg_card": tone("#232321", "#f8f7f4"),
+        "bg_tertiary": tone("#292927", "#ffffff"),
+        "bg_hover": tone("#333330", "#e8e6e2"),
+        "text_primary": tone("#f0efeb", "#21211f"),
+        "text_secondary": tone("#deddd7", "#373734"),
+        "text_muted": tone("#b8b6af", "#575650"),
+        "hairline": tone("#393936", "#deddd8"),
+        "control_border": tone("#868580", "#787771"),
+        "focus": tone("#a4c7f3", "#154d87"),
+        "popup_border": tone("#52524e", "#c9c7c2"),
+        "switch_on": tone("#6dab7e", "#34784a"),
+        "switch_off": tone("#8a8984", "#777670"),
+        "switch_thumb": tone("#101210", "#ffffff"),
+        "success": tone("#95d9a8", "#20663c"),
+        "warning": tone("#f2c483", "#794600"),
+        "error": tone("#ffaaa3", "#9c2924"),
+        "success_glow": tone("#26392a", "#e2f3e5"),
+        "warning_glow": tone("#393124", "#fff0d9"),
+        "error_glow": tone("#422a28", "#fbe9e7"),
+    }
+    for role in ("success", "warning", "error"):
+        colours[role + "_light"] = colours[role]
+        colours[role + "_border"] = colours[role]
+    for key, role in {
+        "accent_primary": "text_primary", "accent_secondary": "text_secondary",
+        "accent_deep": "text_primary", "accent_indigo": "text_secondary",
+        "accent_muted": "text_muted", "accent_glow": "bg_hover", "indigo_glow": "bg_hover",
+        "border": "control_border", "border_strong": "control_border", "border_glow": "focus",
+        "success_deep": "success", "panel_top": "bg_card",
+    }.items():
+        colours[key] = colours[role]
+    return colours
+
+
+PALETTES = {"dark": _palette(False), "light": _palette(True)}
+HUD_COLORS = PALETTES["dark"].copy()
+
+# Phone colours are independent of desktop appearance.
+PHONE_COLOURS = {
     "bg_primary": ORB_PALETTE["backdrop"],
     "bg_secondary": "#0b1220",
     "bg_tertiary": "#111c30",
@@ -87,9 +125,7 @@ HUD_COLORS = {
     "error_border": "rgba(239, 68, 68, 0.35)",
 }
 
-# The light variant of the UI palette, for the web chat's light mode (the Qt windows stay dark). It has
-# the same keys as ``HUD_COLORS``; text and accents meet WCAG AA (4.5:1) on the surfaces they sit on.
-HUD_COLORS_LIGHT = {
+PHONE_COLOURS_LIGHT = {
     "bg_primary": "#f4f7fb",
     "bg_secondary": "#ffffff",
     "bg_tertiary": "#e6edf6",
@@ -128,8 +164,10 @@ HUD_COLORS_LIGHT = {
     "error_glow": "rgba(185, 28, 28, 0.10)",
     "error_border": "rgba(185, 28, 28, 0.35)",
 }
+_appearance = "dark"
+_resolved = "dark"
 
-# Type: the system UI face, and a monospace face for values, codes and logs.
+
 FONT_UI = "'Segoe UI', '.AppleSystemUIFont', sans-serif"
 FONT_MONO = "'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace"
 
@@ -137,7 +175,7 @@ _TOKENS = {**HUD_COLORS, "font_ui": FONT_UI, "font_mono": FONT_MONO}
 
 
 # The shared Qt stylesheet. Colours are ``$palette_key`` tokens filled from
-# ``HUD_COLORS``. Roles are object names (``QLabel#eyebrow``) and, for states
+# ``HUD_COLORS``. Roles are object names (``QLabel#heading``) and, for states
 # that change at run time, dynamic properties set through ``set_role`` and
 # ``set_state``.
 _THEME_TEMPLATE = Template("""
@@ -145,11 +183,13 @@ _THEME_TEMPLATE = Template("""
         background-color: $bg_primary;
     }
 
-    QWidget {
+    .QWidget, QStackedWidget, QScrollArea, QWidget#settingsPage, QWizard QWidget#qt_scrollarea_viewport {
         background-color: $bg_primary;
         color: $text_primary;
         font-family: $font_ui;
     }
+
+    QWidget#voiceOrb { background: transparent; }
 
     /* ---- Text roles ---------------------------------------------------- */
 
@@ -158,11 +198,6 @@ _THEME_TEMPLATE = Template("""
         background: transparent;
     }
 
-    QLabel#eyebrow {
-        color: $accent_primary;
-        font-size: 10px;
-        font-weight: 600;
-    }
 
     QLabel#title {
         font-size: 20px;
@@ -233,12 +268,12 @@ _THEME_TEMPLATE = Template("""
     }
 
     QLabel#caption {
-        font-size: 10px;
+        font-size: 12px;
         color: $text_muted;
     }
 
     QLabel#hint_indented {
-        font-size: 11px;
+        font-size: 12px;
         color: $text_muted;
         padding-left: 24px;
     }
@@ -258,7 +293,7 @@ _THEME_TEMPLATE = Template("""
     }
 
     QLabel#hint {
-        font-size: 11px;
+        font-size: 12px;
         color: $text_muted;
     }
 
@@ -299,7 +334,7 @@ _THEME_TEMPLATE = Template("""
 
     QLabel#badge, QLabel#badge-success, QLabel#badge-warning {
         border-radius: 4px;
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 700;
         padding: 2px 8px;
     }
@@ -326,7 +361,7 @@ _THEME_TEMPLATE = Template("""
         color: $text_muted;
         background-color: $bg_tertiary;
         border-radius: 3px;
-        font-size: 10px;
+        font-size: 12px;
         padding: 1px 5px;
     }
 
@@ -375,7 +410,7 @@ _THEME_TEMPLATE = Template("""
 
     QLabel#accent_hint {
         color: $accent_secondary;
-        font-size: 11px;
+        font-size: 12px;
     }
 
     QLabel#detail_panel {
@@ -411,8 +446,7 @@ _THEME_TEMPLATE = Template("""
     /* ---- Panels -------------------------------------------------------- */
 
     QFrame#card, QWidget#download_card, QFrame#dictation_card {
-        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-            stop:0 $panel_top, stop:1 $bg_card);
+        background: $panel_top;
         border: 1px solid $hairline;
         border-radius: 10px;
     }
@@ -462,7 +496,7 @@ _THEME_TEMPLATE = Template("""
 
     QTextEdit#console, QTextBrowser#console {
         font-family: $font_mono;
-        font-size: 11px;
+        font-size: 12px;
         color: $text_muted;
     }
 
@@ -492,9 +526,9 @@ _THEME_TEMPLATE = Template("""
     QPushButton {
         background-color: $bg_tertiary;
         color: $text_primary;
-        border: 1px solid $hairline;
+        border: 1px solid $control_border;
         border-radius: 6px;
-        padding: 8px 18px;
+        padding: 7px 12px;
         font-weight: 600;
     }
 
@@ -524,15 +558,13 @@ _THEME_TEMPLATE = Template("""
     }
 
     QPushButton#primary {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-            stop:0 $accent_primary, stop:1 $accent_deep);
+        background: $accent_primary;
         color: $bg_primary;
         border: none;
     }
 
     QPushButton#primary:hover {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-            stop:0 $accent_secondary, stop:1 $accent_primary);
+        background: $accent_secondary;
         color: $bg_primary;
     }
 
@@ -565,15 +597,13 @@ _THEME_TEMPLATE = Template("""
     }
 
     QPushButton#success {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-            stop:0 $success, stop:1 $success_deep);
+        background: $success;
         color: $bg_primary;
         border: none;
     }
 
     QPushButton#success:hover {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-            stop:0 $success_light, stop:1 $success);
+        background: $success_light;
         color: $bg_primary;
     }
 
@@ -612,13 +642,46 @@ _THEME_TEMPLATE = Template("""
         margin-right: 8px;
     }
 
-    QComboBox QAbstractItemView {
+    QMenu {
         background-color: $bg_card;
         color: $text_primary;
-        border: 1px solid $border_glow;
-        border-radius: 6px;
-        selection-background-color: $accent_glow;
-        selection-color: $accent_secondary;
+        border: 1px solid $popup_border;
+        border-radius: 10px;
+        padding: 5px;
+        font-family: $font_ui;
+    }
+    QMenu::item {
+        color: $text_primary;
+        background: transparent;
+        padding: 7px 30px 7px 14px;
+        border-radius: 5px;
+    }
+    QMenu::item:selected, QComboBox QAbstractItemView::item:selected {
+        color: $text_primary;
+        background: $bg_hover;
+    }
+    QMenu::item:disabled { color: $text_muted; }
+    QMenu::icon { padding-left: 7px; }
+    QMenu::separator {
+        height: 1px;
+        background: $hairline;
+        margin: 4px 8px;
+    }
+    QComboBoxPrivateContainer { background: transparent; border: none; }
+    QComboBox QAbstractItemView {
+        color: $text_primary;
+        background: $bg_card;
+        border: 1px solid $popup_border;
+        border-radius: 8px;
+        padding: 4px;
+        outline: none;
+        selection-background-color: $bg_hover;
+        selection-color: $text_primary;
+    }
+    QComboBox QAbstractItemView::item {
+        min-height: 24px;
+        padding: 2px 6px;
+        border-radius: 4px;
     }
 
     QCheckBox {
@@ -699,8 +762,7 @@ _THEME_TEMPLATE = Template("""
     }
 
     QSlider::sub-page:horizontal {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-            stop:0 $accent_deep, stop:1 $accent_primary);
+        background: $accent_deep;
         border-radius: 2px;
     }
 
@@ -724,13 +786,12 @@ _THEME_TEMPLATE = Template("""
         min-height: 8px;
         max-height: 14px;
         text-align: center;
-        font-size: 10px;
+        font-size: 12px;
         color: $text_secondary;
     }
 
     QProgressBar::chunk {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-            stop:0 $accent_deep, stop:1 $accent_primary);
+        background: $accent_deep;
         border-radius: 3px;
     }
 
@@ -806,7 +867,7 @@ _THEME_TEMPLATE = Template("""
         left: 16px;
         padding: 0 8px;
         color: $accent_primary;
-        font-size: 11px;
+        font-size: 12px;
     }
 
     QTabWidget::pane {
@@ -879,7 +940,7 @@ _THEME_TEMPLATE = Template("""
     QListWidget::item:selected {
         background-color: $accent_glow;
         color: $accent_secondary;
-        border-left-color: $accent_primary;
+        border-left-color: transparent;
     }
 
     QListWidget::item:hover:!selected {
@@ -887,9 +948,35 @@ _THEME_TEMPLATE = Template("""
         color: $text_primary;
     }
 
-    QListWidget#nav {
-        background-color: $bg_secondary;
-        padding: 8px 6px;
+    QWidget#sidebar, QListWidget#nav, QListWidget#searchResults {
+        background: $bg_secondary;
+        border: none;
+        padding: 0;
+    }
+    QListWidget#nav::item:selected, QListWidget#searchResults::item:selected {
+        background: $bg_hover;
+        color: $text_primary;
+        border-radius: 6px;
+        border: none;
+    }
+    QLabel#settingName { color: $text_primary; font-weight: 500; }
+    QLabel#settingError { color: $error; }
+    QPushButton#disclosure {
+        color: $text_muted;
+        padding: 3px;
+        text-align: left;
+        border: 1px solid transparent;
+        background: transparent;
+        font-weight: 400;
+    }
+    QPushButton#disclosure:hover { color: $text_primary; }
+    QLineEdit#settingsSearch { background: $bg_primary; }
+    QWidget#settingsPage QComboBox { padding: 5px 9px; }
+    QWidget#settingsPage QSpinBox, QWidget#settingsPage QDoubleSpinBox { min-width: 68px; }
+    QWidget#settingsPage QSpinBox#sharingLimit { min-width: 32px; padding: 5px 6px; }
+    QComboBox:focus, QPushButton:focus, QPushButton#disclosure:focus, QCheckBox:focus,
+    QRadioButton:focus, QLineEdit:focus, QListWidget:focus::item:selected {
+        border: 1px solid $focus;
     }
 
     QListWidget#nav::item {
@@ -910,58 +997,18 @@ _THEME_TEMPLATE = Template("""
     QToolTip {
         background-color: $bg_card;
         color: $text_primary;
-        border: 1px solid $border_glow;
-        border-radius: 4px;
+        border: 1px solid $popup_border;
+        border-radius: 6px;
         padding: 6px 10px;
     }
 
-    QMenu {
-        background-color: $bg_card;
-        color: $text_primary;
-        border: 1px solid $border_glow;
-        border-radius: 8px;
-        padding: 6px;
-    }
 
-    QMenu::item {
-        padding: 7px 24px 7px 10px;
-        border-radius: 4px;
-        border-left: 2px solid transparent;
-        color: $text_secondary;
-    }
 
-    QMenu::item:selected {
-        background-color: $accent_glow;
-        color: $accent_secondary;
-        border-left-color: $accent_primary;
-    }
 
-    QMenu::item:disabled {
-        color: $text_muted;
-        background: transparent;
-        border-left-color: transparent;
-    }
 
-    QMenu::icon {
-        padding-left: 6px;
-    }
 
-    QMenu::indicator {
-        width: 16px;
-        height: 16px;
-        padding-left: 4px;
-    }
 
-    QMenu::separator {
-        height: 1px;
-        background-color: $hairline;
-        margin: 6px 10px;
-    }
 
-    QMenu::right-arrow {
-        width: 10px;
-        height: 10px;
-    }
 
     /* ---- Status rows shared by the wizard and dialogs ------------------- */
 
@@ -979,7 +1026,7 @@ _THEME_TEMPLATE = Template("""
 
     /* ---- Setup wizard -------------------------------------------------- */
 
-    QWizard {
+    QWizard, QWizard QWizardPage, QWizard .QFrame, QWizard QScrollArea > QWidget > QWidget {
         background: $bg_primary;
     }
 
@@ -993,8 +1040,7 @@ _THEME_TEMPLATE = Template("""
     }
 
     QWizard QFrame#card {
-        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-            stop:0 $panel_top, stop:1 $bg_secondary);
+        background: $panel_top;
         border: 1px solid $hairline;
         border-radius: 12px;
         padding: 0;
@@ -1016,15 +1062,10 @@ _THEME_TEMPLATE = Template("""
         font-size: 14px;
     }
 
-    QWizard QLabel#setupBrand {
-        color: $accent_primary;
-        font-size: 11px;
-        font-weight: 700;
-    }
 
     QWizard QLabel#setupStage {
         color: $text_muted;
-        font-size: 11px;
+        font-size: 12px;
         padding: 6px 10px;
         border-bottom: 2px solid $border;
     }
@@ -1071,15 +1112,15 @@ _THEME_TEMPLATE = Template("""
 
     QWizard QScrollArea {
         border: none;
-        background: transparent;
+        background: $bg_primary;
     }
 
     QWizard QTextEdit#console {
-        font-size: 10px;
+        font-size: 12px;
     }
 
     QWizard QLabel#model_name {
-        font-size: 11px;
+        font-size: 12px;
         color: $text_primary;
     }
 
@@ -1106,12 +1147,11 @@ _THEME_TEMPLATE = Template("""
         border-radius: 6px;
         padding: 6px 10px;
         color: $text_primary;
-        font-size: 11px;
+        font-size: 12px;
     }
 
     QWizard QLabel#tip {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-            stop:0 $accent_glow, stop:1 $indigo_glow);
+        background: $accent_glow;
         border: 1px solid $border_glow;
         border-radius: 8px;
         padding: 12px 16px;
@@ -1134,85 +1174,6 @@ def build_theme_stylesheet(colours: dict[str, str]) -> str:
 HUD_THEME_STYLESHEET = build_theme_stylesheet(HUD_COLORS)
 
 
-# The chat window's own look: a phone-like glass surface, SMS bubbles in the
-# orb's colours and a composer with round send and stop buttons.
-_CHAT_TEMPLATE = Template("""
-    QMainWindow#chatWindow, QWidget#phoneShell { background: transparent; }
-    QWidget#chatSurface {
-        background: $bg_primary; border: 1px solid $border;
-        border-radius: 28px;
-    }
-    QWidget#chatSurface QWidget { background: transparent; }
-    QLabel { color: $text_primary; }
-    QLabel#chatEyebrow { color: $text_muted; font-size: 10px; letter-spacing: 2px; }
-    QLabel#chatName { color: $text_primary; font-size: 24px; font-weight: 600; }
-    QLabel#chatCapsule {
-        color: $accent_secondary; background: $bg_secondary;
-        border: 1px solid $border_glow; border-radius: 12px;
-        padding: 5px 12px; font-size: 10px; letter-spacing: 2px;
-    }
-    QPushButton#chatWindowControl {
-        color: $text_secondary; background: transparent; border: none;
-        border-radius: 18px; padding: 0; font-size: 19px; min-width: 36px;
-    }
-    QPushButton#chatWindowControl:hover { background: $bg_hover; color: $text_primary; }
-    QPushButton#chatWindowControl:focus { border: 1px solid $accent_primary; }
-    QLabel#chatEmptyTitle { font-size: 24px; font-weight: 600; color: $text_primary; }
-    QLabel#chatEmptyDetail { font-size: 13px; color: $text_secondary; }
-    QWidget#chatSurface QWidget#chatComposer {
-        background: $bg_secondary; border: 1px solid $border_glow; border-radius: 22px;
-    }
-    QWidget#chatSurface QLabel#chatHomeIndicator { background: $border_strong; border-radius: 2px; }
-    QWidget#chatSurface QScrollArea#chatTranscript { background-color: $bg_primary; border: none; }
-    QWidget#chatSurface QPlainTextEdit#chatInput {
-        background-color: $bg_secondary; color: $text_primary;
-        border: none; border-radius: 14px; padding: 8px 4px;
-        font-family: $font_ui; font-size: 14px;
-    }
-    QWidget#chatSurface QPlainTextEdit#chatInput:focus { border-color: $accent_primary; }
-    QWidget#chatSurface QPushButton#chatSend, QWidget#chatSurface QPushButton#chatStop {
-        border: none; border-radius: 19px; padding: 0;
-    }
-    QWidget#chatSurface QPushButton#chatSend { background-color: $accent_primary; }
-    QWidget#chatSurface QPushButton#chatSend:hover { background-color: $accent_secondary; }
-    QWidget#chatSurface QPushButton#chatSend:disabled { background-color: $accent_muted; }
-    QWidget#chatSurface QPushButton#chatStop { background-color: $error; }
-    QWidget#chatSurface QPushButton#chatStop:hover { background-color: $error_light; }
-    QWidget#chatSurface QPushButton[chatRole="rewind"] {
-        background-color: transparent; color: $text_muted; border: none;
-        border-radius: 12px; font-size: 13px; padding: 2px;
-    }
-    QWidget#chatSurface QPushButton[chatRole="rewind"]:hover { background-color: $bg_hover; color: $accent_secondary; }
-    QWidget#chatSurface QPushButton[chatRole="rewind"]:disabled { color: $border; }
-    QWidget#chatSurface QLabel#chatStatus { color: $text_secondary; font-size: 12px; padding: 2px 4px; }
-    QWidget#chatSurface QLabel#chatStatus[busy="true"] { color: $accent_indigo; }
-    QWidget#chatSurface QLabel#chatPresence { color: $text_muted; font-size: 12px; }
-    QWidget#chatSurface QLabel#chatPresence[presence="online"] { color: $accent_primary; }
-    QWidget#chatSurface QLabel#chatPresence[presence="typing"] { color: $accent_indigo; }
-    QWidget#chatSurface QLabel#bubble[kind="user"] {
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent_primary, stop:1 $accent_deep);
-        color: $bg_primary; border-radius: 18px; border-bottom-right-radius: 5px;
-        padding: 12px 16px; font-size: 14px;
-    }
-    QWidget#chatSurface QLabel#bubble[kind="assistant"] {
-        background-color: $bg_secondary; color: $text_primary;
-        border: 1px solid $border_glow; border-radius: 18px; border-bottom-left-radius: 5px;
-        padding: 12px 16px; font-size: 14px;
-    }
-    QWidget#chatSurface QLabel#chatTime { color: $text_muted; font-size: 11px; }
-    QWidget#chatSurface QLabel#chatNotice { color: $text_muted; font-size: 12px; }
-    QScrollBar:vertical { background: transparent; width: 5px; margin: 0; }
-    QScrollBar::handle:vertical { background: $border_strong; border-radius: 2px; min-height: 28px; }
-    QScrollBar::handle:vertical:hover { background: $accent_primary; }
-""")
-
-CHAT_THEME_STYLESHEET = _CHAT_TEMPLATE.substitute(_TOKENS)
-
-
-# Small surfaces that wear the HUD outside the shared stylesheet's windows:
-# the splash screen's status line.
-FACE_STYLESHEET = Template("background-color: $bg_primary;").substitute(_TOKENS)
-
 # The Autopilot status pill (autopilot_overlay.spec.md): dark in every theme, since it sits on top of other applications.
 AUTOPILOT_PILL_STYLESHEET = Template("""
 QFrame#autopilot_pill {
@@ -1220,9 +1181,12 @@ QFrame#autopilot_pill {
     border: 2px solid $warning_light;
     border-radius: 20px;
 }
+QFrame#autopilot_pill[level="control"] { border-color: $control_accent; }
 QFrame#autopilot_dot { background-color: $warning_light; border: none; border-radius: 5px; }
+QFrame#autopilot_dot[level="control"] { background-color: $control_accent; }
 QLabel { background: transparent; border: none; color: $text_primary; font-size: 12pt; }
 QLabel#autopilot_level { color: $warning_light; font-weight: 700; }
+QLabel#autopilot_level[level="control"] { color: $control_accent; }
 QPushButton#autopilot_stop {
     background-color: $stop;
     color: $stop_text;
@@ -1233,12 +1197,10 @@ QPushButton#autopilot_stop {
     font-weight: 700;
 }
 QPushButton#autopilot_stop:hover { background-color: $stop_hover; }
-""").substitute(_TOKENS, stop=HUD_COLORS_LIGHT["error"], stop_hover=HUD_COLORS_LIGHT["error_light"],
+""").substitute(_TOKENS, control_accent=ORB_PALETTE["red_light"],
+                stop=PALETTES["light"]["error"], stop_hover=PALETTES["light"]["error_light"],
                 stop_text=ORB_PALETTE["white"])
 
-SPLASH_STATUS_STYLESHEET = Template(
-    "QLabel { color: $text_secondary; background: transparent; }"
-).substitute(_TOKENS)
 
 
 # ---- Line icons ------------------------------------------------------------
@@ -1322,7 +1284,7 @@ def _icon_pixmap(name: str, colour: str, size: int):
 
 
 def line_icon(name: str, colour_key: Optional[str] = None):
-    """A ``QIcon`` of a line icon: secondary text colour, light cyan when active, muted when disabled.
+    """A ``QIcon`` of a line icon: neutral text colour, muted when disabled.
 
     ``colour_key`` paints every state in one palette colour instead (a status dot, for example).
     """
@@ -1337,10 +1299,19 @@ def line_icon(name: str, colour_key: Optional[str] = None):
     return icon
 
 
+def set_menu_icon(item, name: str, colour_key: Optional[str] = None) -> None:
+    """Remember the glyph, so a change of palette repaints existing actions too."""
+    item._menu_icon = (name, colour_key)
+    icon = line_icon(name, colour_key)
+    if sys.platform == "darwin" and name != "dot":
+        icon.setIsMask(True)  # macOS tints template images for the native menu's appearance.
+    item.setIcon(icon)
+
+
 def icon_file(name: str, colour_key: str = "accent_secondary") -> str:
     """Path of a line icon written once per process, for rich text and stylesheets."""
     directory = _icons_directory()
-    path = os.path.join(directory, f"line_{name}_{colour_key}.svg")
+    path = os.path.join(directory, f"line_{_resolved}_{name}_{colour_key}.svg")
     if not os.path.exists(path):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(line_icon_svg(name, HUD_COLORS[colour_key]))
@@ -1376,25 +1347,19 @@ def _repolish(widget) -> None:
 def link(url: str, text: str) -> str:
     """A rich-text link in the accent colour, for labels that open links."""
     from html import escape
-    return (f"<a href='{escape(url, quote=True)}' style='color: {HUD_COLORS['accent_primary']};'>"
+    return (f"<a href='{escape(url, quote=True)}' style='text-decoration: underline;'>"
             f"{escape(text)}</a>")
 
 
-def eyebrow(text: str, parent=None):
-    """A small upper-case, wide-tracked cyan caption (``JARVIS / SETTINGS``)."""
-    from PyQt6.QtGui import QFont
+def section_label(text: str, parent=None):
     from PyQt6.QtWidgets import QLabel
     label = QLabel(text, parent)
-    label.setObjectName("eyebrow")
-    font = label.font()
-    font.setCapitalization(QFont.Capitalization.AllUppercase)
-    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.5)
-    label.setFont(font)
+    label.setObjectName("heading")
     return label
 
 
 def divider(parent=None):
-    """A 1 px cyan hairline between a header and the content under it."""
+    """A thin divider between a header and the content under it."""
     from PyQt6.QtWidgets import QFrame
     line = QFrame(parent)
     line.setObjectName("divider")
@@ -1402,17 +1367,13 @@ def divider(parent=None):
     return line
 
 
-def hud_heading(section: str, title: str, subtitle: str = ""):
-    """The HUD header of a window: ``JARVIS / <SECTION>`` eyebrow, title and optional muted subtitle.
-
-    Returns ``(widget, title_label, subtitle_label)``; the subtitle label is hidden while empty.
-    """
+def window_heading(title: str, subtitle: str = ""):
+    """A title and optional subtitle, with both labels available for live updates."""
     from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
     widget = QWidget()
     layout = QVBoxLayout(widget)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(4)
-    layout.addWidget(eyebrow(f"Jarvis  /  {section}"))
     title_label = QLabel(title)
     title_label.setObjectName("title")
     layout.addWidget(title_label)
@@ -1426,42 +1387,6 @@ def hud_heading(section: str, title: str, subtitle: str = ""):
 
 # ---- Indicator icons in the stylesheet --------------------------------------
 
-_CHECKMARK_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">'
-    f'<path d="M4 9l3.5 3.5L14 5" stroke="{HUD_COLORS["bg_primary"]}" stroke-width="2.5" '
-    'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
-)
-
-_RADIO_DOT_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">'
-    f'<circle cx="9" cy="9" r="4" fill="{HUD_COLORS["bg_primary"]}"/></svg>'
-)
-
-_MENU_CHECK_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">'
-    f'<path d="M4 9.5l3.2 3.2L14 5.8" stroke="{HUD_COLORS["accent_primary"]}" stroke-width="2" '
-    'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
-)
-
-_ARROW_UP_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">'
-    f'<path d="M2.5 7.5L6 4l3.5 3.5" stroke="{HUD_COLORS["text_muted"]}" stroke-width="1.5" '
-    'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
-)
-
-_ARROW_DOWN_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">'
-    f'<path d="M2.5 4.5L6 8l3.5-3.5" stroke="{HUD_COLORS["text_muted"]}" stroke-width="1.5" '
-    'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
-)
-
-_ARROW_RIGHT_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">'
-    f'<path d="M4.5 2.5L8 6l-3.5 3.5" stroke="{HUD_COLORS["accent_primary"]}" stroke-width="1.5" '
-    'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
-)
-
-# Cached icon directory (created once per process)
 _icon_dir: str | None = None
 
 
@@ -1479,11 +1404,16 @@ _ICON_STYLESHEET_TEMPLATE = """
     QRadioButton::indicator:checked {{
         image: url({radio});
     }}
-    QMenu::indicator:checked {{
-        image: url({menu_check});
-    }}
     QMenu::right-arrow {{
         image: url({arrow_right});
+        width: 12px;
+        height: 12px;
+        margin-right: 8px;
+    }}
+    QMenu::indicator:checked {{
+        image: url({menu_check});
+        width: 16px;
+        height: 16px;
     }}
     QComboBox::down-arrow {{
         image: url({arrow_down});
@@ -1506,17 +1436,48 @@ _ICON_STYLESHEET_TEMPLATE = """
 def _ensure_icons() -> dict[str, str]:
     """Write indicator SVGs to a temp directory, return {name: path} mapping."""
     directory = _icons_directory()
+    _CHECKMARK_SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">'
+        f'<path d="M4 9l3.5 3.5L14 5" stroke="{HUD_COLORS["bg_primary"]}" stroke-width="2.5" '
+        'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
+    )
+
+    _RADIO_DOT_SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18">'
+        f'<circle cx="9" cy="9" r="4" fill="{HUD_COLORS["bg_primary"]}"/></svg>'
+    )
+
+
+    _ARROW_UP_SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">'
+        f'<path d="M2.5 7.5L6 4l3.5 3.5" stroke="{HUD_COLORS["text_muted"]}" stroke-width="1.5" '
+        'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
+    )
+
+    _ARROW_DOWN_SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">'
+        f'<path d="M2.5 4.5L6 8l3.5-3.5" stroke="{HUD_COLORS["text_muted"]}" stroke-width="1.5" '
+        'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
+    )
+
+    _ARROW_RIGHT_SVG = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">'
+        f'<path d="M4.5 2.5L8 6l-3.5 3.5" stroke="{HUD_COLORS["accent_primary"]}" stroke-width="1.5" '
+        'stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'
+    )
+
+    # Cached icon directory (created once per process)
     icons = {
         "check": _CHECKMARK_SVG,
+        "menu_check": line_icon_svg("check", HUD_COLORS["text_primary"]),
         "radio": _RADIO_DOT_SVG,
-        "menu_check": _MENU_CHECK_SVG,
         "arrow_up": _ARROW_UP_SVG,
         "arrow_down": _ARROW_DOWN_SVG,
         "arrow_right": _ARROW_RIGHT_SVG,
     }
     paths: dict[str, str] = {}
     for name, svg in icons.items():
-        path = os.path.join(directory, f"{name}.svg")
+        path = os.path.join(directory, f"{_resolved}_{name}.svg")
         if not os.path.exists(path):
             with open(path, "w") as f:
                 f.write(svg)
@@ -1530,11 +1491,134 @@ def themed_stylesheet(extra: str = "") -> str:
     return HUD_THEME_STYLESHEET + icon_css + extra
 
 
+def resolve_appearance(choice, scheme) -> str:
+    from PyQt6.QtCore import Qt
+    return "light" if choice == "light" or (choice == "system" and scheme == Qt.ColorScheme.Light) else "dark"
+
+
+def current_appearance() -> str:
+    return _appearance
+
+
+def _apply_application_colours(app) -> None:
+    from PyQt6.QtGui import QColor, QPalette
+    # Qt rich text takes link colours from the application palette, independently of label text.
+    palette = app.palette()
+    for role in (QPalette.ColorRole.Link, QPalette.ColorRole.LinkVisited):
+        palette.setColor(role, QColor(HUD_COLORS["focus"]))
+    app.setPalette(palette)
+    app.setStyleSheet(themed_stylesheet())
+
+
+def set_appearance(choice: str) -> None:
+    """Apply the saved choice on the Qt thread, including existing top-level windows."""
+    from PyQt6.QtWidgets import QApplication
+    from jarvis.config import appearance_choice
+    from jarvis.debug import debug_log
+
+    global _appearance, _resolved, HUD_THEME_STYLESHEET
+    _appearance = appearance_choice(choice)
+    app = QApplication.instance()
+    resolved = resolve_appearance(_appearance, app.styleHints().colorScheme() if app else None)
+    if resolved == _resolved:
+        return
+    previous = HUD_COLORS.copy()
+    _resolved = resolved
+    HUD_COLORS.update(PALETTES[resolved])
+    HUD_THEME_STYLESHEET = build_theme_stylesheet(HUD_COLORS)
+    debug_log(f"desktop appearance {_appearance} ({resolved})", "desktop")
+    if app is None:
+        return
+    if getattr(app, "_jarvis_themed", False):
+        _apply_application_colours(app)
+    from PyQt6.QtWidgets import QMenu
+    for window in app.topLevelWidgets():
+        if isinstance(window, QMenu):
+            for item in (window, *window.actions()):
+                glyph = getattr(item, "_menu_icon", None)
+                if glyph:
+                    set_menu_icon(item, *glyph)
+        if hasattr(window, "_jarvis_extra"):
+            window.setStyleSheet(themed_stylesheet(window._jarvis_extra))
+        refresh = getattr(window, "refresh_appearance", None)
+        if refresh:
+            refresh(previous)
+        window.update()
+
+
 def apply_theme(widget, extra: str = "") -> None:
-    """Apply the Jarvis theme to a Qt widget, including SVG-based indicator icons."""
+    """A window can be opened on its own, including before the tray starts."""
+    from PyQt6.QtWidgets import QMenu
+    if isinstance(widget, QMenu):
+        if sys.platform == "darwin":
+            return
+        _prepare_popup(widget)
+    widget._jarvis_extra = extra
     widget.setStyleSheet(themed_stylesheet(extra))
 
 
+def _prepare_popup(widget) -> None:
+    from PyQt6.QtCore import Qt
+    # A rounded QSS border alone leaves the native rectangular backing surface.
+    widget.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    widget.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+
+
+def _install_popup_filter(app) -> None:
+    from PyQt6.QtCore import QEvent, QObject, Qt
+    from PyQt6.QtGui import QColor, QPalette
+    from PyQt6.QtWidgets import QComboBox, QMenu, QStyledItemDelegate, QWidget
+
+    class PopupFilter(QObject):
+        def eventFilter(self, widget, event):
+            if (event.type() in (QEvent.Type.Show, QEvent.Type.PaletteChange)
+                    and widget.inherits("QComboBoxPrivateContainer")):
+                # The private frame paints the Window role behind the rounded item view.
+                palette = widget.palette()
+                if palette.color(QPalette.ColorRole.Window).alpha():
+                    palette.setColor(QPalette.ColorRole.Window, QColor(Qt.GlobalColor.transparent))
+                    widget.setPalette(palette)
+            if event.type() != QEvent.Type.Polish or not isinstance(widget, QWidget):
+                return False
+            if (isinstance(widget, QComboBox) and widget.itemDelegate() is not None
+                    and widget.itemDelegate().metaObject().className() in {"QComboMenuDelegate", "QComboBoxDelegate"}):
+                widget.setItemDelegate(QStyledItemDelegate(widget))
+            if widget.isWindow() and (widget.inherits("QComboBoxPrivateContainer")
+                                     or isinstance(widget, QMenu) or widget.inherits("QTipLabel")):
+                _prepare_popup(widget)
+            return False
+
+    app._popup_filter = PopupFilter(app)
+    app.installEventFilter(app._popup_filter)
+    app.aboutToQuit.connect(lambda: app.removeEventFilter(app._popup_filter))
+
+
 def apply_application_theme(app) -> None:
-    """Theme the whole application, so dialogs and menus created without a themed parent match too."""
-    app.setStyleSheet(themed_stylesheet())
+    """Follow the system preference and writes from other desktop processes."""
+    from PyQt6.QtCore import QFileSystemWatcher, QTimer
+    from jarvis.config import _config_path, read_config_file
+    if getattr(app, "_jarvis_themed", False):
+        return
+    app._jarvis_themed = True
+    _install_popup_filter(app)
+    path = _config_path()
+    watcher = QFileSystemWatcher(app)
+    app._appearance_watcher = watcher
+    timer = QTimer(watcher)
+    timer.setSingleShot(True)
+
+    def reload_choice():
+        set_appearance(read_config_file().get("appearance"))
+        # Atomic replacement removes the file watch. The directory also covers a first write.
+        if path.exists() and str(path) not in watcher.files():
+            watcher.addPath(str(path))
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    watcher.addPath(str(path.parent))
+    watcher.directoryChanged.connect(lambda _: timer.start(40))
+    watcher.fileChanged.connect(lambda _: timer.start(40))
+    timer.timeout.connect(reload_choice)
+    app.styleHints().colorSchemeChanged.connect(lambda _: set_appearance(_appearance))
+    reload_choice()
+    _apply_application_colours(app)

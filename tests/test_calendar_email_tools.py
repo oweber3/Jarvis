@@ -78,7 +78,7 @@ def cal_cfg(mock_config, tmp_path, ics_server):
     mock_config.calendar_enabled = True
     mock_config.calendar_sources = [{"name": "Personal", "type": "ics"}]
     mock_config.calendar_cache_minutes = 15
-    mock_config.calendar_share_with_cloud = False
+    mock_config.codex_share_calendar = False
     credentials.set_secret(credentials.account_key("calendar_url", "Personal"), ics_server.url)
     configure_calendar_tool(mock_config)
     return mock_config
@@ -171,7 +171,7 @@ def test_no_calendars_set_up_fails_with_how_to_add_one(mock_config, tmp_path):
     mock_config.calendar_sources = []
     configure_calendar_tool(mock_config)
     result = call(mock_config, "calendar")
-    assert not result.success and "Settings > Calendar & Email" in (result.error_message or "")
+    assert not result.success and "Settings > Connections > Calendar and email" in (result.error_message or "")
 
 
 def test_reading_the_calendar_keeps_the_reply_out_of_the_diary(cal_cfg):
@@ -219,7 +219,7 @@ def _patched_init(original, box):
 @pytest.fixture
 def mail_cfg(mock_config, mailbox):
     mock_config.email_enabled = True
-    mock_config.email_share_with_cloud = False
+    mock_config.codex_share_email = False
     mock_config.email_accounts = [{"name": "Gmail", "type": "imap", "host": "imap.gmail.com", "port": 993,
                                    "username": "me@gmail.test"}]
     credentials.set_secret(credentials.account_key("email_password", "Gmail"), "app-password")
@@ -268,9 +268,9 @@ def test_reading_email_keeps_the_reply_out_of_the_diary(mail_cfg):
 # ── Cloud boundary ─────────────────────────────────────────────────────────
 
 def _bridge_cfg(cfg, **flags):
-    values = dict(activity_log_share_with_cloud=False, mcps={}, codex_share_long_term_memory=False,
+    values = dict(codex_share_activity_log=False, claude_share_activity_log=False, mcps={}, codex_share_long_term_memory=False,
                   claude_share_long_term_memory=False, db_path=cfg.db_path, calendar_enabled=True,
-                  email_enabled=True, calendar_share_with_cloud=False, email_share_with_cloud=False)
+                  email_enabled=True, codex_share_calendar=False, claude_share_calendar=False, codex_share_email=False, claude_share_email=False)
     values.update(flags)
     return SimpleNamespace(**values)
 
@@ -287,19 +287,19 @@ def test_withheld_from_cloud_modes_unless_each_is_shared(cal_cfg, mail_cfg):
     for mode, snapshot in _snapshots(_bridge_cfg(cal_cfg)).items():
         assert "calendar" not in snapshot and "email" not in snapshot, mode
         assert "getTime" in snapshot
-    for mode, snapshot in _snapshots(_bridge_cfg(cal_cfg, calendar_share_with_cloud=True)).items():
+    for mode, snapshot in _snapshots(_bridge_cfg(cal_cfg, codex_share_calendar=True, claude_share_calendar=True)).items():
         assert "calendar" in snapshot and "email" not in snapshot, mode
     for junk in ("true", 1):
-        for mode, snapshot in _snapshots(_bridge_cfg(cal_cfg, email_share_with_cloud=junk)).items():
+        for mode, snapshot in _snapshots(_bridge_cfg(cal_cfg, codex_share_email=junk, claude_share_email=junk)).items():
             assert "email" not in snapshot, (mode, junk)
 
 
 def test_private_turns_may_reach_the_cloud_only_from_sources_turned_on_and_shared(cal_cfg):
     from jarvis.bridge.settings import bridge_settings
-    activity_only = _bridge_cfg(cal_cfg, activity_log_enabled=True, activity_log_share_with_cloud=True)
+    activity_only = _bridge_cfg(cal_cfg, activity_log_enabled=True, codex_share_activity_log=True, claude_share_activity_log=True)
     assert bridge_settings(activity_only, "claude").shared_private_sources == {"activityLog"}
-    everything = _bridge_cfg(cal_cfg, activity_log_enabled=True, activity_log_share_with_cloud=True,
-                             calendar_share_with_cloud=True, email_share_with_cloud=True)
+    everything = _bridge_cfg(cal_cfg, activity_log_enabled=True, codex_share_activity_log=True, claude_share_activity_log=True,
+                             codex_share_calendar=True, claude_share_calendar=True, codex_share_email=True, claude_share_email=True)
     assert bridge_settings(everything, "claude").shared_private_sources == {"activityLog", "calendar", "email"}
 
 
@@ -332,18 +332,18 @@ def test_a_start_time_without_an_end_reads_the_rest_of_that_day(cal_cfg):
 
 def test_a_source_turned_off_is_not_shared_whatever_its_sharing_switch_says(cal_cfg):
     from jarvis.bridge.settings import bridge_settings
-    switched_off = _bridge_cfg(cal_cfg, calendar_share_with_cloud=True, email_share_with_cloud=True,
+    switched_off = _bridge_cfg(cal_cfg, codex_share_calendar=True, claude_share_calendar=True, codex_share_email=True, claude_share_email=True,
                                email_enabled=False, email_accounts=[{"name": "Gmail", "type": "imap"}])
     assert bridge_settings(switched_off, "claude").shared_private_sources == {"calendar"}
 
 
 def test_document_search_unshared_withholds_only_its_own_turns(cal_cfg):
     from jarvis.bridge.settings import bridge_settings
-    rest_shared = dict(activity_log_enabled=True, activity_log_share_with_cloud=True, calendar_share_with_cloud=True,
-                       email_share_with_cloud=True)
-    docs_unshared = _bridge_cfg(cal_cfg, document_search_enabled=True, document_search_share_with_cloud=False,
+    rest_shared = dict(activity_log_enabled=True, codex_share_activity_log=True, claude_share_activity_log=True, codex_share_calendar=True, claude_share_calendar=True,
+                       codex_share_email=True, claude_share_email=True)
+    docs_unshared = _bridge_cfg(cal_cfg, document_search_enabled=True, codex_share_document_search=False, claude_share_document_search=False,
                                 **rest_shared)
     assert bridge_settings(docs_unshared, "codex").shared_private_sources == {"activityLog", "calendar", "email"}
-    docs_shared = _bridge_cfg(cal_cfg, document_search_enabled=True, document_search_share_with_cloud=True,
+    docs_shared = _bridge_cfg(cal_cfg, document_search_enabled=True, codex_share_document_search=True, claude_share_document_search=True,
                               **rest_shared)
     assert "documentSearch" in bridge_settings(docs_shared, "codex").shared_private_sources

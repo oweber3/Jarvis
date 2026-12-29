@@ -2,8 +2,8 @@
 
 Neither server's guards, authentication or transport live here: a server decides who may call, reads the
 request, and passes the parts to ``ChatApi.dispatch``, which answers with a status and a JSON-able payload (or
-raises ``Refused``). Two surfaces exist: ``web`` (every route) and ``phone`` (without the routes that act on the
-PC itself). See ``webchat.spec.md``, HTTP API and Two surfaces.
+raises ``Refused``). The ``web`` surface omits phone suggestions. The ``phone`` surface excludes routes that act
+on the PC itself and cannot change whether desktop speech is saved. See ``webchat.spec.md``, HTTP API and Two surfaces.
 """
 from __future__ import annotations
 
@@ -98,6 +98,8 @@ class ChatApi:
         return handler(Call(body, query, context))
 
     def _route(self, method: str, path: str):
+        if self.surface == "web" and path == "/api/suggestions":
+            raise Refused(404, "not_found")
         if (method, path) in self._FIXED and (self.surface == "web" or (method, path) not in WEB_ONLY):
             return getattr(self, self._FIXED[(method, path)])
         for pattern, table in ((_PROJECT_PATH, self._PROJECT), (_CHAT_PATH, self._CHAT),
@@ -261,6 +263,11 @@ class ChatApi:
                 raise Refused(400, "bad_name")
         if "project_id" in body and body["project_id"] is not None and not isinstance(body["project_id"], str):
             raise Refused(400, "bad_project")
+        if "voice_joins" in body:
+            if self.surface != "web":
+                raise Refused(404, "not_found")
+            if not isinstance(body["voice_joins"], bool):
+                raise Refused(400, "bad_voice_joins")
         if "pinned" in body and not isinstance(body["pinned"], bool):
             raise Refused(400, "bad_pinned")
         if "project_id" in body and not self.store.move_chat(chat_id, body["project_id"]):
@@ -269,6 +276,8 @@ class ChatApi:
             self.store.rename_chat(chat_id, body["title"])
         if "pinned" in body:
             self.store.set_pinned(chat_id, body["pinned"])
+        if "voice_joins" in body:
+            self.hub.set_voice_joins(chat_id, body["voice_joins"])
         self.hub.changed_library()
         return 200, {"ok": True}
 

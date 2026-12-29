@@ -379,20 +379,21 @@ def test_invalid_actions_cannot_execute(monkeypatch):
         assert not tool.run(args, context).success
 
 
-def test_hung_native_operation_returns_failure_within_deadline(monkeypatch):
+def test_hung_native_operation_reports_an_unknown_outcome_within_deadline(monkeypatch, mock_config):
     import threading
     import time
     from jarvis.tools.builtin.windows.desktop_control import OpenPathTool
     from jarvis.tools.base import ToolContext
-    from jarvis.config import load_settings
     finished = threading.Event()
     monkeypatch.setattr(OpenPathTool, 'timeout_sec', .05, raising=False)
     monkeypatch.setattr(OpenPathTool, '_operate', lambda *args: finished.wait(5))
     start = time.monotonic()
     try:
         result = OpenPathTool().run({'target': 'Downloads'},
-                                   ToolContext(None, load_settings(), '', '', '', 1, lambda text: None))
+                                   ToolContext(None, mock_config, '', '', '', 1, lambda text: None))
         assert not result.success
+        assert result.outcome_unknown
+        assert "outcome is unknown" in result.reply_text
         assert time.monotonic() - start < 1
     finally:
         finished.set()

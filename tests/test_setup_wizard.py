@@ -728,6 +728,14 @@ class TestCloudModesPage:
         assert wizard.openai_compat_page.nextId() == wizard.cloud_modes_page_id
         assert wizard.cloud_modes_page.nextId() == wizard.dictation_page_id
 
+    def test_api_setup_is_in_settings_and_the_wizard_leaves_it_alone(self, wizard, config):
+        from PyQt6.QtWidgets import QLabel
+        config.write_text(json.dumps({"api_enabled": True}))
+        page = wizard.cloud_modes_page
+        self._open(page)
+        assert any("Settings > Assistant > Custom API" in label.text() for label in page.findChildren(QLabel))
+        assert page.validatePage() and json.loads(config.read_text()) == {"api_enabled": True}
+
     def test_skipping_with_nothing_ticked_changes_no_config(self, wizard, config):
         config.write_text(json.dumps({"reply_mode": "local", "other": 1}))
         page = wizard.cloud_modes_page
@@ -1796,135 +1804,18 @@ class TestWhisperModelOptions:
             # Multilingual models should NOT have .en suffix
             assert not model_id.endswith(".en"), f"Multilingual model should not end with .en: {model_id}"
 
-    def test_turbo_hidden_when_faster_whisper_unsupported(self):
-        """large-v3-turbo is filtered from options when faster-whisper is too old."""
+    def test_turbo_selection_survives_wizard_and_has_no_english_variant(self, qapp, tmp_path):
         from desktop_app.setup_wizard import WhisperSetupPage
 
-        page = MagicMock(spec=WhisperSetupPage)
-        page._is_english_only = False
-        page._is_apple_silicon = False
-        page.WHISPER_MODEL_OPTIONS = WhisperSetupPage.WHISPER_MODEL_OPTIONS
-        page.WHISPER_MODEL_OPTIONS_EN = WhisperSetupPage.WHISPER_MODEL_OPTIONS_EN
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=False):
-            options = WhisperSetupPage._get_current_model_options(page)
-        model_ids = [m[0] for m in options]
-        assert "large-v3-turbo" not in model_ids
-        assert "small" in model_ids
-
-    def test_turbo_shown_when_faster_whisper_supported(self):
-        """large-v3-turbo is available when faster-whisper supports it."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        page = MagicMock(spec=WhisperSetupPage)
-        page._is_english_only = False
-        page._is_apple_silicon = False
-        page.WHISPER_MODEL_OPTIONS = WhisperSetupPage.WHISPER_MODEL_OPTIONS
-        page.WHISPER_MODEL_OPTIONS_EN = WhisperSetupPage.WHISPER_MODEL_OPTIONS_EN
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=True):
-            options = WhisperSetupPage._get_current_model_options(page)
-        model_ids = [m[0] for m in options]
-        assert "large-v3-turbo" in model_ids
-
-    def test_turbo_hidden_on_apple_without_usable_mlx(self):
-        """Turbo is hidden when Apple Silicon falls back to old faster-whisper."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        page = MagicMock(spec=WhisperSetupPage)
-        page._is_english_only = False
-        page._is_apple_silicon = True
-        page.WHISPER_MODEL_OPTIONS = WhisperSetupPage.WHISPER_MODEL_OPTIONS
-        page.WHISPER_MODEL_OPTIONS_EN = WhisperSetupPage.WHISPER_MODEL_OPTIONS_EN
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=False), \
-             patch("desktop_app.setup_wizard.check_mlx_whisper_installed", return_value=False), \
-             patch("desktop_app.setup_wizard.load_settings", return_value=SimpleNamespace(whisper_backend="auto")):
-            options = WhisperSetupPage._get_current_model_options(page)
-        model_ids = [m[0] for m in options]
-        assert "large-v3-turbo" not in model_ids
-
-    def test_turbo_shown_on_apple_with_usable_mlx(self):
-        """Apple Silicon auto mode exposes turbo when MLX imports successfully."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        page = MagicMock(spec=WhisperSetupPage)
-        page._is_english_only = False
-        page._is_apple_silicon = True
-        page.WHISPER_MODEL_OPTIONS = WhisperSetupPage.WHISPER_MODEL_OPTIONS
-        page.WHISPER_MODEL_OPTIONS_EN = WhisperSetupPage.WHISPER_MODEL_OPTIONS_EN
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=False), \
-             patch("desktop_app.setup_wizard.check_mlx_whisper_installed", return_value=True), \
-             patch("desktop_app.setup_wizard.load_settings", return_value=SimpleNamespace(whisper_backend="auto")):
-            options = WhisperSetupPage._get_current_model_options(page)
-        model_ids = [m[0] for m in options]
-        assert "large-v3-turbo" in model_ids
-
-    def test_turbo_shown_on_apple_without_mlx_when_faster_whisper_supports_it(self):
-        """Apple Silicon can still expose turbo through a newer faster-whisper."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        page = MagicMock(spec=WhisperSetupPage)
-        page._is_english_only = False
-        page._is_apple_silicon = True
-        page.WHISPER_MODEL_OPTIONS = WhisperSetupPage.WHISPER_MODEL_OPTIONS
-        page.WHISPER_MODEL_OPTIONS_EN = WhisperSetupPage.WHISPER_MODEL_OPTIONS_EN
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=True), \
-             patch("desktop_app.setup_wizard.check_mlx_whisper_installed", return_value=False), \
-             patch("desktop_app.setup_wizard.load_settings", return_value=SimpleNamespace(whisper_backend="auto")):
-            options = WhisperSetupPage._get_current_model_options(page)
-        model_ids = [m[0] for m in options]
-        assert "large-v3-turbo" in model_ids
-
-    def test_turbo_hidden_when_mlx_is_explicitly_disabled(self):
-        """An explicit faster-whisper backend must not inherit Apple MLX support."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        page = MagicMock(spec=WhisperSetupPage)
-        page._is_english_only = False
-        page._is_apple_silicon = True
-        page.WHISPER_MODEL_OPTIONS = WhisperSetupPage.WHISPER_MODEL_OPTIONS
-        page.WHISPER_MODEL_OPTIONS_EN = WhisperSetupPage.WHISPER_MODEL_OPTIONS_EN
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=False), \
-             patch("desktop_app.setup_wizard.check_mlx_whisper_installed", return_value=True), \
-             patch("desktop_app.setup_wizard.load_settings", return_value=SimpleNamespace(whisper_backend="faster-whisper")):
-            options = WhisperSetupPage._get_current_model_options(page)
-        model_ids = [m[0] for m in options]
-        assert "large-v3-turbo" not in model_ids
-
-    def test_unavailable_turbo_selection_displays_medium(self, qapp):
-        """An existing turbo choice displays the runtime fallback in the wizard."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        with patch("desktop_app.setup_wizard._is_faster_whisper_turbo_supported", return_value=False):
-            page = WhisperSetupPage()
-            page._is_apple_silicon = False
-            page._is_english_only = False
-            page._selected_whisper_model = "large-v3-turbo"
-
-            page._rebuild_slider_ui()
-
-        model_ids = [model[0] for model in page._get_current_model_options()]
-        assert page._selected_whisper_model == "medium"
-        assert page._model_slider.value() == model_ids.index("medium")
-
-    def test_mlx_install_refreshes_model_options(self):
-        """Installing MLX rebuilds the slider so its turbo option is current."""
-        from desktop_app.setup_wizard import WhisperSetupPage
-
-        page = MagicMock(spec=WhisperSetupPage)
-        page.progress = MagicMock()
-        page.install_mlx_btn = MagicMock()
-        page._refresh_mlx_status = MagicMock()
-        page._rebuild_slider_ui = MagicMock()
-
-        WhisperSetupPage._on_mlx_installed(page, True, "installed")
-
-        page._refresh_mlx_status.assert_called_once_with()
-        page._rebuild_slider_ui.assert_called_once_with()
+        page = WhisperSetupPage()
+        options = page._get_current_model_options()
+        page._model_slider.setValue([o[0] for o in options].index("large-v3-turbo"))
+        path = tmp_path / "config.json"
+        with patch("desktop_app.setup_wizard.default_config_path", return_value=path):
+            page.validatePage()
+        assert json.loads(path.read_text())["whisper_model"] == "large-v3-turbo"
+        page._on_language_changed(True)
+        assert page._selected_whisper_model == "medium.en"
 
     def test_whisper_english_model_options_have_required_fields(self):
         """Each English-only whisper model option has required info fields."""

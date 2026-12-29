@@ -1,4 +1,4 @@
-"""Desktop side of the activity log: the tray's pause toggle and confirmed delete, the IPC lines and the
+"""Desktop side of the activity log: the tray pause and Settings confirmation, the IPC lines and the
 Settings rows. Rendered offscreen only; the confirmation dialog is replaced by a test double."""
 from __future__ import annotations
 
@@ -13,58 +13,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture
-def menu(qapp):
-    from desktop_app.activity_menu import ActivityMenu
-    answers = []
+class TestActivityPause:
+    def test_checkmark_follows_settings_and_toggling_requests_pause_then_resume(self, qapp):
+        from desktop_app.activity_menu import ActivityMenu
 
-    def confirm(text):
-        answers.append(text)
-        return confirm.reply
-
-    confirm.reply = True
-    m = ActivityMenu(confirm=confirm)
-    m.confirm_double = confirm
-    m.asked = answers
-    return m
-
-
-class TestTrayItems:
-    def test_pause_is_a_toggle_that_follows_the_stored_state(self, menu):
-        menu.set_state(enabled=True, paused=False)
-        assert menu.pause_action.isCheckable() and menu.pause_action.isEnabled()
-        assert not menu.pause_action.isChecked()
-        menu.set_state(enabled=True, paused=True)
-        assert menu.pause_action.isChecked()
-
-    def test_pause_is_unavailable_while_the_log_is_off_but_delete_stays_available(self, menu):
-        menu.set_state(enabled=False, paused=False)
-        assert not menu.pause_action.isEnabled()
-        assert "Settings" in menu.pause_action.text()
-        assert menu.delete_action.isEnabled()  # old history can still be removed
-
-    def test_toggling_requests_pause_then_resume(self, menu):
-        menu.set_state(enabled=True, paused=False)
+        menu = ActivityMenu()
         requests = []
         menu.pause_toggled.connect(requests.append)
+        menu.set_state(enabled=True, paused=True)
+        assert menu.pause_action.isChecked()
+        assert requests == []
         menu.pause_action.trigger()
         menu.pause_action.trigger()
-        assert requests == [True, False]
-
-    def test_delete_asks_first_and_only_a_yes_deletes(self, menu):
-        deleted = []
-        menu.delete_confirmed.connect(lambda: deleted.append(1))
-        menu.confirm_double.reply = False
-        menu.delete_action.trigger()
-        assert deleted == [] and len(menu.asked) == 1
-        menu.confirm_double.reply = True
-        menu.delete_action.trigger()
-        assert deleted == [1]
-
-    def test_the_question_says_what_is_deleted_and_that_it_cannot_be_undone(self, menu):
-        menu.delete_action.trigger()
-        text = menu.asked[0].lower()
-        assert "delete" in text and "undone" in text and "window title" in text
+        assert requests == [False, True]
 
     def test_the_real_dialog_defaults_to_no(self, qapp, monkeypatch):
         from PyQt6.QtWidgets import QMessageBox
@@ -77,15 +38,8 @@ class TestTrayItems:
             return QMessageBox.StandardButton.No
 
         monkeypatch.setattr(QMessageBox, "question", staticmethod(fake_question))
-        assert activity_menu.confirm_delete("Delete everything?") is False
+        assert activity_menu.confirm_delete(None) is False
         assert captured["default"] == QMessageBox.StandardButton.No
-
-    def test_items_are_added_to_a_menu(self, menu, qapp):
-        from PyQt6.QtWidgets import QMenu
-        target = QMenu()
-        menu.add_to(target)
-        texts = [a.text() for a in target.actions()]
-        assert any("Pause" in t for t in texts) and any("Delete" in t and "…" in t for t in texts)
 
 
 class TestStoredState:
@@ -180,112 +134,29 @@ class TestSettingsRows:
         fm = self.field("activity_log_enabled")
         text = fm.description.lower()
         assert fm.field_type == "bool"
-        for word in ("application", "window title", "off", "this pc"):
+        for word in ("application", "window title", "off", "this computer"):
             assert word in text, word
 
     def test_cloud_sharing_is_a_separate_off_by_default_switch(self):
-        fm = self.field("activity_log_share_with_cloud")
-        assert fm.field_type == "bool"
-        text = fm.description.lower()
-        assert "codex" in text and "claude" in text and "off" in text
+        from desktop_app.settings_window import PROVIDERS
+        from jarvis.config import get_default_config
+        for mode, name in PROVIDERS.items():
+            fm = self.field(f"{mode}_share_activity_log")
+            assert fm.field_type == "bool" and name in fm.description
+            assert get_default_config()[fm.key] is False
 
     @pytest.mark.parametrize("key", ["activity_log_excluded_processes", "activity_log_private_title_markers"])
     def test_exclusion_lists_are_editable(self, key):
         assert self.field(key).field_type == "list"
 
 
-class TestTrayWiring:
-    def tray(self, qapp):
-        from PyQt6.QtWidgets import QSystemTrayIcon
-        from desktop_app.app import JarvisSystemTray
-
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray.tray_icon = QSystemTrayIcon()
-        tray.create_menu()
-        return tray
-
-    def test_the_tray_menu_offers_pause_and_delete(self, qapp):
-        texts = [a.text() for a in self.tray(qapp).menu.actions()]
-        assert any("Pause Activity Log" in t for t in texts)
-        assert any("Delete Activity History" in t for t in texts)
-
-    def test_menu_choices_reach_the_request_path(self, qapp, monkeypatch):
-        import desktop_app.activity_menu as activity_menu
-
-        tray = self.tray(qapp)
-        sent = []
-        monkeypatch.setattr(activity_menu, "send_request", lambda app, action: sent.append((app, action)))
-        tray.activity_menu.set_state(enabled=True, paused=False)
-        tray.activity_menu.pause_action.trigger()
-        tray.activity_menu.pause_action.trigger()
-        tray.activity_menu._confirm = lambda text: True
-        tray.activity_menu.delete_action.trigger()
-        assert [a for _, a in sent] == ["pause", "resume", "delete"]
-        assert all(app is tray for app, _ in sent)
-
-    def test_the_stored_state_is_shown_each_time_the_menu_opens(self, qapp, tmp_path, monkeypatch):
-        tray = self.tray(qapp)
-        path = tmp_path / "config.json"
-        path.write_text('{"activity_log_enabled": true, "activity_log_paused": true}')
-        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
-        tray.menu.aboutToShow.emit()
-        assert tray.activity_menu.pause_action.isChecked() and tray.activity_menu.pause_action.isEnabled()
-
-
-class TestSettingsApplyAtOnce:
-    """Pausing the log or switching cloud sharing off in Settings applies without a restart."""
-
-    def test_save_reports_the_fields_the_user_changed(self, qapp, tmp_path, monkeypatch):
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps({"_config_version": 6, "activity_log_enabled": True,
-                                    "activity_log_share_with_cloud": True}))
-        monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: path)
-        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
-        monkeypatch.setattr("desktop_app.settings_window.QMessageBox.information", lambda *a, **k: None)
-        from desktop_app.settings_window import SettingsWindow
-        win = SettingsWindow()
-        try:
-            win._widgets["activity_log_paused"].setChecked(True)
-            win._widgets["activity_log_share_with_cloud"].setChecked(False)
-            win._on_save()
-            assert win.changed_values == {"activity_log_paused": True, "activity_log_share_with_cloud": False}
-        finally:
-            win.close()
-
-    def run_settings(self, qapp, monkeypatch, changed, *, restart=False):
-        import desktop_app.activity_menu as activity_menu
-        import desktop_app.settings_window as settings_window
-        from PyQt6.QtWidgets import QDialog, QMessageBox
-        from desktop_app.app import JarvisSystemTray
-
-        class FakeWindow:
-            changed_values = changed
-
-            def exec(self):
-                return QDialog.DialogCode.Accepted
-
-        sent, restarts = [], []
-        monkeypatch.setattr(settings_window, "SettingsWindow", FakeWindow)
-        monkeypatch.setattr(activity_menu, "send_request", lambda app, action: sent.append(action))
-        answer = QMessageBox.StandardButton.Yes if restart else QMessageBox.StandardButton.No
-        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answer)
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray.is_listening = True
-        tray.stop_daemon = lambda: restarts.append("stop")
-        tray.start_daemon = lambda: restarts.append("start")
-        tray.show_settings()
-        return sent, restarts
-
-    def test_pause_and_stop_sharing_reach_the_daemon_when_the_restart_is_declined(self, qapp, monkeypatch):
-        sent, restarts = self.run_settings(qapp, monkeypatch, {"activity_log_paused": True,
-                                                               "activity_log_share_with_cloud": False})
-        assert sent == ["pause", "stop_sharing"] and restarts == []
-
-    def test_resume_applies_and_switching_sharing_on_waits_for_the_restart(self, qapp, monkeypatch):
-        sent, _ = self.run_settings(qapp, monkeypatch, {"activity_log_paused": False,
-                                                        "activity_log_share_with_cloud": True})
-        assert sent == ["resume"]
-
-    def test_unrelated_changes_send_nothing(self, qapp, monkeypatch):
-        sent, _ = self.run_settings(qapp, monkeypatch, {"tts_rate": 200})
-        assert sent == []
+@pytest.mark.parametrize("paused,action", [(True, "pause"), (False, "resume")])
+def test_pause_changes_reach_the_runtime_without_restarting(qapp, monkeypatch, paused, action):
+    from desktop_app.app import JarvisSystemTray
+    from desktop_app import activity_menu
+    sent = []
+    monkeypatch.setattr(activity_menu, "send_request", lambda app, action: sent.append(action))
+    tray = JarvisSystemTray.__new__(JarvisSystemTray)
+    tray.is_listening = True
+    tray._apply_settings_now({"activity_log_paused": paused, "api_share_activity_log": False})
+    assert sent == [action]

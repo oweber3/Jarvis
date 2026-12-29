@@ -1,12 +1,4 @@
-"""The four blocking defects from the review of PR #478.
-
-Each one is a case where the code looks right in one process and stops
-being right in the other, or where a thread does something it should
-have handed off. They are grouped here because they share that shape and
-because a reviewer should be able to see, in one file, that each is
-pinned by a test that fails without its fix.
-"""
-
+"""Shutdown, IPC log filtering and non-blocking runtime status."""
 from __future__ import annotations
 
 import threading
@@ -17,86 +9,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 
-# Regression tests for the four blocking review defects. Run in CI via the
-# `unit` marker; the two Qt tests use the shared `qapp` fixture, which is
-# headless-safe (offscreen platform) so this file is CI-safe.
 pytestmark = pytest.mark.unit
-
-
-# ── 1. Stop must reach the process the query runs in ──────────────────
-
-
-class TestCancellationCrossesTheProcessBoundary:
-    """In subprocess mode the query runs in the daemon, whose module
-    globals are a different instance from the desktop app's. Calling the
-    cancel function locally sets a flag nobody reads."""
-
-    def test_a_cancel_line_is_recognised(self):
-        from jarvis.daemon import CHAT_CANCEL_IPC_PREFIX, handle_chat_cancel_stdin_line
-
-        assert handle_chat_cancel_stdin_line(CHAT_CANCEL_IPC_PREFIX) is True
-
-    def test_an_unrelated_line_is_left_for_other_handlers(self):
-        from jarvis.daemon import handle_chat_cancel_stdin_line
-
-        assert handle_chat_cancel_stdin_line("SHUTDOWN") is False
-        assert handle_chat_cancel_stdin_line('__CHAT_QUERY__:{"text":"hi"}') is False
-
-    def test_the_cancel_line_sets_the_flag_the_worker_reads(self):
-        from jarvis import daemon
-
-        event = threading.Event()
-        with patch.object(daemon, "_chat_cancel_event", event):
-            daemon.handle_chat_cancel_stdin_line(daemon.CHAT_CANCEL_IPC_PREFIX)
-
-        assert event.is_set()
-
-    def test_a_cancel_with_no_query_in_flight_is_harmless(self):
-        from jarvis import daemon
-
-        with patch.object(daemon, "_chat_cancel_event", None):
-            assert daemon.handle_chat_cancel_stdin_line(daemon.CHAT_CANCEL_IPC_PREFIX) is True
-
-
-class TestStopDropsTheLateReply:
-    """Cancelling resets the thinking indicator at once, but the engine
-    keeps running and its `complete` event arrives afterwards. Without a
-    local guard the reply is appended to a conversation the user has
-    already abandoned."""
-
-    def _window(self, qapp):
-        from desktop_app.chat_window import ChatWindow
-
-        window = ChatWindow(submit_fn=lambda _text: None)
-        window.set_daemon_status("running")
-        return window
-
-    def test_a_complete_arriving_after_stop_is_dropped(self, qapp):
-        window = self._window(qapp)
-        window.input_widget.setPlainText("une question")
-        window._send()
-        window._stop()
-
-        window._on_complete("une réponse tardive")
-
-        assert "une réponse tardive" not in window.transcript_text()
-
-    def test_a_complete_for_a_later_query_still_lands(self, qapp):
-        """Cancelling one query must not deafen the window: the guard is
-        scoped to the abandoned exchange, not to the session."""
-        window = self._window(qapp)
-        window.input_widget.setPlainText("une question")
-        window._send()
-        window._stop()
-
-        window.input_widget.setPlainText("nouvelle question")
-        window._send()
-        window._on_complete("la bonne réponse")
-
-        assert "la bonne réponse" in window.transcript_text()
-
-
-# ── 2. Shutdown must not close the database under a worker ────────────
 
 
 class TestShutdownWaitsForAnInFlightChatWorker:
@@ -130,15 +43,10 @@ class TestShutdownWaitsForAnInFlightChatWorker:
 # ── 3. The reply must not be rendered in the general log ──────────────
 
 
-class TestChatRepliesStayOutOfTheLogViewer:
-    """The `complete` event carries the whole assistant reply. Routing it
-    to the chat window and then also emitting it as a log line puts that
-    text in a window the PR's own redaction invariant does not cover."""
-
-    def test_a_chat_line_is_not_emitted_as_a_log_line(self):
+class TestPrivateEventsStayOutOfTheLogViewer:
+    def test_a_server_announcement_is_not_emitted_as_a_log_line(self):
         from desktop_app.app import _should_emit_as_log
-
-        assert _should_emit_as_log('__CHAT__:{"type":"complete"}') is False
+        assert not _should_emit_as_log('__WEB_CHAT__:{"type":"ready"}')
 
     def test_an_ordinary_log_line_still_reaches_the_viewer(self):
         from desktop_app.app import _should_emit_as_log

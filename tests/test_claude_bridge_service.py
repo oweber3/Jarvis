@@ -444,7 +444,7 @@ class TestConfirmation:
             session = claude.used()[0]
             assert wait_for(lambda: session.turns[0].results)
             assert session.turns[0].results[0]["data"]["status"] == "awaiting_confirmation"
-            assert "interrupt" in session.controls and not session.alive
+            assert wait_for(lambda: "interrupt" in session.controls and not session.alive)
             assert calls == ["systemVolume"]
         finally:
             service.close()
@@ -488,7 +488,7 @@ class TestCancellationAndBounds:
         try:
             outcome = run(service)
             assert (outcome.kind, outcome.reason) == ("error", "timeout")
-            assert not claude.used()[0].alive
+            assert wait_for(lambda: not claude.used()[0].alive)
         finally:
             release.set()
             service.close()

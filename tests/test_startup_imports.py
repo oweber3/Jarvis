@@ -16,8 +16,10 @@ def _loaded_after_import(module: str, packages: list) -> dict:
     code = (f"import sys, {module}; "
             f"print(','.join(p for p in {packages!r} if p in sys.modules))")
     env = {"PYTHONPATH": str(SRC), "PATH": ""}
-    # Windows needs these to initialise ssl and sockets and to find the home folder.
-    for name in ("SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
+    # Keep the test config and the host session. PulseAudio uses the runtime
+    # directory for its socket and the user's config directory for its cookie.
+    for name in ("JARVIS_CONFIG_PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "PULSE_SERVER", "PULSE_COOKIE",
+                 "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
         if name in os.environ:
             env[name] = os.environ[name]
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,

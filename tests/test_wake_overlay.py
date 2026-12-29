@@ -1091,12 +1091,12 @@ class TestTrayWiring:
 
     def test_saving_settings_applies_the_switch_at_once(self, qapp, tmp_path, monkeypatch):
         import json
-        from unittest.mock import patch
+        from desktop_app import settings_window
 
         from PyQt6.QtWidgets import QDialog
 
         path = tmp_path / "config.json"
-        path.write_text(json.dumps({"wake_overlay_enabled": False}))
+        path.write_text(json.dumps({"wake_overlay_enabled": True}))
         monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
         states = _States()
         overlay = _overlay(states)
@@ -1104,12 +1104,13 @@ class TestTrayWiring:
         _wake(overlay, states)
         tray = self._tray(overlay)
 
-        class _Saved:
-            def exec(self):
-                return QDialog.DialogCode.Accepted
+        def change(window):
+            window._widgets["wake_overlay_enabled"].click()
+            return QDialog.DialogCode.Rejected
 
-        with patch("desktop_app.settings_window.SettingsWindow", return_value=_Saved()):
-            tray.show_settings()
+        monkeypatch.setattr(settings_window.SettingsWindow, "exec", change)
+        monkeypatch.setattr(settings_window, "get_input_devices", lambda: [])
+        tray.show_settings()
         assert not overlay.is_enabled()
         assert overlay.windows() == []
         overlay.shutdown()

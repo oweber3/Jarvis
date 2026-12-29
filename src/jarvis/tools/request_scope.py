@@ -25,6 +25,8 @@ from typing import Any, FrozenSet, Iterator, Optional
 class RequestScope:
     outside_content: bool = False
     origin: Optional[str] = None
+    # What the user said or typed, in memory for the request only and never logged.
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,9 +48,9 @@ _call: ContextVar[Optional[CallContext]] = ContextVar("jarvis_tool_call", defaul
 
 
 @contextmanager
-def request_scope(origin: Optional[str] = None) -> Iterator[RequestScope]:
-    """A fresh scope for one request from ``origin``; nothing seen in an earlier request carries into it."""
-    scope = RequestScope(origin=origin)
+def request_scope(origin: Optional[str] = None, text: str = "") -> Iterator[RequestScope]:
+    """A fresh scope for one request from ``origin`` saying ``text``; nothing seen in an earlier request carries into it."""
+    scope = RequestScope(origin=origin, text=text)
     token = _request.set(scope)
     try:
         yield scope
@@ -67,6 +69,11 @@ def note_outside_content() -> None:
 def outside_content_seen() -> bool:
     scope = _request.get()
     return scope is not None and scope.outside_content
+
+
+def current_request() -> Optional[RequestScope]:
+    """The request in progress on this thread, compared by identity to tell one request from another."""
+    return _request.get()
 
 
 def request_origin() -> Optional[str]:

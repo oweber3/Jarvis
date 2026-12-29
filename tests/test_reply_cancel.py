@@ -105,6 +105,7 @@ def run(mock_config, db, dialogue_memory):
 
         with patch.object(engine_mod, "run_tool_with_retries", side_effect=run_tool), \
              patch.object(engine_mod, "chat_with_messages", side_effect=fake_chat), \
+             patch.object(engine_mod, "plan_query", return_value=[]), \
              patch.object(engine_mod, "select_tools", return_value=["getWeather", "stop"]), \
              patch.object(engine_mod, "extract_search_params_for_memory", return_value={"keywords": []}):
             with cancel_scope(event or threading.Event()):
@@ -153,3 +154,76 @@ class TestAReplyThatIsStopped:
         reply, _, _, memory = run(lambda turn: content("It is sunny."))
         assert reply and "sunny" in reply
         assert [m["role"] for m in memory.all_messages()] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_stop_discards_only_the_unheard_question(mock_config, db, dialogue_memory, owned):
+    from jarvis.fastpath.matcher import FastMatch
+    from jarvis.tools.confirmation import ConfirmationRequest, SafetyTier, get_confirmation_store
+
+    stop = threading.Event()
+    store = get_confirmation_store()
+    question = ConfirmationRequest("example", SafetyTier.CONFIRM_VOICE, "change", "setting", {})
+
+    def hold(**kwargs):
+        ref = kwargs.get("request_ref") if owned else "unrelated"
+        store.set_pending(question, {"request_ref": ref})
+        stop.set()
+        return ToolExecutionResult(False, "Confirm?", None)
+
+    match = FastMatch("example", "example", "example", {})
+    try:
+        with patch("jarvis.fastpath.dispatcher.match_command", return_value=match), \
+             patch.object(engine_mod, "run_tool_with_retries", side_effect=hold), cancel_scope(stop):
+            reply = engine_mod.run_reply_engine(db, mock_config, None, "example", dialogue_memory)
+        assert (store.get_pending() is None) is owned
+        assert reply is None
+        assert dialogue_memory.all_messages() == []
+    finally:
+        store.discard_pending(question.id)
+
+
+def test_a_stop_during_resolution_prevents_execution(mock_config, db, dialogue_memory):
+    stop = threading.Event()
+    actions = []
+    mock_config.llm_chat_model = "gemma4:e2b"
+
+    def resolve(**kwargs):
+        stop.set()
+        return "getWeather", {}
+
+    def act(**kwargs):
+        actions.append(kwargs["tool_name"])
+        return ToolExecutionResult(True, "done", None)
+
+    with patch.object(engine_mod, "select_tools", return_value=["getWeather", "stop"]), \
+         patch.object(engine_mod, "plan_query", return_value=["getWeather", "Reply to the user."]), \
+         patch.object(engine_mod, "_resolve_plan_step", side_effect=resolve), \
+         patch.object(engine_mod, "run_tool_with_retries", side_effect=act), cancel_scope(stop):
+        answer = engine_mod.run_reply_engine(db, mock_config, None, "how is the weather?", dialogue_memory)
+    assert actions == []
+    assert answer is None
+
+
+def test_a_stopped_routine_keeps_the_completed_step_only(mock_config, monkeypatch):
+    from jarvis.routines.journal import get_journal
+    from jarvis.tools.registry import BUILTIN_TOOLS
+    from routine_fakes import FakeTool
+    from test_routine_runner import routine, run
+
+    stop = threading.Event()
+
+    def finish(_args):
+        stop.set()
+        return ToolExecutionResult(True, "done", None)
+
+    first = FakeTool("first", behaviour=finish)
+    second = FakeTool("second")
+    monkeypatch.setitem(BUILTIN_TOOLS, first.name, first)
+    monkeypatch.setitem(BUILTIN_TOOLS, second.name, second)
+    with cancel_scope(stop):
+        with pytest.raises(RequestCancelled):
+            run(routine(("first", {}), ("second", {})), mock_config)
+    assert first.calls == [{}]
+    assert not second.calls
+    assert [entry.tool for entry in get_journal().recent(60)] == ["first"]

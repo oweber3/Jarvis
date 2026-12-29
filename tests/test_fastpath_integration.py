@@ -1,4 +1,5 @@
 """Fast replies retain central execution, dialogue, quiet output and voice gates."""
+from tests.judge_helpers import settle_judge
 from types import SimpleNamespace
 import time
 
@@ -126,6 +127,7 @@ def process(obj, text):
     obj._transcript_buffer.add(text, stamp - .2, stamp, .1)
     obj._process_transcript(text, .1, stamp - .2, stamp,
                             captured_during_tts=False, captured_tts_start_time=0)
+    settle_judge(obj)
 
 
 def test_confident_voice_command_dispatches_without_judge_or_collection(mock_config):
@@ -232,6 +234,18 @@ def test_failed_application_action_returns_error_not_success_template(mock_confi
     assert dispatch(route, None, mock_config, 'Open Word') == 'Application launch was refused.'
 
 
+@pytest.mark.parametrize("silent", [False, True])
+def test_unknown_action_is_spoken_even_with_a_template_or_silent_rule(mock_config, silent):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    route = FastMatch("app.open", "apps", "appControl", {"action": "open", "target": "Word"},
+                      "Opened Word.", silent=silent)
+    result = unknown_outcome()
+    reply = dispatch(route, None, mock_config, "Open Word", executor=lambda **kwargs: result)
+    assert "outcome is unknown" in reply
+    assert "do not repeat" not in reply.lower()
+
+
 def test_a_tool_that_raises_gives_an_honest_failure_and_the_turn_is_recorded(mock_config, db, dialogue_memory,
                                                                              monkeypatch):
     from jarvis.reply import engine
@@ -291,7 +305,7 @@ def test_normal_voice_dispatch_speaks_reply_and_schedules_hot_window(mock_config
     obj._recent_audio_energy = deque([.1])
     obj._dispatch_query = VoiceListener._dispatch_query.__get__(obj)
     spoken = []
-    def speak(reply, completion_callback=None, duration_callback=None, first_audio_callback=None):
+    def speak(reply, completion_callback=None, duration_callback=None, first_audio_callback=None, *, cancel=None):
         spoken.append(reply)
         duration_callback(.5)
         completion_callback()

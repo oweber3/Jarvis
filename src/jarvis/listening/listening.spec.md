@@ -23,12 +23,24 @@ on audio-state resets. WebRTC VAD receives a 16 kHz mono PCM copy, including whe
 the hardware captures at 44.1 or 48 kHz. Utterances retain native-rate samples
 until resampling for Whisper, preserving their duration.
 
+With speech detection enabled, WebRTC processes every frame. Selecting
+`silero` starts a background check and, if needed, a verified download at
+startup. Each listener feeds its own Silero stream the same 16 kHz PCM in
+order. WebRTC decides while Silero loads, on any unavailable frame and for
+the rest of the session if Silero fails. Disabling speech detection leaves
+only the energy threshold.
+
+Silero resets at each utterance boundary and audio reset. Pre-roll keeps
+at least one 32 ms window, rounded up to whole frames, including when speech
+resumes after a pause. The first voiced frame marks onset. The last voiced
+frame, including a held verdict, anchors silence, collection and latency.
+
 Every processed frame's loudness is published as a single 0..1 number for the orb
 (`jarvis.voice_levels`, see `src/desktop_app/orb_widget.spec.md`); no audio leaves
 the listener this way.
 
-VAD errors emit a single warning and use the configured energy threshold instead
-of silently discarding speech. Capture health is checked every five seconds with
+WebRTC errors emit a single warning and use the configured energy threshold
+as the fallback. Capture health is checked every five seconds with
 a monotonic clock. Missing callbacks, silent samples, callback errors, PortAudio
 status flags and dropped queue blocks are reported outside the audio callback.
 Warnings are transition-based; dictation pauses suspend health checks. With
@@ -73,9 +85,8 @@ utterance in progress.
 
 The capture queue between the audio callback and the listener thread holds
 `intent_judge_timeout_sec` (counted up to the Settings maximum of 30 s) plus
-2 s of audio, at least 64 blocks. The intent judge runs on the listener thread,
-so speech the user starts while it decides is kept; anything beyond that bound
-is dropped and reported by the health check. Each block is one frame, so a
+2 s of audio, at least 64 blocks. The health check reports dropped blocks
+when this bound is exceeded. Each block is one frame, so a
 block's capture time is estimated from the blocks still queued behind it, and
 speech timing (utterance start and end, the end of speech, echo flags and
 hot-window checks) uses capture time rather than the time the listener got to
@@ -194,9 +205,17 @@ Instead of extracting post-wake-word audio, we:
 
 ### 2. Text-Based Wake Detection
 
-Wake word detection operates on the rolling transcript buffer. When Whisper produces text, it is checked for the configured wake word and aliases using fuzzy matching (`rapidfuzz`). This supports arbitrary wake words in any language. A blank or whitespace-only `wake_word` (or one that is not text) is replaced by the default wake word when the config loads, and blank aliases are ignored by detection and by removing the wake word from the query, so an empty name can never match every utterance. The transcript alone decides whether Jarvis was addressed; the wake word sound detector (see Early Feedback) only lets the face react sooner.
+Wake word detection operates on the rolling transcript buffer. When Whisper produces text, it is checked for the configured wake word and aliases as whole names or fuzzy token matches (`difflib`). The default aliases exclude “jar is” so “the jar is empty” does not wake Jarvis. This supports arbitrary wake words in any language. A blank or whitespace-only `wake_word` (or one that is not text) is replaced by the default wake word when the config loads, and blank aliases are ignored by detection and by removing the wake word from the query, so an empty name can never match every utterance. The transcript alone decides whether Jarvis was addressed; the wake word sound detector (see Early Feedback) only lets the face react sooner.
 
 ### 3. Context-Aware Intent Judge
+
+One worker runs one cancellable judgement at a time. The listener keeps processing audio and holds up to eight later transcripts in speech order. It warns and drops excess transcripts. Only the listener applies verdicts and resumes collection, including speech heard during judgement. A spoken Stop during playback or an addressed Stop bypasses this queue. Stop, the manual toggle, dictation and shutdown cancel pending judgement and discard queued speech and late verdicts.
+
+The console and desktop log window show one `📝 Heard:` line per non-empty current transcript, before judgement, including speech held in the queue. It marks the start of a voice turn for issue-report filtering. Console feedback includes echo and marginal-confidence previews, the intent decision or unavailability reason, and the collected query. Private hints suppress marginal-confidence previews. Debug logs omit transcripts, queries and judge reasoning.
+
+Only a cloud mode with `early_cloud_requests` explicitly true can start a reply while the judge decides. An API sharing the judge's host and port always waits. One new PC voice request beginning with a literal wake word or alias is eligible. It needs request text, no playback, collection, further speech or busy reply, and either disabled speaker verification or an accepted owner. Bare wakes, Stop phrases, fast commands, shared speakers and unaddressed follow-ups never start one. A negative judgement cancels preparation. The ordinary wake-word fallback still accepts a request addressed to Jarvis, including when judgement fails or times out.
+
+The candidate drops the leading name, its separating punctuation and surrounding whitespace. The extracted query and final collection must match it exactly, including case, punctuation and internal spacing. Continued speech, a different query or mode, Stop, dictation or shutdown cancels preparation. Changed requests use normal dispatch with the final text. The collection pause still applies.
 
 The intent judge receives full context and makes intelligent decisions:
 - Knows what TTS said → can identify echo vs real speech
@@ -218,7 +237,7 @@ An accepted utterance starts a collection: the extracted query is held while the
 - The collection never completes while the user is speaking (VAD utterance in progress), captured audio is still waiting to be processed, or an utterance is still queued for or inside Whisper. Voiced frames during the collection restart the pause, and fragments transcribed during it are appended. `voice_max_collect_seconds` bounds the whole collection regardless.
 - Accepting an utterance keeps audio the user has already started speaking so it can join the request. Audio captured while TTS is playing is discarded at that point as likely echo.
 
-**Gating:** The judge is called only when there is an engagement signal — (a) a wake word was detected in the current utterance, (b) the utterance falls inside (or pending) a hot window, or (c) TTS is currently speaking. Wake detection runs on every utterance, including one heard while an earlier request is still being collected or its reply generated, so such a wake-word utterance is judged and passed on as addressed like any other; while a reply is being generated it is also offered to the fast path, while a request is being collected it keeps the judge path like other collection fragments. Pure ambient speech skips the judge entirely. It is offered to the fast path only for rules marked `ambient` (`fastpath/fastpath.spec.md`: the spoken clicks while gesture snapping runs), and only while Jarvis is not speaking and no request is being collected; anything else in it does nothing. An utterance ignored by speaker verification never reaches that check. This keeps the synchronous audio loop from blocking up to `intent_judge_timeout_sec` on every background utterance, which would otherwise freeze the UI when Ollama is slow or contended.
+**Gating:** The judge is called only when there is an engagement signal — (a) a wake word was detected in the current utterance, (b) the utterance falls inside (or pending) a hot window, or (c) TTS is currently speaking. Wake detection runs on every utterance, including one heard while an earlier request is still being collected or its reply generated, so such a wake-word utterance is judged and passed on as addressed like any other; while a reply is being generated it is also offered to the fast path, while a request is being collected it keeps the judge path like other collection fragments. Pure ambient speech skips the judge entirely. It is offered to the fast path only for rules marked `ambient` (`fastpath/fastpath.spec.md`: the spoken clicks while gesture snapping runs), and only while Jarvis is not speaking and no request is being collected; anything else in it does nothing. An utterance ignored by speaker verification never reaches that check.
 
 **Alias normalisation:** Before the transcript is sent to the judge, every configured wake-word alias in each segment is replaced with the primary assistant name (case-insensitive, word-boundary-aware). Aliases are Whisper mishearings of the wake word (e.g. "Jervis", "Jaivis" for "Jarvis"); without this step the small judge model sees the alias, doesn't know it refers to the assistant, and can decide the user is addressing a different person. Normalisation happens at prompt-build time only — the raw transcript buffer is untouched.
 
@@ -252,9 +271,11 @@ On small models, a caveat line is appended above a more involved example to set 
 - **Chat model** (`cfg.llm_chat_model`, local reply mode only) — verifies the server is actually Ollama via `GET /api/version`, then issues a one-token `/api/chat` request with backend-owned context size, thinking default and power-mode residency. The probe uses `llm_routing_timeout_sec` (default 8 s), with the version check deducted from the remaining inference budget.
 - **Intent judge model** (the fast tier: `resolve_model(cfg, Tier.FAST)`) — same pattern. If it points at the same Ollama model as the chat model, a single warmup covers both roles (Ollama loads the weights once).
 
-**Whisper backend/model capability:** Auto mode prefers MLX on Apple Silicon only when `mlx-whisper` imports successfully. An explicit `faster-whisper` preference disables MLX, and an explicit `mlx` preference falls back to faster-whisper when MLX is unavailable. `large-v3-turbo` is supported by MLX or by faster-whisper 1.1.0 and newer. If the configuration selects turbo on an unsupported faster-whisper backend, startup loads `medium` instead and prints a warning pointing to Whisper settings or the setup wizard.
+**Whisper backend/model capability:** Auto mode prefers MLX on Apple Silicon only when `mlx-whisper` imports successfully. An explicit `faster-whisper` preference disables MLX, and an explicit `mlx` preference falls back to faster-whisper when MLX is unavailable. The multilingual `large-v3-turbo` name selects the MLX Community model on MLX. On faster-whisper it selects revision `4df90f75321148c3a29a9e2351b7ddf8f5b115a8` of `deepdml/faster-whisper-large-v3-turbo-ct2`. A complete Hub snapshot loads locally without a network check. A missing or incomplete snapshot uses the Hub download and the same pin on every retry. Other names, repository IDs and local directories pass through unchanged.
 
-**Cloud reply modes:** The chat model writes replies only in local reply mode. When the active reply mode (`bridge/modes.active_mode()`, already started before the listener) is Codex or Claude, the chat model is not warmed and the listener prints `☁️ Chat model '…' not pre-loaded (… replies)`. The intent judge, tool router and embedding model still warm, because voice requests use them on every route. A judge or router that names the same model as the chat model is warmed in its own right. Switching to local mode at runtime loads the chat model on its first request.
+**Command transcription.** With hints off, faster-whisper skips timestamps and earlier context only on CPU. With hints on, it skips both on every device and uses beam size five. Each command gets local `hotwords` in priority order from the wake word, extra hints, Windows app alias keys, workspace keys and visible names in the running smart home registry. Whitespace is collapsed and duplicates are ignored by case folding. The first spelling wins. Up to 24 entries fit in 200 characters including comma and space separators. Oversized entries are skipped. Only the count is logged. Hinted decode errors and rejected segments omit text from diagnostics. The ordinary accepted transcript follows the normal wake and intent path. MLX gets no hotwords. Both backends accept a command language or detect it per utterance. Dictation shares the model and keeps its own decoding options.
+
+**Cloud reply modes:** The chat model writes replies only in local reply mode. When the active reply mode (`bridge/modes.active_mode()`, already started before the listener) is Codex, Claude or API, the chat model is not warmed and the listener prints `☁️ Chat model '…' not pre-loaded (… replies)`. The intent judge and tool router still warm. Only local mode probes embeddings in the listener. In cloud modes the idle diary worker can warm a local embedding model while the active mode has memory permission (see `memory/db.spec.md`). A judge or router that names the same model as the chat model is warmed in its own right. Switching to local mode at runtime loads the chat model on its first request.
 
 **Low-power mode:** When `cfg.low_power_mode` is true, the listener skips chat and intent-judge warmup threads and prints `🌱 Low power mode: LLM warmup skipped`. Whisper still warms because speech recognition needs to be ready before the listener can accept input. The first LLM-backed engagement after startup or idle loads models on demand.
 
@@ -299,7 +320,7 @@ After TTS finishes, allow wake-word-free follow-up.
 
 **`could_be_hot_window` (intent judge context):** Derived from timestamp comparison — returns True if the hot window is active, activation is pending, the utterance started within the window span even after expiry, or the utterance overlaps with the span (started before, ended during).
 
-**Expiry:** Timer-based, guaranteed to fire even if no audio
+**Expiry:** The timer runs even without audio. Expiry and the return to idle share the state lock so an expired window cannot overwrite a new collection.
 
 **Cancellation:** a cancelled activation never opens the window, even when its timer had already fired as it was cancelled.
 
@@ -336,9 +357,9 @@ The listener also tells the engine whether a request is the words heard or a jud
 
 ### Reply Generation and Stopping a Pending Reply
 
-Dispatch hands the query to a single serial reply worker and returns at once, so the listener keeps capturing, transcribing and processing speech while a reply is generated. Queries dispatched while another reply is pending are answered in order; the shared voice+text query lock still serialises them with text chat. The reply worker runs the reply engine, then speaks the reply through the normal TTS path and arms the hot window when it finishes, unless another reply follows it (see Hot Window Mode, Activation). When the reply engine fails, the spoken apology goes through the same path. A reply with nothing to say returns the face to idle, unless another reply is still queued, playing or being generated.
+Dispatch hands the query to a single serial reply worker and returns at once, so the listener keeps capturing, transcribing and processing speech while a reply is generated. Queries dispatched while another reply is pending are answered in order; the shared voice+text query lock still serialises them with text chat. The reply worker runs the reply engine, speaks the reply through the normal TTS path and arms the hot window when it finishes, unless another reply follows it (see Hot Window Mode, Activation). With `speak_replies_early` on (default), eligible local, Codex and Claude replies at the PC can begin after dispatch while the model is still writing. They use one utterance, sentence by sentence. Stop, an accepted barge-in and shutdown interrupt the voice and any ongoing generation (`reply/streaming.spec.md`). A reply that has begun to be spoken no longer counts as a pending one for barge-in and announcements. When the reply engine fails, the spoken apology goes through the same path. A reply with nothing to say returns the face to idle, unless another reply is still queued, playing or being generated.
 
-An engaged utterance (wake word or hot window) that is a bare stop (nothing but the wake word and configured stop phrases, as above) while a request is still being collected or its reply is being generated cancels it immediately: the collection is dropped, every queued or in-flight voice reply is discarded and not spoken, a background Codex request (from voice or chat) is cancelled, a routine in progress stops between steps (`routines/routines.spec.md`), and the face state reverts to IDLE. The stop utterance is not dispatched, not judged and is marked processed. Without the wake word, ambient "stop" does nothing. The chat window's Stop button cancels the same Codex request and routine. Once TTS is playing, the during-TTS stop handling applies instead. The intent judge remains a local FAST-tier call, so automatic wake-word conversation in `codex` reply mode still includes one small local inference.
+During collection or generation, a bare stop addressed by wake word or in the hot window drops the collection and cancels all queued and running voice requests (`reply/reply.spec.md`, Stopping a reply). It takes precedence over answering a pending confirmation. The listener marks it processed, skips the judge and dispatch, and returns the face to IDLE. Ambient speech cannot stop a request. Both spoken Stop and chat Stop cancel an active Codex or Claude turn and stop a running routine between steps. Chat Stop leaves local voice generation alone. A delayed stop for earlier speech cannot interrupt a later reply. Shutdown rejects late dispatches and cannot restart the reply worker. The intent judge remains a local FAST-tier call in every reply mode.
 
 ## Speaker Verification and Barge-in
 
@@ -368,7 +389,7 @@ Each finalised utterance that was not captured during TTS is verified on the Whi
 With a verifier and `barge_in_enabled` (default on), voiced frames while TTS is speaking drive a sliding check. Every 100 ms of voiced speech the most recent `barge_in_verify_ms` (default 300) are scored, and two consecutive windows at or above `speaker_barge_in_threshold` (default 0.2, calibrated on an enrolled voice mixed with Jarvis's own speech, which scores lower than clean speech) count as the owner talking over Jarvis. Jarvis's own Piper voice is a different speaker and does not pass.
 
 - **Action:** `tts.duck()` immediately, before Whisper. Piper ramps its gain to 0.15 within one 1024-sample output block and keeps playing. An engine without `duck` is interrupted instead. It happens once per reply.
-- **Resolution:** when the transcript of that speech is processed, a stop command interrupts through the existing stop path; a request that starts a collection or a reply interrupts the speech (recording the TTS finish time, so the echo tail of the cut reply is still flagged as captured during TTS); anything else (chatter, an empty transcript, rejected echo) calls `unduck()`. A ducked reply left unresolved for 6 s is restored. The duck never outlives its reply: when the reply ends on its own or the next queued reply starts before the transcript arrives, the volume is restored at once.
+- **Resolution:** when the transcript of that speech is processed, a stop command interrupts through the existing stop path; a request that starts a collection or a reply interrupts the speech, and the model if it is still writing that reply (recording the TTS finish time, so the echo tail of the cut reply is still flagged as captured during TTS); anything else (chatter, an empty transcript, rejected echo) calls `unduck()`. A ducked reply left unresolved for 6 s is restored. The duck never outlives its reply: when the reply ends on its own or the next queued reply starts before the transcript arrives, the volume is restored at once.
 - **Latency:** from the owner's first word, ducking takes about 0.3 to 0.4 s when the owner is 6 to 12 dB above Jarvis's own voice at the microphone, around 1.3 s at equal level, and is often missed when Jarvis is louder (simulated clock with Piper voices; the output device adds its own latency). Verification of a 300 ms window costs about 8 ms of CPU.
 
 ## Rolling Transcript Buffer
@@ -462,6 +483,8 @@ Echo detection uses a layered approach for reliability:
 1. **Fuzzy text matching (safety net):** `rapidfuzz.fuzz.partial_ratio` compares transcript against last TTS text. Score ≥ 70 = echo. This runs before the intent judge and catches obvious echoes quickly, including in the hot window directed path. It applies only to speech that could hold echo (captured while TTS played, or whose voice starts within `echo_tolerance` of its end; see Hot Window Mode).
 2. **Intent judge (contextual):** Receives `last_tts_text` and timing context. Can identify echo even when fuzzy matching misses subtle cases, and can extract real user speech from mixed echo+speech chunks.
 
+For a reply spoken sentence by sentence, the text compared grows with every sentence handed to speech, and the position in it is judged from when each sentence began to play, because such a reply can pause while the model writes.
+
 The fuzzy check acts as a fast, reliable safety net. The intent judge provides deeper understanding but may be unreliable with smaller models (e.g. gemma4).
 
 Example:
@@ -486,7 +509,7 @@ Jarvis plays no listening or thinking sound; the orb is the only acknowledgement
 - **Hot window:** If voice started during an active (or pending) hot window, set face state to LISTENING.
 - **No trigger:** If neither condition is met, no feedback is given.
 
-If the intent judge later rejects the query (and no hot window override applies), face state reverts to IDLE. This brief false-positive acknowledgement is acceptable — users prefer immediate acknowledgement over delayed but perfect accuracy.
+If the listener discards the utterance after the judge and the wake-word and hot-window checks, the face returns to IDLE. This brief false-positive acknowledgement is acceptable — users prefer immediate acknowledgement over delayed but perfect accuracy.
 
 While an engagement is already in progress (a request being collected or its reply generated), speech heard meanwhile leaves the face as it is, and speech that is not taken never ends that engagement or returns its face to idle: only an utterance that started the engagement ends it.
 
@@ -551,7 +574,11 @@ listener filters and logs rejected segments without notifying any consumer.
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `transcript_buffer_duration_sec` | 120 | Duration (seconds) for rolling ambient speech transcript. Provides conversation context so the intent judge can synthesise a complete query when someone involves Jarvis. Separate from dialogue memory. |
+| `whisper_hints_enabled` | false | Supply local word hints for faster-whisper commands. |
+| `whisper_hint_words` | [] | Additional names and phrases, one per entry. |
+| `whisper_language` | empty | Optional Whisper language code for commands. Empty enables automatic detection. |
 | `whisper_min_confidence` | 0.3 | Minimum `avg_logprob`-derived confidence score for a transcribed segment. Segments below this are discarded before the intent judge sees them. |
+| `speech_detector` | `webrtc` | `webrtc` or `silero` while `vad_enabled` is on. |
 | `endpoint_silence_ms` | 600 | VAD silence that ends an utterance and queues it for Whisper. The end of speech (last voiced frame) anchors the collection pause and the per-turn latency marks. |
 | `voice_collect_seconds` | 1.0 | Silence after the end of speech before a collected query is dispatched. Never elapses while the user is speaking or an utterance awaits transcription. |
 | `voice_wake_wait_seconds` | 4.5 | Silence allowed after a bare wake word while waiting for the request itself. |
@@ -559,6 +586,7 @@ listener filters and logs rejected segments without notifying any consumer.
 | `wake_sound_enabled` | true | React to the sound of the wake word before transcription (early feedback only). |
 | `wake_sound_model` | `hey_jarvis` | Built-in phrase model name or path to an openWakeWord `.onnx` model. |
 | `wake_sound_threshold` | 0.5 | Detection score (clamped to 0.05–0.95). Lower reacts more readily and to more sound-alikes. |
+| `speak_replies_early` | `true` | Speak eligible local, Codex and Claude replies during generation. Off waits for the complete reply. |
 | `speaker_verification` | `off` | `off`, `soft` (ignore voices that are confidently someone else after a wake) or `strict` (owner only). Needs an enrolled voice. |
 | `speaker_reject_threshold` | 0.25 | Soft mode: similarity below this is another speaker. |
 | `speaker_accept_threshold` | 0.45 | Strict mode: similarity at or above this is the owner. |
@@ -639,11 +667,11 @@ Whisper model loading handles transient download failures automatically:
 
 ### Download and loading visibility
 
-LLM startup messages report warmup probe results, not role readiness. Chat, judge and router roles sharing one model share one reported probe; the configured intent deadline is displayed separately, with an explicit notice that the full intent request was not tested. Embeddings always use their own embedding-endpoint probe, even when configured with the same model name. Failure directs users to model availability/settings rather than promising success on first use.
+LLM startup messages report warmup probe results, not role readiness. Chat, judge and router roles sharing one model share one reported probe; the configured intent deadline is displayed separately, with an explicit notice that the full intent request was not tested. In local mode, embeddings use their own embedding-endpoint probe, even when configured with the same model name. Failure directs users to model availability/settings rather than promising success on first use.
 
 MLX Whisper prepares files through Hugging Face's snapshot cache before loading the model. The desktop displays the Hub's native per-file byte progress rather than an outer file-count bar. Existing caching, authentication, offline cache fallback and transfer resume remain owned by the Hub. The resulting local path is used for both warmup and subsequent transcription so the in-memory MLX model is reused.
 
-Startup distinguishes checking/downloading model files, loading into memory and warming up, and model readiness. Starting the listener thread is not reported as voice readiness. A failed download does not emit a loading or ready message.
+Startup distinguishes checking/downloading model files, loading into memory and warming up, and model readiness. Starting the listener thread is not reported as voice readiness. A failed download does not emit a loading or ready message. The listener emits content-free desktop events for Whisper preparation and readiness, microphone or recogniser failures that end the listener, and capture readiness or an unexpected listener exit. Normal shutdown and intermediate fallback attempts emit no failure event.
 
 ### Corrupted Cache Recovery
 

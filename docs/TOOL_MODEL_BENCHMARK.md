@@ -159,3 +159,38 @@ Sources for the models considered: [Ollama tool-calling models](https://localaim
 [Granite 4.2 review](https://www.eesel.ai/blog/granite-4-2-review), [BFCL v4](https://llm-stats.com/benchmarks/bfcl-v4),
 [LoopTool-8B](https://huggingface.co/zhangkangning/LoopTool-8B), [unsloth gpt-oss-20b GGUF](https://huggingface.co/unsloth/gpt-oss-20b-GGUF).
 D-CORE-8B was considered but has no published weights.
+
+## Compare Codex service tiers and Claude Haiku
+
+Run these only after approving the subscription usage and separate API billing. From the repository root,
+set PYTHONPATH to `src` and use the project interpreter. Jarvis uses the configured Codex model and
+effort for Standard and Fast. Lowest uses Standard and selects the lowest effort advertised by that
+same model. Haiku uses the Claude Code `haiku` alias with its default effort. Fast uses more of the
+Codex allowance.
+
+```powershell
+$env:PYTHONPATH = "$PWD/src"
+& .mamba_env/python.exe evals/codex_runner.py --mode compare --only benchmark_time_tokyo --out bridge-comparison.json
+```
+
+This submits up to four synthetic turns, three to Codex and one to Claude, plus sign-in, model catalogue
+and session setup calls. A turn may involve several internal model calls. The table shows correct cases,
+median and nearest-rank 90th-percentile turn latency, and any reported usage totals. The JSON also shows
+how many cases supplied usage. With one case, median and p90 are the same. Supply up to five exact case
+names to cover more behaviour.
+
+To measure the same Codex model via a Chat Completions API, replace the model identifier with the API's
+identifier for the configured Codex model. Supply a path to a file containing only the API key.
+Use the same `--reasoning-effort` for this benchmark and `evals/codex_runner.py --mode api`.
+Omit it in both commands to use the provider default.
+
+```powershell
+& .mamba_env/python.exe scripts/benchmark_api_latency.py --base-url https://api.openai.com/v1 --model '<same Codex model ID>' --key-file '<path to key file>' --reasoning-effort low --requests 3
+```
+
+This submits three requests with no retries. It asks about the time in Tokyo and forces the inert
+`jarvis_execute` tool. It measures streamed time to the first token and to the completed tool call,
+and prints usage when the endpoint reports it. The tool is never run. Remote endpoints require HTTPS,
+redirects are rejected, and the request cap is ten. The API timings stop at the tool call. Bridge turn
+timings include the simulated tool result and the model's final answer, so compare the API tool-call
+timing with the bridge's first-tool timing for the closest comparison.

@@ -26,7 +26,7 @@ Lets the user ask "what's on today?", "what have I got tomorrow?", "anything thi
 
 ## Sources
 
-`calendar_sources` is a list of `{"name": ..., "type": "microsoft" | "google" | "ics" | "outlook"}`; names are unique (ignoring case). Microsoft and Google entries also carry `login` (the stored sign-in) and `user` (the signed-in address, for display). Unknown types, duplicate names and extra keys are dropped when settings load, so a pasted address never stays in the config. Sources are added in Settings > Calendar & Email (`accounts/accounts.spec.md`).
+`calendar_sources` is a list of `{"name": ..., "type": "microsoft" | "google" | "ics" | "outlook"}`; names are unique (ignoring case). Microsoft and Google entries also carry `login` (the stored sign-in) and `user` (the signed-in address, for display). Unknown types, duplicate names and extra keys are dropped when settings load, so a pasted address never stays in the config. Sources are added in Settings > Connections > Calendar and email (`accounts/accounts.spec.md`).
 
 | Type | What it reads | Setup |
 |------|---------------|-------|
@@ -75,25 +75,25 @@ Registered by `registry.configure_calendar_tool(cfg)` only when `calendar_enable
 
 - `next` searches the next 30 days for the first timed event that has not started, and lists timed events happening now. All-day events are not meetings and are skipped.
 - The result is a header line (JSON: `now`, `range` or `searched_days`, and per calendar `name`, `ok`, and when relevant `offline_copy` with `saved_at`, or a `note` explaining a failure and how to fix it) followed by a note and the events inside the calendar fence (`web_fence.fence(..., "calendar")`, markers `<<<BEGIN UNTRUSTED CALENDAR DATA>>>` / `<<<END UNTRUSTED CALENDAR DATA>>>`, contents defanged). Each event has `calendar`, `title`, `weekday`, either `start` and `end` (local, minute precision) or `all_day`, `date` and `until` for several days, and `location` when set. At most 60 events are listed, with a count of the rest.
-- When no calendar can be read the tool fails with each calendar's reason; when some can, the others' notes are in the header. No calendars configured fails with where to add one (Settings > Calendar & Email). Notes that need the user to act point there too.
+- When no calendar can be read the tool fails with each calendar's reason; when some can, the others' notes are in the header. No calendars configured fails with where to add one (Settings > Connections > Calendar and email). Notes that need the user to act point there too.
 - The turn is private (`memory/activity_log.spec.md` per-turn mark): it stays out of the diary and the console log, and its dialogue is not shared with a cloud model unless allowed (Cloud boundary).
 
 ## Cloud boundary
 
-`calendar_share_with_cloud` (default false; only a real `true` counts) decides whether Codex and Claude are offered `calendar` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read the calendar records `calendar` as its private source and is shared with them only while `calendar_enabled` and `calendar_share_with_cloud` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning the calendar off keeps its earlier turns local.
+`<mode>_share_calendar` (default false; only a real `true` counts) decides whether a cloud provider is offered `calendar` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read the calendar records `calendar` as its private source and is shared with them only while `calendar_enabled` and `<mode>_share_calendar` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning the calendar off keeps its earlier turns local.
 
 ## Setup command
 
-Settings > Calendar & Email is the main way to add calendars (`accounts/accounts.spec.md`). `python -m jarvis.agenda setup` is the terminal alternative: it asks which kind of calendar to add (a Microsoft or Google account signed in in the browser, Google by its secret iCal address, Outlook.com or Microsoft 365 by a published ICS link, another ICS address, classic Outlook). A sign-in is tested and saved by the account store. For the others it asks a name, and for ICS the address (hidden input, with where to find it). It tests the source (events in the next seven days), stores the address only when the test passes, writes the entry and turns `calendar_enabled` on. Names cannot contain `#`. `list` shows each source and whether its address or sign-in is stored (never the address). `test [name]` fetches fresh and fails when only the saved copy answers. `remove <name>` deletes the entry with its address and saved copy, or its sign-in once nothing else uses it, and turns the calendar off when none is left. Output lines start with an emoji and are indented by level. Jarvis needs a restart to pick up changes.
+Settings > Connections > Calendar and email is the main way to add calendars (`accounts/accounts.spec.md`). `python -m jarvis.agenda setup` is the terminal alternative: it asks which kind of calendar to add (a Microsoft or Google account signed in in the browser, Google by its secret iCal address, Outlook.com or Microsoft 365 by a published ICS link, another ICS address, classic Outlook). A sign-in is tested and saved by the account store. For the others it asks a name, and for ICS the address (hidden input, with where to find it). It tests the source (events in the next seven days), stores the address only when the test passes, writes the entry and turns `calendar_enabled` on. Names cannot contain `#`. `list` shows each source and whether its address or sign-in is stored (never the address). `test [name]` fetches fresh and fails when only the saved copy answers. `remove <name>` deletes the entry with its address and saved copy, or its sign-in once nothing else uses it, and turns the calendar off when none is left. Output lines start with an emoji and are indented by level. Jarvis needs a restart to pick up changes.
 
 ## Configuration
 
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `calendar_enabled` | `false` | Offer the `calendar` tool |
-| `calendar_sources` | `[]` | Source entries, added in Settings > Calendar & Email or by the setup command |
+| `calendar_sources` | `[]` | Source entries, added in Settings > Connections > Calendar and email or by the setup command |
 | `calendar_cache_minutes` | 15 | Minutes a fetched ICS calendar is reused (0 fetches every time) |
-| `calendar_share_with_cloud` | `false` | Whether Codex and Claude may read the calendar |
+| `<mode>_share_calendar` | `false` | Whether the provider may read the calendar |
 
 Settings rows sit on the Calendar & Email page, under the account list. The OAuth client IDs (`accounts/accounts.spec.md`) have no rows.
 

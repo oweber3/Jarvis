@@ -182,14 +182,19 @@ a softer "please don't invent" lets chatty larger models wriggle past.
 
 ### Wall-clock budget
 
-The whole provider chain (DDG + Brave + Wikipedia) is capped by
-`_TOTAL_WALL_CLOCK_SEC` (20s). Each cascade is further bounded by
-`_CASCADE_WALL_CLOCK_SEC` (8s) per fetch pool. Before Brave and before
-Wikipedia, the remaining budget is checked; if exhausted, the remaining
-providers are skipped and the honest-block envelope is emitted. This is
-the ceiling that turns "every provider timed out" from a ~40s hang into
-a predictable ~20s honest failure — a voice assistant's latency budget
-is not negotiable.
+The provider chain shares a monotonic `_TOTAL_WALL_CLOCK_SEC` (20s)
+deadline. Each cascade uses at most `_CASCADE_WALL_CLOCK_SEC` (8s)
+and returns the highest-ranked relevant extract completed within its
+budget. When time runs out, the reply uses any available answer or
+links, or the honest-block envelope if there are no usable results.
+
+Network work runs on daemon workers with process-wide limits for page
+fetches and provider calls. The caller stops waiting at its deadline.
+Work still running retains its slot until it finishes, and requests
+skip work when all slots in the relevant group are occupied. Page
+fetches also check the deadline around DNS and redirects and during
+streamed body reads. The caller's deadline still applies if a DNS
+lookup or a slow response prevents a worker from checking the clock.
 
 ### Fallback chain
 

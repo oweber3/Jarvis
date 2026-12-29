@@ -16,7 +16,7 @@ from functools import lru_cache
 from typing import Optional, Protocol
 
 from ...debug import debug_log
-from ._bounded import run_bounded
+from ._bounded import ActionOutcomeUnknown, run_bounded
 
 CALL_TIMEOUT_SEC = 5.0
 
@@ -69,9 +69,11 @@ class WinRTMediaBackend:
 
         return await Manager.request_async()
 
-    def _run(self, coro_fn):
+    def _run(self, coro_fn, *, mutating: bool = False):
         try:
-            return run_bounded(lambda: asyncio.run(coro_fn()), CALL_TIMEOUT_SEC)
+            return run_bounded(lambda: asyncio.run(coro_fn()), CALL_TIMEOUT_SEC, mutating=mutating)
+        except ActionOutcomeUnknown:
+            raise
         except TimeoutError as exc:
             raise MediaError("The media session did not respond in time.") from exc
         except Exception as exc:
@@ -100,7 +102,7 @@ class WinRTMediaBackend:
                 return False
             return bool(await getattr(session, method)())
 
-        return self._run(_send)
+        return self._run(_send, mutating=True)
 
     def play(self) -> bool:
         return self._command("try_play_async")

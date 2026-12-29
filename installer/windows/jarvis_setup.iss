@@ -59,7 +59,7 @@ Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: 
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/quiet /norestart"; StatusMsg: "Installing Visual C++ Redistributable..."; Flags: waituntilterminated; Check: VCRedistNeeded
 ; Download CUDA libraries if task selected (uses PowerShell to download and extract wheels).
 ; -LogPath ensures every run leaves a transcript at {app}\cuda\install.log so a hidden
-; failure here is recoverable from the bug-report flow and the tray "Reinstall GPU libraries" action.
+; failure here is recoverable from the bug-report flow and Help > Reinstall GPU libraries in the tray menu.
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install_cuda.ps1"" -TargetDir ""{app}\cuda"" -LogPath ""{app}\cuda\install.log"""; StatusMsg: "Downloading CUDA libraries for GPU acceleration (this may take several minutes)..."; Flags: waituntilterminated runhidden; Tasks: cudalibs; AfterInstall: VerifyCudaInstall
 ; Launch the application after installation
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
@@ -96,7 +96,7 @@ end;
 // installer report success. install_cuda.ps1 only writes its marker after
 // verifying every expected DLL is on disk, so a missing marker means the
 // install really did fail and the user needs to know they can recover via
-// the tray menu's "Reinstall GPU libraries" action.
+// Help > Reinstall GPU libraries in the tray menu.
 procedure VerifyCudaInstall;
 var
   MarkerPath, LogPath: String;
@@ -108,7 +108,7 @@ begin
     Log('CUDA install marker not found at ' + MarkerPath + '; install failed.');
     MsgBox(
       'GPU library download did not complete. Jarvis will run on CPU.' #13#10 #13#10 +
-      'You can retry later from the tray menu via "Reinstall GPU libraries".' #13#10 #13#10 +
+      'You can retry later from Help > Reinstall GPU libraries in the tray menu.' #13#10 #13#10 +
       'Details: ' + LogPath,
       mbInformation, MB_OK);
   end;

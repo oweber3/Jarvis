@@ -31,6 +31,7 @@ const chat = (id: string): Chat => ({
   last_mode: "",
   last_model: "",
   pinned: false,
+  voice_joins: true,
 })
 const message = (id: number, role: "user" | "assistant", text = "t"): ChatMessage => ({
   id,

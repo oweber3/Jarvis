@@ -1,0 +1,11 @@
+{
+  "domain": "jarvis",
+  "name": "Jarvis",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["conversation", "stt", "tts"],
+  "documentation": "https://github.com/oweber3/Jarvis",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "version": "0.1.0"
+}

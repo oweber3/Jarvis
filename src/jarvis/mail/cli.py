@@ -1,5 +1,5 @@
 """Add, list, test and remove email accounts from a terminal: ``python -m jarvis.mail setup | list |
-test [name] | remove <name>``. Settings > Calendar & Email does the same without a terminal.
+test [name] | remove <name>``. Settings > Connections > Calendar and email does the same without a terminal.
 
 Passwords are typed hidden and Microsoft accounts sign in in the browser; secrets go straight to the
 credential store and are never printed or written to ``config.json``. Adding an account turns email

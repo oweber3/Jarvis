@@ -38,14 +38,14 @@ class TestDefaults:
         assert (cfg.claude_model, cfg.claude_effort, cfg.claude_executable) == (
             defaults["claude_model"], defaults["claude_effort"], defaults["claude_executable"])
 
-    @pytest.mark.parametrize("mode", ["codex", "claude"])
+    @pytest.mark.parametrize("mode", ["codex", "claude", "api"])
     def test_the_foreground_window_is_shared_unless_turned_off(self, tmp_path, monkeypatch, mode):
         write(tmp_path, monkeypatch, {})
         assert getattr(load_settings(), f"{mode}_share_foreground_window") is True
         write(tmp_path, monkeypatch, {"_config_version": 6, f"{mode}_share_foreground_window": False})
         assert getattr(load_settings(), f"{mode}_share_foreground_window") is False
 
-    @pytest.mark.parametrize("mode", ["codex", "claude"])
+    @pytest.mark.parametrize("mode", ["codex", "claude", "api"])
     def test_lists_and_reminders_are_shared_unless_turned_off(self, tmp_path, monkeypatch, mode):
         write(tmp_path, monkeypatch, {})
         assert get_default_config()[f"{mode}_share_lists_reminders"] is True
@@ -106,14 +106,21 @@ class TestMigration:
 @pytest.mark.unit
 class TestUpdateConfigValues:
     def test_writes_only_non_default_values_and_keeps_unknown_keys(self, tmp_path, monkeypatch):
-        path = write(tmp_path, monkeypatch, {"_config_version": 6, "mcps": {"a": {}}, "reply_mode": "claude"})
+        path = write(tmp_path, monkeypatch, {"mcps": {"a": {}}, "reply_mode": "claude"})
+        load_settings()  # An older file is upgraded by any read, including the debug log's own, so start upgraded.
+        upgraded = json.loads(path.read_text())
+        assert upgraded["reply_mode"] == "claude"
         assert update_config_values({"reply_mode": "codex"})
-        assert json.loads(path.read_text()) == {"_config_version": 6, "mcps": {"a": {}}, "reply_mode": "codex"}
+        assert json.loads(path.read_text()) == {**upgraded, "reply_mode": "codex"}
         assert update_config_values({"reply_mode": get_default_config()["reply_mode"]})
-        assert json.loads(path.read_text()) == {"_config_version": 6, "mcps": {"a": {}}}
+        del upgraded["reply_mode"]
+        assert json.loads(path.read_text()) == upgraded
 
     def test_creates_the_file_when_missing(self, tmp_path, monkeypatch):
         path = tmp_path / "nested" / "config.json"
         monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
         assert update_config_values({"reply_mode": "claude"})
-        assert json.loads(path.read_text()) == {"reply_mode": "claude"}
+        saved = json.loads(path.read_text())
+        assert saved["reply_mode"] == "claude"
+        # Any later read, including the debug log's own, also adds the upgrade markers. Defaults are never copied in.
+        assert saved.keys() <= {"reply_mode", "_config_version", "llm_provider"}

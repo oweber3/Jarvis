@@ -53,6 +53,9 @@ class ConfirmationRequest:
     reason: Optional[str] = None
     # True when the action creates, changes or removes its filesystem target.
     mutates: bool = False
+    # Spoken in place of action and target when set. Outside text (web page titles) goes here, never in
+    # action or target, because the safety rules below search those for keywords.
+    read_back: Optional[str] = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: float = field(default_factory=time.time)
 
@@ -720,7 +723,7 @@ class ConfirmationStore:
             else:
                 self._drop_locked()
                 debug_log(
-                    f"Pending confirmation abandoned due to unrelated input: '{transcript}'",
+                    "Pending confirmation abandoned due to unrelated input",
                     "safety",
                 )
                 return VoiceResponseStatus.UNRELATED
@@ -893,15 +896,19 @@ class ConfirmationStore:
         def _worker() -> None:
             from ..memory.activity_log import consume_turn_private
             from .request_scope import request_scope
+            from .types import OUTCOME_UNKNOWN_REPLY
             consume_turn_private()
             try:
                 # The worker is in no request, so it carries where the request it approves came from.
                 with request_scope(action.execution_context.get("request_origin")):
                     result = self.run_approved(action, db=db, cfg=cfg)
-                reply = result.reply_text or (
-                    "Action completed." if result.success else (result.error_message or "Action failed.")
-                )
-                success = bool(result.success)
+                if result.outcome_unknown:
+                    reply, success = result.reply_text or OUTCOME_UNKNOWN_REPLY, None
+                else:
+                    reply = result.reply_text or (
+                        "Action completed." if result.success else (result.error_message or "Action failed.")
+                    )
+                    success = bool(result.success)
             except Exception as exc:
                 debug_log(f"Confirmed action failed: {type(exc).__name__}", "safety")
                 reply, success = "The confirmed action failed.", False
@@ -970,7 +977,7 @@ def get_dialog_callback() -> Optional[DialogPresenter]:
 ORIGIN_VOICE = "voice"
 ORIGIN_CHAT = "chat"
 
-_ResultHandler = Callable[[str, bool, FrozenSet[str]], None]
+_ResultHandler = Callable[[str, Optional[bool], FrozenSet[str]], None]
 _result_handlers: Dict[str, _ResultHandler] = {}
 _result_handler_lock = threading.Lock()
 
@@ -979,7 +986,8 @@ def set_result_handler(handler: Optional[_ResultHandler], origin: str = ORIGIN_V
     """Register where the outcome of a confirmed action from ``origin`` is reported.
 
     ``handler(reply, success, private_sources)`` runs on the worker thread that executed the
-    action, so it must hand off to any UI thread itself. ``private_sources`` are the private sources
+    action, so it must hand off to any UI thread itself. ``success`` is None for an unknown outcome.
+    ``private_sources`` are the private sources
     the action's output quoted (empty when none did): such an outcome is a private turn. ``None``
     unregisters.
     """
@@ -996,7 +1004,7 @@ def withheld_text(reply: str, private_sources: FrozenSet[str]) -> str:
     return "🔒 Result withheld from the log (it quotes private data)." if withheld_from_console(private_sources) else reply
 
 
-def deliver_result(reply: str, success: bool, origin: str = ORIGIN_VOICE,
+def deliver_result(reply: str, success: Optional[bool], origin: str = ORIGIN_VOICE,
                    private_sources: FrozenSet[str] = frozenset()) -> None:
     """Report a confirmed action's outcome to its originating interface.
 
@@ -1006,9 +1014,11 @@ def deliver_result(reply: str, success: bool, origin: str = ORIGIN_VOICE,
     with _result_handler_lock:
         handler = _result_handlers.get(origin)
     if handler is None:
-        debug_log(f"Confirmed action finished (no {origin} handler): success={success}", "safety")
+        status = "unknown" if success is None else ("done" if success else "failed")
+        debug_log(f"Confirmed action finished (no {origin} handler): {status}", "safety")
         if origin == ORIGIN_VOICE:
-            print(f"  {'✅' if success else '❌'} {withheld_text(reply, private_sources)}", flush=True)
+            icon = "⚠️" if success is None else ("✅" if success else "❌")
+            print(f"  {icon} {withheld_text(reply, private_sources)}", flush=True)
         return
     try:
         handler(reply, success, frozenset(private_sources))

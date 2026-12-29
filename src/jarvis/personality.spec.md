@@ -1,6 +1,6 @@
 # Personalities
 
-A personality is how Jarvis talks: the character its replies are written in. The user picks one in Settings or switches by voice or text, and it applies in every reply mode (local, Codex and Claude). A personality changes only the character; the rules every reply follows (tone rails, honesty, memory, formatting, tools, confirmations and safety) are the same whatever is chosen.
+A personality is how Jarvis talks: the character its replies are written in. The user picks one in Settings or switches by voice or text, and it applies in every reply mode (local, Codex, Claude and API). A personality changes only the character; the rules every reply follows (tone rails, honesty, memory, formatting, tools, confirmations and safety) are the same whatever is chosen.
 
 ## Files
 
@@ -44,6 +44,7 @@ An unknown personality name is the Butler.
 ## Every reply route
 
 - **Local**: the reply engine builds its persona prompt from `personality.current(cfg)` on every reply.
+- **API**: the fixed contract precedes the same reply voice. The query thread resolves it when the request starts, so a shared speaker never receives custom text.
 - **Codex and Claude**: `prompts.session_instructions(cfg)` in each bridge is the fixed session contract (`assistant_instructions()`, at most 2,000 characters) followed by `personality.bridge_voice(cfg)`: one line saying the reply is spoken to the user, so it is written in this voice, which shapes only tone and wording and never changes anything above, then the same character section as the local prompt (with the tone rails; not `RULES`, which are local-engine guidance). It holds no utterance, dialogue or other configuration. Each session reads it when it starts, and a spare session or thread started with different instructions is discarded rather than used, so a switch applies to the next request (`claude_bridge.spec.md`, `codex_bridge.spec.md`).
 - **Fast path**: fast-path replies are fixed tool sentences and do not change with the personality.
 
@@ -51,7 +52,7 @@ An unknown personality name is the Butler.
 
 - The active personality starts from `personality` at daemon start (`personality.start(cfg)`, which drops any earlier switch) and is printed (`🎭 Personality: Butler`).
 - `personality.switch(name)` accepts only `butler`, `plain`, `friendly` and `custom`; `custom` only when custom text is written. The switch takes effect on the next reply in every mode with no restart and is persisted through `config.update_config_values({"personality": name})` (only non-default values written, other keys kept). A failed save, or a switch in a process that never started the personality state, keeps the switch until restart and says so. Switching to the active personality changes nothing.
-- The `personality` tool (`set` with `name`, or `get`) is the voice and text route. Its web chat step reads "Switched to the Plain personality" only when a switch happened. It is `SAFE`, always registered and offered to Codex and Claude like any routine local setting, and it is a valid routine step. Its replies are short sentences (`Switched to the Plain personality.`); a refusal names the choices, or says where to write a custom one.
+- The `personality` tool (`set` with `name`, or `get`) is the voice and text route. Its web chat step reads "Switched to the Plain personality" only when a switch happened. It is `SAFE`, always registered and offered to every bridge like any routine local setting, and it is a valid routine step. Its replies are short sentences (`Switched to the Plain personality.`); a refusal names the choices, or says where to write a custom one.
 - Fast-path phrases (`personality` family) cover whole utterances that name the personality with "mode" or "personality" ("switch to plain mode", "use the friendly personality", "use my custom personality"); the short forms ("be plain", "be friendly", "be the butler", "plain mode") need the wake word. A request that only mentions a style ("write a friendly email") is not a switch. The phrases are locale data, so other languages add their own.
 - A style instruction that names no personality ("be more brief", "drop the jokes") is a conversational instruction the model follows within the conversation without calling a tool (`reply/prompts/prompts.spec.md`, USER INSTRUCTIONS); only a request to change the personality switches it.
 - The Settings window writes `personality` and `personality_custom_text` like any field; they take effect after a restart, like other settings, while a voice switch is immediate.
@@ -62,7 +63,7 @@ A personality may name a voice in `personality_voices`, a map from personality n
 
 ## Privacy and logging
 
-The custom text stays in `config.json` and in prompts. It reaches Codex or Claude only inside their session instructions while that mode is in use, which the user chose; that includes the spare session or thread each bridge starts ahead of the next request. `debug_log` records the personality name at start, on each switch and on each local reply, and which voice keys a pairing applied, never the custom text.
+The custom text stays in `config.json` and in prompts. It reaches a cloud provider only inside its session instructions while that mode is in use, which the user chose; that includes the spare session or thread each CLI bridge starts ahead of the next request. `debug_log` records the personality name at start, on each switch and on each local reply, and which voice keys a pairing applied, never the custom text.
 
 ## Verification
 

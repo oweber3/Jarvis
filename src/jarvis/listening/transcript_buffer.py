@@ -97,7 +97,7 @@ class TranscriptBuffer:
             self._segments.append(segment)
             self._prune_locked()
 
-        debug_log(f"transcript buffer: added {segment}", "voice")
+        debug_log("transcript buffer: added segment", "voice")
 
     def get_all(self) -> List[TranscriptSegment]:
         """Get all segments in the buffer.
@@ -242,12 +242,11 @@ class TranscriptBuffer:
             if not self._segments:
                 return False
 
-            old_text = self._segments[-1].text
             self._segments[-1].text = new_text.strip()
             # Clear TTS flag - salvaged text is user speech, not echo
             self._segments[-1].is_during_tts = False
 
-        debug_log(f"transcript buffer: updated last segment from '{old_text[:50]}...' to '{new_text[:50]}...'", "voice")
+        debug_log("transcript buffer: updated last segment", "voice")
         return True
 
     def clear_last_segment_tts_flag(self) -> bool:
@@ -292,7 +291,7 @@ class TranscriptBuffer:
             for seg in reversed(self._segments):
                 if seg.text.lower().strip() == text_lower and not seg.processed:
                     seg.processed = True
-                    debug_log(f"transcript buffer: marked segment as processed: '{seg.text[:50]}...'", "voice")
+                    debug_log("transcript buffer: marked segment as processed", "voice")
                     return True
 
         return False
@@ -309,7 +308,7 @@ class TranscriptBuffer:
 
             if not self._segments[-1].processed:
                 self._segments[-1].processed = True
-                debug_log(f"transcript buffer: marked last segment as processed: '{self._segments[-1].text[:50]}...'", "voice")
+                debug_log("transcript buffer: marked last segment as processed", "voice")
 
         return True
 

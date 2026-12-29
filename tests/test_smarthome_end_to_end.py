@@ -27,7 +27,7 @@ def cfg(**values):
     base = dict(smarthome_enabled=True, smarthome_ha_url="", smarthome_ha_verify_tls=True, smarthome_mqtt_host="",
                 smarthome_mqtt_port=1883, smarthome_mqtt_username="", smarthome_mqtt_tls=False,
                 smarthome_mqtt_discovery_prefix="homeassistant", smarthome_mqtt_hidden=[],
-                smarthome_confirm_devices=[], smarthome_share_with_cloud=False)
+                smarthome_confirm_devices=[], codex_share_smarthome=False)
     base.update(values)
     return SimpleNamespace(**base)
 

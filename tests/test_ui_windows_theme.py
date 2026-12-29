@@ -1,4 +1,4 @@
-"""Every desktop window renders in the orb HUD look, not the retired amber one.
+"""Every desktop window renders in the desktop theme.
 
 Each window is built offscreen from demo data (``scripts/ui_windows.py``) and
 rendered with ``grab()``; the checks sample the rendered pixels and compare
@@ -76,28 +76,41 @@ def _window_names():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("name", _window_names())
-class TestEveryWindowWearsTheHud:
+class TestEveryWindowUsesThePalette:
     def test_background_is_a_palette_surface(self, qapp, ui_windows, name):
         widget = ui_windows.build(name)
-        counts = _surface_names(ui_windows.render(widget))
+        if name in ("tray-menu", "reply-mode-menu"):
+            pytest.skip("Menus have dedicated popup tests")
+        image = ui_windows.render(widget)
+        if name in ("face", "splash"):
+            assert image.pixelColor(0, 0).alpha() == 0
+            return
+        counts = _surface_names(image)
         dominant, _ = counts.most_common(1)[0]
         assert dominant in _palette_surfaces(), (name, dominant)
 
     def test_accent_is_blue_not_amber(self, qapp, ui_windows, name):
-        from PyQt6.QtWidgets import QMessageBox
+        from PyQt6.QtGui import QFont
+        from PyQt6.QtWidgets import QMessageBox, QWidget
         widget = ui_windows.build(name)
         if isinstance(widget, QMessageBox):
             # The warning triangle is the platform's own icon, not part of the theme.
             widget.setIcon(QMessageBox.Icon.NoIcon)
+        # RGB subpixel smoothing adds amber and blue fringes to neutral text.
+        # Use greyscale antialiasing for this colour measurement only.
+        for control in [widget, *widget.findChildren(QWidget)]:
+            font = control.font()
+            font.setStyleStrategy(font.styleStrategy() | QFont.StyleStrategy.NoSubpixelAntialias)
+            control.setFont(font)
         amber, blue, total = _hue_share(ui_windows.render(widget))
         # A few amber pixels are fine (a real warning line, emoji); amber chrome is not.
         assert amber <= blue or amber < total * 0.006, (name, amber, blue)
 
 
 @pytest.mark.unit
-class TestControlsUseTheHudAccent:
+class TestControlsUseThePalette:
     @pytest.mark.parametrize("name", ["crash-report", "unsupported-model"])
-    def test_primary_buttons_are_cyan_blue(self, qapp, ui_windows, name):
+    def test_primary_buttons_use_the_primary_colour(self, qapp, ui_windows, name):
         from PyQt6.QtWidgets import QPushButton
         widget = ui_windows.build(name)
         widget.show()
@@ -107,7 +120,8 @@ class TestControlsUseTheHudAccent:
         button = primary[0]
         point = button.mapTo(widget, button.rect().topLeft())
         colour = image.pixelColor(point.x() + 6, point.y() + button.height() // 2)
-        assert BLUE_HUE[0] <= colour.hslHueF() * 360 <= 215, colour.name()
+        from desktop_app.themes import HUD_COLORS
+        assert colour.name() == HUD_COLORS["accent_primary"]
         widget.close()
 
     def test_confirmation_dialog_confirm_is_the_themed_danger_button(self, qapp, ui_windows):
@@ -124,36 +138,44 @@ class TestControlsUseTheHudAccent:
             assert button.styleSheet() == "", button.text()
         widget.close()
 
-    def test_reply_mode_menu_is_styled_from_the_palette(self, qapp, ui_windows):
-        from desktop_app.themes import HUD_COLORS
+    @pytest.mark.skipif(__import__("sys").platform == "darwin", reason="Native macOS menus")
+    def test_reply_mode_menu_follows_live_desktop_appearance(self, qapp, ui_windows):
+        from desktop_app import themes
         menu = ui_windows.build("reply-mode-menu")
-        assert HUD_COLORS["bg_card"] in menu.styleSheet()
-        assert HUD_COLORS["accent_glow"] in menu.styleSheet()
-        menu.close()
+        try:
+            menu.show()
+            for mode in ("light", "dark"):
+                themes.set_appearance(mode)
+                qapp.processEvents()
+                img = menu.grab().toImage()
+                assert img.pixelColor(0, 0).alpha() == 0
+                assert img.pixelColor(4, img.height() // 2).name() == themes.PALETTES[mode]["bg_card"]
+        finally:
+            menu.close()
+            themes.set_appearance("dark")
 
 
 @pytest.mark.unit
 class TestSplashReusesTheOrb:
-    def test_splash_renders_the_orb_in_its_thinking_colour(self, qapp, ui_windows):
-        from PyQt6.QtGui import QColor
-        from desktop_app.themes import ORB_PALETTE
-        splash = ui_windows.build("splash")
-        image = ui_windows.render(splash)
-        indigo = QColor(ORB_PALETTE["indigo"])
-        hits = 0
-        for y in range(0, image.height(), 2):
-            for x in range(0, image.width(), 2):
-                colour = image.pixelColor(x, y)
-                if colour.alpha() == 255 and abs(colour.hslHueF() - indigo.hslHueF()) < 0.04 \
-                        and colour.hslSaturationF() > 0.3 and colour.lightnessF() > 0.3:
-                    hits += 1
-        assert hits > 40
-        splash.close()
+    def test_splash_uses_the_selected_colour(self, qapp, ui_windows):
+        from desktop_app.orb_widget import orb_colour
+        from jarvis.config import update_config_values
+        assert update_config_values({"orb_colour": "emerald"})
+        orb_colour().reload()
+        try:
+            splash = ui_windows.build("splash")
+            image = ui_windows.render(splash)
+            pixel = image.pixelColor(image.width() // 2, image.height() // 2)
+            assert pixel.green() > pixel.blue() > pixel.red()
+            splash.close()
+        finally:
+            update_config_values({"orb_colour": "blue"})
+            orb_colour().reload()
 
 
 @pytest.mark.unit
 class TestTrayContextMenu:
-    def test_the_real_tray_menu_and_its_submenu_are_styled_from_the_palette(self, qapp):
+    def test_the_tray_menu_and_its_submenus_have_readable_icons_when_colours_change(self, qapp):
         from types import SimpleNamespace
         from desktop_app import app as app_mod
         from desktop_app.themes import HUD_COLORS
@@ -161,9 +183,30 @@ class TestTrayContextMenu:
         tray.tray_icon = SimpleNamespace(setContextMenu=lambda menu: None)
         tray.is_listening = False
         tray.is_bundled = False
+        tray.face_window = app_mod.FaceWindow()
         tray.create_menu()
-        assert HUD_COLORS["bg_card"] in tray.menu.styleSheet()
-        assert HUD_COLORS["bg_card"] in tray.reply_mode_menu.menu.styleSheet()
+        from desktop_app import themes
+        from PyQt6.QtGui import QIcon
+        from PyQt6.QtWidgets import QMenu
+        import sys
+        if sys.platform == "darwin":
+            assert tray.settings_action.icon().isMask()
+            return
+        try:
+            for mode in ("light", "dark"):
+                themes.set_appearance(mode)
+                qapp.processEvents()
+                for menu in [tray.menu, tray.reply_mode_menu.menu, *tray.menu.findChildren(QMenu)]:
+                    icons = [a.icon() for a in menu.actions() if a.isEnabled() and not a.isSeparator()]
+                    assert icons
+                    for icon in icons:
+                        image = icon.pixmap(16, 16, QIcon.Mode.Normal).toImage()
+                        pixels = (image.pixelColor(x, y) for x in range(16) for y in range(16))
+                        ink = max(pixels, key=lambda c: c.alpha())
+                        assert (ink.lightness() >= 128) == (mode == "dark")
+        finally:
+            themes.set_appearance("dark")
+            tray.menu.close()
 
 
 @pytest.mark.unit
@@ -220,14 +263,14 @@ class TestTrayMenuIcons:
 
 
 @pytest.mark.unit
-class TestWindowsOpenWithTheHudHeader:
+class TestWindowHeaders:
     @pytest.mark.parametrize("name", ["settings", "log-viewer", "dictation-history", "runtime-status",
                                       "phone-access", "confirmation", "update-available"])
-    def test_window_names_itself_in_a_jarvis_eyebrow(self, qapp, ui_windows, name):
+    def test_windows_have_plain_titles(self, qapp, ui_windows, name):
         from PyQt6.QtWidgets import QLabel
         widget = ui_windows.build(name)
         eyebrows = [label.text() for label in widget.findChildren(QLabel) if label.objectName() == "eyebrow"]
-        assert any(text.startswith("Jarvis") for text in eyebrows), (name, eyebrows)
+        assert not eyebrows and widget.windowTitle()
         widget.close()
 
 

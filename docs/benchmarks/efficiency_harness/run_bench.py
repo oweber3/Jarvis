@@ -95,11 +95,45 @@ def launch(mode, config, extra=()):
                             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
-def reader(proc, lines, log):
+def reader(proc, lines, log, identity=None):
     for line in proc.stdout:
+        if "__WEB_CHAT__:" in line:
+            if identity is not None and not identity:
+                event = json.loads(line.partition("__WEB_CHAT__:")[2])
+                if event.get("type") == "ready":
+                    identity.update(event["data"])
+            continue
         lines.append((time.time(), line.rstrip("\n")))
         log.write(line)
         log.flush()
+
+
+def submit_chat(identity, text):
+    """Use the same verified loopback chat as the desktop without opening a window."""
+    import http.client
+    if SRC not in sys.path:
+        sys.path.insert(0, SRC)
+    from desktop_app.web_chat_window import JARVIS, verify_web_chat
+
+    port = identity.get("port")
+    if not port or verify_web_chat(port, identity["token"]) != JARVIS:
+        return False
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("POST", "/api/chat", json.dumps({"text": text}), {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        response.read()
+        if response.status != 202:
+            return False
+        until = time.monotonic() + 240
+        while time.monotonic() < until:
+            conn.request("GET", "/api/state")
+            if not json.loads(conn.getresponse().read())["busy"]:
+                return True
+            time.sleep(0.25)
+        return False
+    finally:
+        conn.close()
 
 
 def stamp_of(lines, needle):
@@ -151,7 +185,8 @@ def run(config, tag, idle_sec, unload=True):
     t0 = time.time()
     p = launch("run", config, ["--sample-threads", os.path.join(OUT, f"threads_{tag}.json")])
     ps = psutil.Process(p.pid)
-    threading.Thread(target=reader, args=(p, lines, log), daemon=True).start()
+    identity = {}
+    threading.Thread(target=reader, args=(p, lines, log, identity), daemon=True).start()
     # wait for Listening!
     listen_t = None
     while p.poll() is None and time.time() - t0 < 240:
@@ -164,15 +199,11 @@ def run(config, tag, idle_sec, unload=True):
     chat = os.environ.get("BENCH_CHAT")
     if chat:
         tq = time.time()
-        p.stdin.write("__CHAT_QUERY__:" + json.dumps({"text": chat}) + "\n")
-        p.stdin.flush()
-        start_n = len(lines)
-        while time.time() - tq < 240 and p.poll() is None:
-            time.sleep(0.25)
-            if any("__CHAT__" in l and '"complete"' in l for _, l in lines[start_n:]):
-                break
-        time.sleep(8)  # let post-reply work (memory, hot window) settle
-        print(f"chat reply complete after {time.time() - tq - 8:.1f}s", flush=True)
+        if not submit_chat(identity, chat):
+            print("⚠️ Benchmark chat unavailable or timed out", flush=True)
+        else:
+            print(f"💬 Chat reply complete after {time.time() - tq:.1f}s", flush=True)
+        time.sleep(8)  # let post-reply work settle
     samples = []
     _, _, cpu_prev, _ = tree_stats(ps)
     tprev = time.time()

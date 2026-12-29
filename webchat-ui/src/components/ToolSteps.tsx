@@ -1,5 +1,5 @@
 import { useAuiState } from "@assistant-ui/react"
-import { BanIcon, CheckIcon, ChevronRightIcon, ClockIcon, XIcon } from "lucide-react"
+import { BanIcon, CheckIcon, ChevronRightIcon, ClockIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { useId, useState, type FC, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 import type { ToolStep } from "@/api"
@@ -24,7 +24,10 @@ export const ToolStepRow: FC<{ args?: unknown }> = ({ args }) => {
   const step = stepFromArgs(args)
   const tone = stepTone(step)
   const ending = stepEnding(step)
-  const Icon = tone === "ok" ? CheckIcon : tone === "pending" ? ClockIcon : step.status === "declined" ? BanIcon : XIcon
+  const Icon = step.status === "unknown" ? TriangleAlertIcon
+    : tone === "ok" ? CheckIcon
+    : tone === "pending" ? ClockIcon
+    : step.status === "declined" ? BanIcon : XIcon
 
   return (
     <div data-slot="aui_tool-step" data-status={step.status} className="flex min-w-0 items-start gap-2 py-0.5 text-[13px] leading-5">

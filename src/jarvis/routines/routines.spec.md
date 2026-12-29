@@ -43,7 +43,7 @@ The engine is platform-neutral core. It runs any registered tool, built-in or MC
 - Loading drops, with counts only logged, a routine that is not an object, has no usable name, has no steps or more than 20, or has a step that is not an object, has no text `tool`, has `args` that is not an object, or has a `label` that is not text. It is a structural check: whether the tools exist and the arguments fit them is decided when the routine runs, because the catalogue depends on the platform, settings and MCP servers of the moment.
 - `schedule` is optional: `{"time": "07:00", "days": ["mon", "tue", "wed", "thu", "fri"], "enabled": true}`. `time` is a local 24-hour `HH:MM`; `days` is a non-empty list of the language-neutral codes `mon` to `sun` and is omitted for every day; `enabled` defaults to true. A routine with no `schedule`, or with `enabled` false, never runs on its own. A malformed schedule is ignored (counted in the debug log) and the routine is kept for manual runs. How a scheduled routine runs is specified in `scheduler/scheduler.spec.md`, Scheduled routines.
 - `report` is optional: `actions` (the default) or `results`. A `results` routine is a briefing: its report also carries what its steps found (see Result).
-- A routine may not call `routineControl`, and the conversation-control and routing tools (`stop`, `toolSearchTool`, `refreshMCPTools`) are never steps. Such a step fails validation; routines do not nest.
+- A routine may not call `routineControl`, and the conversation-control and routing tools (`stop`, `toolSearchTool`, `refreshMCPTools`) and `savedPlaces` are never steps. Such a step fails validation; routines do not nest.
 
 ## Validation before running
 
@@ -65,8 +65,8 @@ Steps run in order on the calling thread, each through `run_tool_with_retries` w
 - A process-wide lock admits one routine at a time. A second request while one runs fails at once as busy and runs nothing.
 - The whole routine has a 120-second deadline. A step not started when it has passed is `skipped` with reason `out of time`; a step in progress is never interrupted.
 - A stop addressed to Jarvis (the voice stop that cancels a reply in flight, or the chat Stop button) cancels the routine between steps: the step in progress finishes and later steps are `skipped` with reason `stopped`.
-- A failed step does not stop the routine: it is reported `failed` and the next step runs, as a failed workspace item does. A step is never retried.
-- Steps print nothing themselves; the routine prints one line per step through the tool's `user_print` (`✅`, `❌` or `⏭️`, label, reason), which quiet text entry suppresses as usual.
+- A failed or unknown step is reported as `failed` or `unknown` respectively, and the next step runs. A step is never retried.
+- Steps print nothing themselves; the routine prints one line per step through the tool's `user_print` (`✅`, `❌`, `⚠️` or `⏭️`, label, reason), which quiet text entry suppresses as usual.
 
 ### Confirmation
 
@@ -84,17 +84,17 @@ Defining a routine never pre-approves anything. Each run is classified as a whol
 
 - All steps done: `success`, "Movie mode: all 3 steps done."
 - Otherwise `success: false` with the counts and one line per step that was not done: "Movie mode: 2 of 3 steps done. Step 3 (appControl open Music) failed: Application not found."
-- Each step is `done`, `failed` (with the tool's error, redacted and with paths and web addresses replaced by `[path]` and `[address]`, or `needs confirmation`) or `skipped` (with its reason).
+- Each step is `done`, `failed` (with the tool's error, redacted and with paths and web addresses replaced by `[path]` and `[address]`, or `needs confirmation`), `unknown` (the action may still complete) or `skipped` (with its reason). A routine with an unknown step returns an unknown outcome to its caller, unless a later step is waiting for confirmation, in which case the report accompanies that question.
 - In an `actions` routine the results of information steps (the weather, the time) are not part of the report: a routine is a chain of actions. The report contains labels, positions, statuses and reasons, never argument values, and the step results are not kept.
-- In a `results` routine (a briefing) the report is followed by each done step's label and its result, redacted and at most 2,000 characters per step, for the reply model to read out. Results that come from outside content are already fenced by the tool that produced them. Run on schedule, the results are put into words by the local model instead (`scheduler/scheduler.spec.md`, Briefings).
+- A manual briefing with an unknown outcome returns the short step report. Otherwise, in a `results` routine (a briefing) the report is followed by each done step's label and its result, redacted and at most 2,000 characters per step, for the reply model to read out. Results that come from outside content are already fenced by the tool that produced them. Run on schedule, the results are put into words by the local model instead (`scheduler/scheduler.spec.md`, Briefings).
 - A step that reads a private source (`calendar`, `email`, `documentSearch`, `activityLog`) marks the turn private on the thread that runs the routine. Run by hand, the reply engine consumes the mark and stores the reply as a private turn; run on schedule, `run_scheduled_routine` consumes it and announces the briefing as a private turn with the same sources (`scheduler/scheduler.spec.md`, Briefings and Announcing). Either way it stays out of the diary and reaches Codex or Claude only while every source it quoted is shared.
 
 ## Recent actions (the journal)
 
 Saving builds a routine from what Jarvis actually did, never from text a model writes. `routines/journal.py` keeps an in-memory record of executed tool calls:
 
-- `run_tool_with_retries` records each call that ran and returned `success`, on every route (fast path, local loop, planner direct-exec, tool-model mode, background bridges, approved confirmations, steps inside a routine). A call that was refused, failed or is waiting for confirmation records nothing; once approved and run, it is recorded then.
-- An entry holds a sequence number (unique for the process), the tool name, the arguments restricted to the keys the tool's schema declares (routing hints such as the fast path's `match` are left out) and the time. `routineControl`, `stop`, `toolSearchTool` and `refreshMCPTools` are never recorded.
+- `run_tool_with_retries` records each call that ran and returned `success`, on every route (fast path, local loop, planner direct-exec, tool-model mode, background bridges, approved confirmations, steps inside a routine). A refused, failed or unknown call, or a call waiting for confirmation, records nothing. An approved call is recorded when it runs and succeeds.
+- An entry holds a sequence number (unique for the process), the tool name, the arguments restricted to the keys the tool's schema declares (routing hints such as the fast path's `match` are left out) and the time. `routineControl`, `stop`, `toolSearchTool`, `refreshMCPTools` and `savedPlaces` are never recorded.
 - At most 20 entries are kept, newest first. Readers take only entries younger than the dialogue memory window (`dialogue_memory_timeout`), so "that" means this conversation. Entries are never written to disk, the diary, the database or logs, and disappear when Jarvis exits.
 
 ## Creating and changing routines

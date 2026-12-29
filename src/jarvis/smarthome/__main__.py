@@ -54,7 +54,7 @@ def _test(cfg) -> int:
 
 def _devices(cfg) -> int:
     if not cfg.smarthome_enabled:
-        print("🏠 Smart home is off. Turn it on in Settings > Smart Home (smarthome_enabled).")
+        print("🏠 Smart home is off. Turn it on in Settings > Connections > Smart home (smarthome_enabled).")
         return 1
     home = service.build(cfg)
     if home is None or not home.connectors:

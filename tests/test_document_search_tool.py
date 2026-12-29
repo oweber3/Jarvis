@@ -18,7 +18,6 @@ MODEL = "nomic-embed-text"
 def clean_state(monkeypatch):
     original = dict(BUILTIN_TOOLS)
     al.consume_turn_private()
-    monkeypatch.setattr(runtime, "_sharing_stopped", False)
     monkeypatch.setattr(runtime, "_embed_query", lambda cfg, text: fake_embed(text))
     yield
     runtime.stop()
@@ -31,7 +30,7 @@ def clean_state(monkeypatch):
 def cfg(mock_config, tmp_path):
     mock_config.db_path = str(tmp_path / "jarvis.db")
     mock_config.document_search_enabled = True
-    mock_config.document_search_share_with_cloud = False
+    mock_config.codex_share_document_search = False
     mock_config.document_search_folders = [str(tmp_path)]
     mock_config.embedding_model = MODEL
     return mock_config
@@ -181,8 +180,8 @@ class TestCloudBoundary:
 
     def bridge_cfg(self, cfg, share, **extra):
         return SimpleNamespace(
-            document_search_share_with_cloud=share, document_search_enabled=True, mcps={},
-            activity_log_share_with_cloud=False, activity_log_enabled=False,
+            codex_share_document_search=share, claude_share_document_search=share, document_search_enabled=True, mcps={},
+            codex_share_activity_log=False, claude_share_activity_log=False, activity_log_enabled=False,
             codex_share_long_term_memory=False, claude_share_long_term_memory=False, db_path=cfg.db_path,
             **extra)
 
@@ -198,7 +197,7 @@ class TestCloudBoundary:
         shared = self.bridge_cfg(cfg, True)
         for mode, snapshot in self.snapshots(shared).items():
             assert "documentSearch" in snapshot, mode
-        runtime.stop_cloud_sharing()
+        shared.codex_share_document_search = shared.claude_share_document_search = False
         for mode, snapshot in self.snapshots(shared).items():
             assert "documentSearch" not in snapshot, mode
 
@@ -211,8 +210,8 @@ class TestCloudBoundary:
     def test_private_document_turns_are_shared_only_while_search_is_on_and_shared(self, cfg, docs_on, docs_share,
                                                                                  expected):
         from jarvis.bridge.settings import bridge_settings
-        values = SimpleNamespace(activity_log_enabled=True, activity_log_share_with_cloud=True,
-                                 document_search_enabled=docs_on, document_search_share_with_cloud=docs_share)
+        values = SimpleNamespace(activity_log_enabled=True, codex_share_activity_log=True, claude_share_activity_log=True,
+                                 document_search_enabled=docs_on, codex_share_document_search=docs_share, claude_share_document_search=docs_share)
         for mode in ("codex", "claude"):
             sources = bridge_settings(values, mode).shared_private_sources
             assert ("documentSearch" in sources) is expected, mode

@@ -205,6 +205,17 @@ def _isolate_user_config_path(_test_sandbox, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_desktop_referents():
+    """Desktop actions can widen the next turn's tool selection only within the same test."""
+    from jarvis.memory.desktop_referents import get_desktop_referents
+
+    store = get_desktop_referents()
+    store.clear()
+    yield
+    store.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_routines():
     """Each test starts with no live routines loaded and an empty recent-actions journal."""
     from jarvis.routines import store
@@ -423,6 +434,10 @@ def _qapplication():
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
+    if app.platformName() == "offscreen":
+        # Match the screenshot harness. Without fonts Qt measures a box for every character.
+        from scripts.ui_windows import load_fonts
+        load_fonts()
     app.setQuitOnLastWindowClosed(False)
     yield app
 

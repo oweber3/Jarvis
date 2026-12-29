@@ -18,7 +18,7 @@ When the user wakes Jarvis, the edges of every screen fill with soft holographic
 - **Engages on wake only**: a change from idle to listening, which is what saying the wake word (or clicking the orb) does. With the wake word sound detector on, this happens as soon as the wake word is heard, and a sound-alike that the transcript does not confirm returns to idle, which fades it (`listening/listening.spec.md`, Wake word sound). A conversation already listening when the app starts, a typed chat request (idle to thinking) and dictation never engage it.
 - **Follows the conversation**: once engaged it stays through listening, thinking and speaking, including the follow-up listening window after a reply.
 - **Disengages** when the state leaves the conversation (idle, asleep, dictating, or anything unknown) and fades out in under a second. As a safety net it also fades out when the state has not changed for `MAX_UNCHANGED_S` (two minutes); the next wake engages it again.
-- **Off switch**: `wake_overlay_enabled` (default on, Settings → Listening → Wake Screen Effect). Saving Settings applies it at once; turning it off removes any light on screen.
+- **Off switch**: `wake_overlay_enabled` (default on, Settings → General → Wake Screen Effect). Saving Settings applies it at once; turning it off removes any light on screen.
 
 ## Look: pulsing light
 
@@ -28,12 +28,12 @@ The whole effect is one soft glow hugging the screen edges, brightest at the edg
 
 | State | Rhythm |
 |-------|--------|
-| listening | Calm, slow breath (about 3 seconds), cyan and blue; louder input brightens it |
-| thinking | A quicker, crisper pulse (about once a second), indigo and sky |
-| speaking | Follows the voice level, with a light breath under it, bright cyan and blue |
+| listening | Calm, slow breath (about 3 seconds), two tones of the chosen orb colour; louder input brightens it |
+| thinking | A quicker, crisper pulse (about once a second), deeper tones of the same colour |
+| speaking | Follows the voice level, with a light breath under it, brighter tones of the chosen colour |
 
 - **Wake heartbeat**: on wake the light flares in with two quick beats a third of a second apart, the first the strongest, then settles into breathing within about two seconds.
-- **Holographic**: the glow has two tones that alternate round the screen (the state's colour and accent from `state_colours`, so the frame and the orb are one look) and fine horizontal scanlines, as on the orb.
+- **Holographic**: the glow has two tones that alternate round the screen (the state's colour and accent from `state_colours`, so the frame and the orb are one look) and fine horizontal scanlines. A change to Orb Colour uses the same cross-fade as a change of state.
 - **Readable on any screen**: the glow is strong enough at the very edge to show on white as well as dark screens, and fades to nothing well before the middle.
 
 ## Smooth start and changes of colour

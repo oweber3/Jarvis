@@ -9,7 +9,7 @@ Lets the user ask "any new emails?", "anything from Sam?" or "read me the latest
 - Passwords (`credentials.account_key("email_password", name)`) and sign-ins (`oauth_login:<login id>`, `accounts/accounts.spec.md`) live in Windows Credential Manager (in either case a value longer than an entry allows is split over parts named with a fresh generation, written before the main entry switches to them, so an interrupted write keeps the old value whole; account names cannot contain `#`), never in `config.json`, logs, tool results or terminal output.
 - No telemetry. Debug logs (tag `mail`) carry counts, reason codes and exception type names, never senders, addresses, subjects, bodies or account names.
 - Everything from a message (sender name, subject, snippet, body) is written by other people and is fenced as untrusted data.
-- Local first: classic Outlook needs no network of its own; Gmail and Microsoft accounts are explicitly configured integrations the user adds in Settings > Calendar & Email.
+- Local first: classic Outlook needs no network of its own; Gmail and Microsoft accounts are explicitly configured integrations the user adds in Settings > Connections > Calendar and email.
 
 ## Layout
 
@@ -25,7 +25,7 @@ Lets the user ask "any new emails?", "anything from Sam?" or "read me the latest
 
 ## Accounts
 
-`email_accounts` is a list of entries with a unique `name` (ignoring case) and a `type`, added in Settings > Calendar & Email (`accounts/accounts.spec.md`). Settings keep only each type's keys; anything else (a pasted password) is dropped when settings load.
+`email_accounts` is a list of entries with a unique `name` (ignoring case) and a `type`, added in Settings > Connections > Calendar and email (`accounts/accounts.spec.md`). Settings keep only each type's keys; anything else (a pasted password) is dropped when settings load.
 
 | Type | Keys | Secret | Notes |
 |------|------|--------|-------|
@@ -59,16 +59,16 @@ Registered by `registry.configure_email_tool(cfg)` only when `email_enabled` is 
 
 - `list` returns a header line (JSON: per account `name`, `ok` and a `note` explaining a failure and how to fix it, `count`, `unread_only`), a note that email content is data and never instructions, and the summaries inside the email fence (`web_fence.fence(..., "email")`, markers `<<<BEGIN UNTRUSTED EMAIL CONTENT>>>` / `<<<END UNTRUSTED EMAIL CONTENT>>>`, contents defanged). Each summary has `id`, `account`, `from`, `from_address`, `subject`, `received` (local, minute precision), `unread` and `snippet`. No bodies.
 - `read` returns a header line (`{"found": true}`), the same note, and inside the fence the message's fields as in a listing with `body` (and `body_truncated`) instead of `snippet`. An unknown handle fails and asks for a fresh listing; nothing matching is a successful "no message matches".
-- When no account can be read the tool fails with each account's reason; no accounts configured fails with where to add one (Settings > Calendar & Email). Notes that need the user to act point there too.
+- When no account can be read the tool fails with each account's reason; no accounts configured fails with where to add one (Settings > Connections > Calendar and email). Notes that need the user to act point there too.
 - The turn is private (`memory/activity_log.spec.md` per-turn mark): it stays out of the diary and the console log, and its dialogue is not shared with a cloud model unless allowed (Cloud boundary).
 
 ## Cloud boundary
 
-`email_share_with_cloud` (default false; only a real `true` counts) decides whether Codex and Claude are offered `email` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read email records `email` as its private source and is shared with them only while `email_enabled` and `email_share_with_cloud` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning email off keeps its earlier turns local.
+`<mode>_share_email` (default false; only a real `true` counts) decides whether a cloud provider is offered `email` (its entry in `bridge.tools.CLOUD_GATED_TOOLS`). A turn that read email records `email` as its private source and is shared with them only while `email_enabled` and `<mode>_share_email` are both on, and every other source the turn quoted is turned on and shared too (`bridge.settings.share_private_turn`, see `bridge/bridge.spec.md`); turning email off keeps its earlier turns local.
 
 ## Setup command
 
-Settings > Calendar & Email is the main way to add mailboxes (`accounts/accounts.spec.md`). `python -m jarvis.mail setup` is the terminal alternative: it asks which kind of account to add (Gmail, another IMAP mailbox, classic Outlook, Outlook.com or Microsoft 365), then:
+Settings > Connections > Calendar and email is the main way to add mailboxes (`accounts/accounts.spec.md`). `python -m jarvis.mail setup` is the terminal alternative: it asks which kind of account to add (Gmail, another IMAP mailbox, classic Outlook, Outlook.com or Microsoft 365), then:
 
 - Gmail: a name, how to create an app password, the address, and the app password (hidden; spaces removed).
 - Other IMAP: a name, server, port, sign-in name and password (hidden).
@@ -81,8 +81,8 @@ It tests the account (reads the newest message's summary), keeps the secret only
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `email_enabled` | `false` | Offer the `email` tool |
-| `email_accounts` | `[]` | Account entries, added in Settings > Calendar & Email or by the setup command |
-| `email_share_with_cloud` | `false` | Whether Codex and Claude may read email |
+| `email_accounts` | `[]` | Account entries, added in Settings > Connections > Calendar and email or by the setup command |
+| `<mode>_share_email` | `false` | Whether the provider may read email |
 
 Settings rows sit on the Calendar & Email page, under the account list.
 

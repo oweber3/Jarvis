@@ -50,7 +50,8 @@ def activity_cfg(mock_config, tmp_path):
 
     mock_config.db_path = str(tmp_path / "activity.db")
     mock_config.activity_log_enabled = True
-    mock_config.activity_log_share_with_cloud = False
+    for mode in ("codex", "claude", "api"):
+        setattr(mock_config, f"{mode}_share_activity_log", False)
     mock_config.location_enabled = False
     _seed(mock_config.db_path)
     original = dict(registry.BUILTIN_TOOLS)

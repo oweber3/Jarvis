@@ -102,24 +102,27 @@ def clean_state():
     store.clear_pending()
     for origin in (confirmation.ORIGIN_VOICE, confirmation.ORIGIN_CHAT):
         set_result_handler(None, origin=origin)
-    daemon._chat_result_listeners.clear()
     yield
     store.clear_pending()
     for origin in (confirmation.ORIGIN_VOICE, confirmation.ORIGIN_CHAT):
         set_result_handler(None, origin=origin)
-    daemon._chat_result_listeners.clear()
 
 
 @pytest.fixture
-def chat(qapp, monkeypatch, memory):
-    """A bundled-mode chat window wired to the daemon's chat result delivery."""
-    monkeypatch.setattr("desktop_app.chat_window.get_hot_window_messages", lambda: [])
-    from desktop_app.chat_window import ChatWindow
-
-    win = ChatWindow()
+def chat(memory, tmp_path):
+    """The real web chat mirror follows the same memory as the confirmation worker."""
+    from fake_webchat_backend import FakeWebChatBackend
+    from jarvis.webchat.hub import ChatHub
+    from jarvis.memory.chat_store import ChatStore
+    backend = FakeWebChatBackend()
+    backend.memory = memory
+    store = ChatStore(str(tmp_path / "db.sqlite"))
+    hub = ChatHub(backend, store)
+    hub.sync()
     daemon.install_chat_result_delivery()
-    yield win
-    win.close()
+    yield hub
+    hub.stop()
+    store.close()
 
 
 def _chat_request():
@@ -138,8 +141,22 @@ def _pump(qapp, until, timeout=3.0):
     return until()
 
 
-def _assistant_texts(win):
-    return [m["text"] for m in win._messages if m["kind"] == "assistant"]
+def _assistant_texts(hub):
+    hub.sync()
+    return [m.content for m in hub.store.messages(hub.store.get_active_chat_id()) if m.role == "assistant"]
+
+
+def test_chat_posts_an_unknown_confirmation_result_as_an_assistant_message(
+    qapp, chat, dialogs, tool, memory, monkeypatch,
+):
+    from jarvis.tools.builtin.windows._common import unknown_outcome
+
+    result = unknown_outcome()
+    monkeypatch.setattr(tool, "run", lambda args, context: result)
+    _chat_request()
+    dialogs.resolves[0](True)
+    assert _pump(qapp, lambda: result.reply_text in _assistant_texts(chat))
+    assert {"role": "assistant", "content": result.reply_text}.items() <= memory.all_messages()[-1].items()
 
 
 def test_chat_dialog_confirm_posts_the_result_in_chat(qapp, chat, dialogs, tool, memory):
@@ -200,36 +217,6 @@ def test_voice_origin_still_uses_the_voice_path(qapp, chat, dialogs, tool):
     assert _assistant_texts(chat) == []
 
 
-def test_chat_ui_is_only_touched_on_the_gui_thread(qapp, chat, dialogs, tool, monkeypatch):
-    touched = []
-    original = chat._append_assistant
-    monkeypatch.setattr(chat, "_append_assistant",
-                        lambda text: (touched.append(threading.get_ident()), original(text)))
-    _chat_request()
-    dialogs.resolves[0](True)
-
-    assert _pump(qapp, lambda: touched)
-    assert touched == [threading.get_ident()]
-    assert tool.runs[0] != threading.get_ident()
-
-
-def test_destroyed_chat_window_is_handled_safely(qapp, chat, dialogs, tool, memory):
-    from PyQt6 import sip
-
-    _chat_request()
-    sip.delete(chat.signals)  # the window's signal bridge is gone
-
-    dialogs.resolves[0](True)
-
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline and not tool.runs:
-        time.sleep(0.01)
-    time.sleep(0.2)
-    qapp.processEvents()
-    assert len(tool.runs) == 1  # the action still ran; delivery failed quietly
-    assert memory.all_messages()[-1]["content"] == "Uninstalled App."
-
-
 def test_no_chat_window_still_records_the_result(dialogs, tool, memory):
     daemon.install_chat_result_delivery()
     _chat_request()
@@ -239,15 +226,6 @@ def test_no_chat_window_still_records_the_result(dialogs, tool, memory):
     while time.monotonic() < deadline and not memory.all_messages():
         time.sleep(0.01)
     assert memory.all_messages()[-1]["content"] == "Uninstalled App."
-
-
-def test_closing_the_chat_window_before_completion_keeps_the_result(qapp, chat, dialogs, tool):
-    _chat_request()
-    chat.close()  # hides; the instance stays alive for the tray to re-show
-
-    dialogs.resolves[0](True)
-
-    assert _pump(qapp, lambda: "Uninstalled App." in _assistant_texts(chat))
 
 
 class PrivateUninstallTool(UninstallTool):

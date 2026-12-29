@@ -76,13 +76,13 @@ def start(cfg, *, backend=None, chat_backend=None) -> Optional[RemoteServer]:
             debug_log("remote: the HTTPS certificate could not be used", "remote")
             print(f"⚠️ Phone access could not start: {exc}", flush=True)
             print("   💡 Run python -m jarvis.remote cert to get a certificate, or clear the HTTPS settings "
-                  "in Settings > Extras > Phone access.", flush=True)
+                  "in Settings > Connections > Phone access.", flush=True)
             return None
         except OSError as exc:
             web_chat_runtime.release_hub()
             debug_log(f"remote: could not bind {settings.host}:{settings.port}: {type(exc).__name__}", "remote")
             print(f"⚠️ Phone access could not start on {settings.host}:{settings.port}", flush=True)
-            print(f"   💡 {exc.strerror or exc}. Pick another port in Settings > Extras > Phone access.", flush=True)
+            print(f"   💡 {exc.strerror or exc}. Pick another port in Settings > Connections > Phone access.", flush=True)
             return None
         _server = server
     print(f"📱 Phone access is on ({'HTTPS' if tls else 'HTTP'}, port {server.port})", flush=True)

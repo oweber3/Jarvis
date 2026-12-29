@@ -13,50 +13,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture
-def menu(qapp):
-    from desktop_app.documents_menu import DocumentsMenu
-    asked = []
-
-    def confirm(text):
-        asked.append(text)
-        return confirm.reply
-
-    confirm.reply = True
-    m = DocumentsMenu(confirm=confirm)
-    m.confirm_double = confirm
-    m.asked = asked
-    return m
-
-
-class TestTrayItems:
-    def test_rebuild_needs_document_search_on_but_delete_is_always_available(self, menu):
-        menu.set_state(enabled=False)
-        assert not menu.rebuild_action.isEnabled() and "Settings" in menu.rebuild_action.text()
-        assert menu.delete_action.isEnabled()
-        menu.set_state(enabled=True)
-        assert menu.rebuild_action.isEnabled()
-
-    def test_delete_asks_first_and_only_a_yes_deletes(self, menu):
-        deleted = []
-        menu.delete_confirmed.connect(lambda: deleted.append(1))
-        menu.confirm_double.reply = False
-        menu.delete_action.trigger()
-        assert deleted == []
-        menu.confirm_double.reply = True
-        menu.delete_action.trigger()
-        assert deleted == [1]
-        text = menu.asked[0].lower()
-        assert "delete" in text and "undone" in text and "document" in text
-
-    def test_rebuild_is_requested(self, menu):
-        menu.set_state(enabled=True)
-        requested = []
-        menu.rebuild_requested.connect(lambda: requested.append(1))
-        menu.rebuild_action.trigger()
-        assert requested == [1]
-
-
 class TestRequests:
     def app(self, **kw):
         defaults = dict(is_listening=False, is_bundled=False, daemon_process=None)
@@ -70,10 +26,10 @@ class TestRequests:
         written = []
         stdin = SimpleNamespace(write=written.append, flush=lambda: None)
         app = self.app(is_listening=True, daemon_process=SimpleNamespace(stdin=stdin))
-        for action in ("rebuild", "delete", "stop_sharing"):
+        for action in ("rebuild", "delete"):
             send_request(app, action)
         assert written == [DOCUMENTS_IPC_PREFIX + json.dumps({"action": a}) + "\n"
-                           for a in ("rebuild", "delete", "stop_sharing")]
+                           for a in ("rebuild", "delete")]
 
     def test_daemon_handles_lines_off_the_reader_and_ignores_malformed_ones(self, monkeypatch):
         from jarvis import daemon
@@ -113,38 +69,7 @@ class TestSettingsRows:
 
     def test_cloud_sharing_row_names_the_providers(self):
         from desktop_app.settings_window import FIELD_METADATA
-        fm = next(f for f in FIELD_METADATA if f.key == "document_search_share_with_cloud")
-        text = fm.description.lower()
-        assert fm.field_type == "bool" and "codex" in text and "claude" in text and "off" in text
-
-
-class TestTrayWiring:
-    def test_the_tray_menu_offers_rebuild_and_delete(self, qapp, monkeypatch):
-        from PyQt6.QtWidgets import QSystemTrayIcon
-        import desktop_app.documents_menu as documents_menu
-        from desktop_app.app import JarvisSystemTray
-
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray.tray_icon = QSystemTrayIcon()
-        tray.create_menu()
-        texts = [a.text() for a in tray.menu.actions()]
-        assert any("Rebuild Document Index" in t for t in texts)
-        assert any("Delete Document Index" in t for t in texts)
-        sent = []
-        monkeypatch.setattr(documents_menu, "send_request", lambda app, action: sent.append(action))
-        tray.documents_menu.set_state(enabled=True)
-        tray.documents_menu.rebuild_action.trigger()
-        tray.documents_menu._confirm = lambda text: True
-        tray.documents_menu.delete_action.trigger()
-        assert sent == ["rebuild", "delete"]
-
-    def test_switching_sharing_off_in_settings_stops_it_at_once(self, monkeypatch):
-        import desktop_app.documents_menu as documents_menu
-        from desktop_app.app import JarvisSystemTray
-        import desktop_app.activity_menu as activity_menu
-        sent = []
-        monkeypatch.setattr(documents_menu, "send_request", lambda app, action: sent.append(action))
-        monkeypatch.setattr(activity_menu, "send_request", lambda app, action: None)
-        tray = JarvisSystemTray.__new__(JarvisSystemTray)
-        tray._apply_settings_now({"document_search_share_with_cloud": False})
-        assert sent == ["stop_sharing"]
+        from desktop_app.settings_window import PROVIDERS
+        for mode, name in PROVIDERS.items():
+            fm = next(f for f in FIELD_METADATA if f.key == f"{mode}_share_document_search")
+            assert fm.field_type == "bool" and name in fm.description and fm.category == "privacy"

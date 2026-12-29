@@ -37,6 +37,11 @@ class _RecordingBackend:
         self.models.append(model)
         return self._reply
 
+    def stream_chat(self, model, *args, **kwargs):
+        from jarvis.llm.backend import ChatEnd
+        self.models.append(model)
+        yield ChatEnd({"message": {"content": self._reply}, "done_reason": "stop"})
+
     def streaming(self, model, *args, **kwargs):
         self.models.append(model)
         return self._reply
@@ -49,7 +54,7 @@ def test_diary_flush_runs_on_background_tier(mode, db, dialogue_memory, monkeypa
 
     monkeypatch.setattr(modes, "active_mode", lambda: mode)
     cfg = _cfg()
-    backend = _RecordingBackend("SUMMARY: User asked about bats.\nTOPICS: bats")
+    backend = _RecordingBackend('{"summary":"User asked about bats.","topics":["bats"]}')
     dialogue_memory.add_message("user", "Are bats blind?")
     dialogue_memory.add_message("assistant", "No, they can see.")
 

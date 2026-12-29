@@ -20,6 +20,7 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.response import HTTPResponse
 from urllib3.util import parse_url
 
 from ...debug import debug_log
@@ -244,7 +245,8 @@ def _get_pinned(target: _Target, headers: Optional[Dict[str, str]], timeout: flo
 
 
 def fetch_public(url: str, headers: Optional[Dict[str, str]] = None,
-                 timeout: float = 15.0, stream: bool = False) -> "requests.Response":
+                 timeout: float = 15.0, stream: bool = False, *,
+                 deadline: Optional[float] = None) -> "requests.Response":
     """GET ``url``, re-validating the initial URL and every redirect hop.
 
     Each hop is resolved once and the request goes to the address that was
@@ -255,10 +257,15 @@ def fetch_public(url: str, headers: Optional[Dict[str, str]] = None,
     """
     current_url = url
     for _ in range(MAX_REDIRECTS + 1):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Page fetch deadline reached")
         target = _target(current_url)
         if target is None:
             raise NonPublicUrlError("Refusing to fetch a non-public address.")
-        response = _get_pinned(target, headers, timeout, stream)
+        remaining = deadline - time.monotonic() if deadline is not None else timeout
+        if remaining <= 0:
+            raise TimeoutError("Page fetch deadline reached")
+        response = _get_pinned(target, headers, min(timeout, remaining), stream)
         if not (response.is_redirect or response.is_permanent_redirect):
             return response
         location = response.headers.get("Location", "")
@@ -270,11 +277,21 @@ def fetch_public(url: str, headers: Optional[Dict[str, str]] = None,
     raise NonPublicUrlError("Too many redirects.")
 
 
-def read_capped(response: "requests.Response", max_bytes: int = MAX_FETCH_BYTES) -> bytes:
+def read_capped(response: "requests.Response", max_bytes: int = MAX_FETCH_BYTES, *,
+                deadline: Optional[float] = None) -> bytes:
     """Read at most ``max_bytes`` of a streamed response body, then stop."""
     chunks: list = []
     total = 0
-    for chunk in response.iter_content(chunk_size=8192):
+    chunks_iter = response.iter_content(chunk_size=8192)
+    if deadline is not None and isinstance(response.raw, HTTPResponse):
+        # read1 returns after a short read, allowing the clock to be checked
+        # even when the sender never delivers a full iter_content chunk.
+        read1 = getattr(response.raw, "read1", None)
+        if read1 is not None:
+            chunks_iter = iter(lambda: read1(8192, decode_content=True), b"")
+    for chunk in chunks_iter:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Page body deadline reached")
         if not chunk:
             continue
         chunks.append(chunk)

@@ -15,10 +15,10 @@ import urllib.request
 from typing import Callable, Optional
 
 from PyQt6.QtCore import QObject, QTimer, QUrl, Qt, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PyQt6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QLabel, QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
-from desktop_app.themes import apply_theme, eyebrow, line_icon
+from desktop_app.themes import HUD_COLORS, apply_theme, line_icon
 from jarvis.debug import debug_log
 from jarvis.webchat import identity as web_chat_identity
 
@@ -40,16 +40,19 @@ FOREIGN = "foreign"
 UNREACHABLE = "unreachable"
 
 NOTICES = {
-    "starting": ("Jarvis is starting", "The chat opens as soon as Jarvis is ready."),
-    "stopping": ("Jarvis is shutting down", "The chat is unavailable until Jarvis starts again."),
-    "stopped": ("Jarvis isn't running", "Start listening from the tray icon to use the chat."),
-    "crashed": ("Jarvis stopped unexpectedly", "Start listening from the tray icon to try again."),
-    "waiting": ("Waiting for the chat", "If it never appears, turn on Use Web Chat in Settings and restart Jarvis. "
-                "Another program using the same port also keeps it away."),
-    "foreign": ("Another program is using the chat's port",
-                "Jarvis won't show it. Close that program, or pick another port in Settings > Extras > Web chat "
-                "and restart Jarvis."),
-    "browser": ("Opened in your browser", "The chat opens in your default web browser on this PC."),
+    "starting": ("Starting Jarvis", "Chat opens when listening is ready. On first use, finish the setup wizard."),
+    "stopping": ("Stopping Jarvis", "Chat pauses with listening. It will reconnect when Jarvis starts again."),
+    "stopped": ("Listening is stopped", "Choose Start Listening in the tray to use chat. "
+                "On first use, finish the setup wizard in Help."),
+    "crashed": ("Jarvis stopped unexpectedly", "Choose Start Listening from the tray to reconnect. "
+                "If it happens again, see Help > Logs."),
+    "waiting": ("Waiting for chat", "Jarvis is not serving the chat yet. Finish setup or check Help > Logs. "
+                "The preferred port is under Settings > General."),
+    "failed": ("Chat could not load", "Try again or restart listening from the tray. "
+               "Check Help > Logs and the chat port in Settings > General if this continues."),
+    "foreign": ("Another program is using the chat port",
+                "Jarvis will only open its own page. Restart listening to try a free local port."),
+    "browser": ("Embedded browser unavailable", "Try again to open the verified local chat in your default browser."),
 }
 
 
@@ -136,7 +139,7 @@ class WebChatWindow(QMainWindow):
                  verifier: Callable[[int, str], str] = verify_web_chat) -> None:
         super().__init__()
         self.setWindowTitle("Jarvis Chat")
-        self.setWindowIcon(line_icon("chat", "accent_primary"))
+        self.setWindowIcon(line_icon("chat", "text_secondary"))
         self.resize(1100, 760)
         self.setMinimumSize(520, 420)
         apply_theme(self)
@@ -165,10 +168,13 @@ class WebChatWindow(QMainWindow):
             self._stack.addWidget(self.view)
             self.view.loadFinished.connect(self._on_load_finished)  # type: ignore[attr-defined]
 
+        self._page_timer = QTimer(self)
+        self._page_timer.setSingleShot(True)
+        self._page_timer.timeout.connect(self._failed)
         self._retry_timer = QTimer(self)
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(self._load)
-        # As in the desktop chat: the platform's close keys (Ctrl+W, Cmd+W) hide the window; the tray keeps it.
+        # The platform's close keys (Ctrl+W, Cmd+W) hide the window; the tray keeps it.
         self._close_shortcut = QShortcut(self)
         self._close_shortcut.setKeys(QKeySequence.StandardKey.Close)
         self._close_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
@@ -183,6 +189,8 @@ class WebChatWindow(QMainWindow):
         try:
             view = QWebEngineView()
             view.setPage(_ChatPage(self._port, view))
+            view.page().setBackgroundColor(QColor(HUD_COLORS["bg_primary"]))
+            view.renderProcessTerminated.connect(lambda *_: self._failed())
             return view
         except Exception as exc:  # Chromium could not start
             debug_log(f"web chat: could not create the embedded browser: {type(exc).__name__}", "desktop")
@@ -193,13 +201,6 @@ class WebChatWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(10)
-        icon = QLabel()
-        icon.setPixmap(line_icon("chat", "accent_primary").pixmap(56, 56))
-        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(icon)
-        caption = eyebrow("Jarvis  /  Chat")
-        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(caption)
         title = QLabel()
         title.setObjectName("title")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -217,6 +218,18 @@ class WebChatWindow(QMainWindow):
 
     # -- state -----------------------------------------------------------------------
 
+    def set_server_port(self, port: int) -> None:
+        """An OS-assigned fallback is valid only for this daemon run."""
+        if self._port == port:
+            return
+        self._port = port
+        if HAS_WEBENGINE and isinstance(self.view, QWebEngineView):
+            self.view.page()._port = port
+
+    def refresh_appearance(self, previous) -> None:
+        if HAS_WEBENGINE and isinstance(self.view, QWebEngineView):
+            self.view.page().setBackgroundColor(QColor(HUD_COLORS["bg_primary"]))
+
     def set_daemon_status(self, status: str) -> None:
         """React to the daemon's lifecycle: ``starting``, ``running``, ``stopping``, ``stopped`` or ``crashed``."""
         was_running = self._status == "running"
@@ -224,21 +237,25 @@ class WebChatWindow(QMainWindow):
         if status != "running":
             self._attempt += 1  # checks and loads already under way no longer count
             self._retry_timer.stop()
+            self._page_timer.stop()
             self._loaded = False
             self._ever_requested = False
             self._show_notice(status if status in NOTICES else "stopped")
             return
         if not self.has_embedded_view:
-            self._show_notice("browser")
+            self._show_notice("browser", retry=True)
             return
         if not was_running or not self._ever_requested:
             self._load_failed = False
+            self._show_notice("waiting", retry=True)
             self._load()
 
     def _load(self) -> None:
         """Check who serves the port (off the GUI thread), then load the page if it is Jarvis."""
         if self.view is None or self._status != "running":
             return
+        self._retry_timer.stop()
+        self._page_timer.stop()
         self._ever_requested = True
         self._attempt += 1
         attempt, token = self._attempt, self._identity()
@@ -262,6 +279,7 @@ class WebChatWindow(QMainWindow):
             return  # a newer check or a daemon change has taken over
         if verdict == JARVIS:
             self._loading_attempt = attempt
+            self._page_timer.start(15000)
             self.view.setUrl(QUrl(web_chat_url(self._port)))  # type: ignore[attr-defined]
             return
         self._loaded = False
@@ -270,24 +288,55 @@ class WebChatWindow(QMainWindow):
         self._retry_timer.start(self._retry_ms)
 
     def _on_load_finished(self, ok: bool) -> None:
+        if self._status != "running" or self._loading_attempt != self._attempt:
+            return
+        if not ok:
+            self._failed()
+            return
+        self._check_contents(self._attempt)
+
+    def _check_contents(self, attempt: int) -> None:
+        # A 200 for the document alone cannot tell us whether the JS and CSS also loaded.
+        if attempt != self._attempt or self._status != "running":
+            return
+        if HAS_WEBENGINE and isinstance(self.view, QWebEngineView):
+            self.view.page().runJavaScript(
+                "!!document.querySelector('#root > *') && !!getComputedStyle(document.documentElement)"
+                ".getPropertyValue('--background')",
+                lambda ready: self._ready(attempt, ready))
+        else:
+            self._ready(attempt, True)
+
+    def _ready(self, attempt: int, ready: bool) -> None:
+        from PyQt6 import sip
+        if sip.isdeleted(self) or attempt != self._attempt or self._status != "running":
+            return
+        if not ready:
+            QTimer.singleShot(150, lambda: not sip.isdeleted(self) and self._check_contents(attempt))
+            return
+        self._loaded = True
+        self._load_failed = False
+        self._page_timer.stop()
+        self._retry_timer.stop()
+        self._stack.setCurrentWidget(self.view)
+
+    def _failed(self) -> None:
         if self._status != "running":
             return
-        if ok:
-            if self._loading_attempt != self._attempt:
-                debug_log("web chat: a load that was not checked for this run was not shown", "desktop")
-                return
-            self._loaded = True
-            self._load_failed = False
-            self._retry_timer.stop()
-            self._stack.setCurrentWidget(self.view)
-            return
-        # The daemon is up but the page is not served yet (it starts a moment later): ask again.
+        self._attempt += 1
+        self._page_timer.stop()
         self._loaded = False
         self._load_failed = True
-        self._show_notice("waiting", retry=True)
+        self._show_notice("failed", retry=True)
         self._retry_timer.start(self._retry_ms)
 
     def _retry_now(self) -> None:
+        if self.view is None:
+            import webbrowser
+            url = self.verified_browser_url()
+            if url:
+                webbrowser.open(url)
+            return
         self._load()
 
     def _show_notice(self, key: str, *, retry: bool = False) -> None:
@@ -307,9 +356,9 @@ class WebChatWindow(QMainWindow):
         token = self._identity()
         verdict = self._verifier(self._port, token) if token else UNREACHABLE
         if verdict == JARVIS:
-            self._show_notice("browser")
+            self._show_notice("browser", retry=True)
             return self.url
-        self._show_notice("foreign" if verdict == FOREIGN else "waiting")
+        self._show_notice("foreign" if verdict == FOREIGN else "waiting", retry=True)
         return None
 
     def is_showing_chat(self) -> bool:

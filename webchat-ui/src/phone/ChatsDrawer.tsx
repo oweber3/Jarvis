@@ -46,7 +46,7 @@ export const ChatsDrawer: FC<{ open: boolean; onOpenChange: (open: boolean) => v
             </DialogPrimitive.Close>
           </div>
           <div className="min-h-0 flex-1">
-            <ProjectsSidebar canClearAll={false} inDrawer />
+            <ProjectsSidebar />
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

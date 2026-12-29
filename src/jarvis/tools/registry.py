@@ -10,6 +10,7 @@ from pathlib import Path
 import os
 
 from .builtin.screenshot import ScreenshotTool
+from .builtin.memory_search import MemorySearchTool
 from .builtin.web_search import WebSearchTool
 from .builtin.local_files import LocalFilesTool
 from .builtin.fetch_web_page import FetchWebPageTool
@@ -26,13 +27,14 @@ from .builtin.routine_control import RoutineControlTool
 from .builtin.schedule_control import ScheduleControlTool
 from .builtin.lists_notes import ListControlTool, NoteControlTool
 from .builtin.personality_tool import PersonalityTool
+from .request_policy import current_policy
 from .request_scope import CallContext, note_outside_content, request_origin, tool_call
 from .types import ToolExecutionResult
 from ..config import Settings
 from ..debug import debug_log
 from ..routines.definitions import NEVER_STEPS
 from ..routines.journal import get_journal
-from .step_log import STATUS_DECLINED, STATUS_DONE, STATUS_FAILED, STATUS_WAITING, get_step_log
+from .step_log import STATUS_DECLINED, STATUS_DONE, STATUS_FAILED, STATUS_UNKNOWN, STATUS_WAITING, get_step_log
 
 # The MCP client class, imported on first use: the ``mcp`` package (with pydantic, anyio and httpx)
 # costs about 0.3 s to import and is never used when no MCP server is configured.
@@ -46,6 +48,9 @@ def _mcp_client_class():
         MCPClient = client_class
     return MCPClient
 
+
+# Direct bridge calls only. The local router, routines and recent-actions journal never offer these.
+BRIDGE_ONLY_TOOLS = {"memorySearch": MemorySearchTool()}
 
 # Registry of all builtin tools
 BUILTIN_TOOLS = {
@@ -75,14 +80,15 @@ def configure_windows_tools(cfg, *, platform=None, start_index=True):
     from .builtin.windows.system_tools import SYSTEM_TOOL_CLASSES
     system_tools = [cls() for cls in SYSTEM_TOOL_CLASSES]
     for name in ('appControl', 'windowControl', 'openWebsite', 'openPath', 'workspaceControl', 'uiControl',
-                 'pdfNavigate', *(t.name for t in system_tools)):
+                 'pdfNavigate', 'browserTabs', 'savedPlaces', *(t.name for t in system_tools)):
         BUILTIN_TOOLS.pop(name, None)
     if (platform or sys.platform) != 'win32' or not cfg.windows_tools_enabled:
         return
     from .builtin.windows import (AppControlTool, WindowControlTool, OpenWebsiteTool, OpenPathTool,
-                                  WorkspaceControlTool, UiControlTool, PdfNavigateTool)
+                                  WorkspaceControlTool, UiControlTool, PdfNavigateTool, BrowserTabsTool,
+                                  SavedPlacesTool)
     for tool in (AppControlTool(), WindowControlTool(), OpenWebsiteTool(), OpenPathTool(), UiControlTool(),
-                 PdfNavigateTool(), *system_tools):
+                 PdfNavigateTool(), BrowserTabsTool(), SavedPlacesTool(), *system_tools):
         BUILTIN_TOOLS[tool.name] = tool
     # Offered to routers only when the user has defined a workspace.
     if getattr(cfg, 'windows_workspaces', None):
@@ -105,7 +111,8 @@ def configure_screen_tool(cfg, *, platform=None):
 def configure_reply_mode_tool(cfg):
     """Offer the reply-mode switch only when at least one cloud reply mode is allowed in Settings."""
     BUILTIN_TOOLS.pop('replyMode', None)
-    if getattr(cfg, 'codex_enabled', False) is True or getattr(cfg, 'claude_enabled', False) is True:
+    from ..bridge.modes import enabled_modes
+    if len(enabled_modes(cfg)) > 1:
         from .builtin.reply_mode import ReplyModeTool
         BUILTIN_TOOLS['replyMode'] = ReplyModeTool()
 
@@ -228,10 +235,10 @@ def configure_apple_music_tool(cfg, *, platform=None):
 
 if sys.platform == 'win32':
     from .builtin.windows import (AppControlTool, WindowControlTool, OpenWebsiteTool, OpenPathTool, UiControlTool,
-                                  PdfNavigateTool)
+                                  PdfNavigateTool, BrowserTabsTool, SavedPlacesTool)
     from .builtin.windows.system_tools import SYSTEM_TOOL_CLASSES
     for _tool in (AppControlTool(), WindowControlTool(), OpenWebsiteTool(), OpenPathTool(), UiControlTool(),
-                  PdfNavigateTool(),
+                  PdfNavigateTool(), BrowserTabsTool(), SavedPlacesTool(),
                   *(cls() for cls in SYSTEM_TOOL_CLASSES)):
         BUILTIN_TOOLS[_tool.name] = _tool
 
@@ -563,6 +570,7 @@ def run_tool_with_retries(
     request_ref: Optional[str] = None,
     silent: bool = False,
     allowed_tools: Optional[Any] = None,
+    bridge_mode: Optional[str] = None,
 ) -> ToolExecutionResult:
     """Run one tool call through central safety, confirmation and execution.
 
@@ -570,15 +578,29 @@ def run_tool_with_retries(
     ``allowed_tools`` is a background bridge request's tool snapshot; a routine run by this call may use
     only those tools. Both, with the language and ``request_ref``, are visible to the tool for the
     duration of the call (``request_scope.current_call``)."""
+    from ..reply.cancellation import check_cancelled
+    check_cancelled()
+    if tool_name and tool_name.strip() in BRIDGE_ONLY_TOOLS:
+        from ..bridge.settings import memory_shared
+        if (not request_ref or not allowed_tools or tool_name not in allowed_tools
+                or bridge_mode not in ("codex", "claude", "api") or not memory_shared(cfg, bridge_mode)):
+            debug_log("Memory search withheld", "safety")
+            return ToolExecutionResult(False, None, "Memory search is unavailable for this request.")
     call = CallContext(language=language, quiet=quiet, request_ref=request_ref,
                        allowed_tools=None if allowed_tools is None else frozenset(allowed_tools))
     with tool_call(call):
-        return _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, redacted_text,
-                         max_retries, language, quiet, request_ref, silent, call)
+        result = _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, redacted_text,
+                           max_retries, language, quiet, request_ref, silent, call)
+        # Let an action finish and record its real outcome before stopping a routine or model loop.
+        check_cancelled()
+        return result
 
 
 def _record(name: str, tool_args, schema) -> None:
-    """Note a successful call in the recent-actions journal; recording never changes the result."""
+    """Note a successful call in the recent-actions journal; recording never changes the result. A limited
+    request (``request_policy``) leaves nothing: it is not something the owner did."""
+    if current_policy() is not None:
+        return
     try:
         get_journal().record(name, tool_args if isinstance(tool_args, dict) else {}, schema)
     except Exception as exc:  # noqa: BLE001
@@ -590,7 +612,7 @@ def _step(name: str, status: str, tool=None, args=None, result=None) -> None:
 
     Only a successful call asks the tool for its own words (``step_note``); every other outcome is named
     after the tool, so error text and arguments of a failed or refused call never reach a step."""
-    if name in NEVER_STEPS:
+    if name in NEVER_STEPS or current_policy() is not None:  # a shared speaker's calls are not the chat's
         return
     label = summary = None
     if status == STATUS_DONE and tool is not None:
@@ -617,14 +639,21 @@ def _is_known_tool(raw_name: str, tool_obj, cfg) -> bool:
 def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, redacted_text, max_retries,
               language, quiet, request_ref, silent, call: CallContext) -> ToolExecutionResult:
     from dataclasses import replace
+    from ..reply.cancellation import check_cancelled, current_cancel, running_action
     from .confirmation import consume_run_grant
     # Normalize tool name to canonical camelCase
     raw_name = (tool_name or "").strip()
     name = raw_name
     approval = None
 
+    # A limited request (a shared speaker) has only the tools of its policy, whichever route asked.
+    policy = current_policy()
+    if policy is not None and not policy.allows(name):
+        debug_log(f"Tool '{name}' refused: not available to a {request_origin()} request", "safety")
+        return ToolExecutionResult(success=False, reply_text=None, error_message=policy.refusal_for(name))
+
     # Central safety policy evaluation
-    tool_obj = BUILTIN_TOOLS.get(name)
+    tool_obj = BRIDGE_ONLY_TOOLS.get(name) or BUILTIN_TOOLS.get(name)
     from .confirmation import (
         evaluate_safety,
         SafetyTier,
@@ -642,6 +671,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         language=language,
     )
 
+    check_cancelled()
     if safety_req.tier == SafetyTier.DENY:
         debug_log(f"Tool '{name}' denied by safety policy", "safety")
         _step(name, STATUS_DECLINED)
@@ -655,16 +685,24 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
 
     if safety_req.tier in (SafetyTier.CONFIRM_VOICE, SafetyTier.CONFIRM_DIALOG):
         # An approved routine authorises each confirmed step once, for exactly the action it named.
-        authorised = consume_run_grant(
+        # A limited request never uses one: it was given to the owner's request.
+        authorised = policy is None and (consume_run_grant(
             safety_req.tool_name, safety_req.action, safety_req.target, safety_req.parameters,
             required_tier=safety_req.tier,
         ) or store.consume_authorisation(
             safety_req.tool_name, safety_req.action, safety_req.target, safety_req.parameters,
             required_tier=safety_req.tier,
-        )
+        ))
         if authorised:
             approval = safety_req
             debug_log(f"Tool '{name}' confirmed ({safety_req.tier.value}); proceeding to execute.", "safety")
+        elif policy is not None:
+            # Whoever answered "yes" there might not be the owner, so nothing is ever asked.
+            debug_log(f"Tool '{name}' refused: needs a confirmation a {request_origin()} request cannot give",
+                      "safety")
+            return ToolExecutionResult(
+                success=False, reply_text=None,
+                error_message=f"{policy.refusal} It needs the owner's confirmation at the computer.")
         else:
             exec_ctx = {
                 "db": db,
@@ -683,6 +721,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 "request_origin": request_origin(),
                 # Lets an external orchestrator find the confirmation it caused.
                 "request_ref": request_ref,
+                "cancel_event": current_cancel(),
                 # A bridge request's tool snapshot still bounds the call once it is approved.
                 "allowed_tools": call.allowed_tools,
             }
@@ -690,7 +729,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 store.set_pending(safety_req, execution_context=exec_ctx)
                 _step(name, STATUS_WAITING)
                 debug_log(f"Tool '{name}' requires voice confirmation; registered pending request.", "safety")
-                what = " ".join(part for part in (safety_req.action, safety_req.target) if part)
+                what = safety_req.read_back or " ".join(part for part in (safety_req.action, safety_req.target) if part)
                 reply = f"I need your confirmation to {what}. Say yes or no."
                 return ToolExecutionResult(success=False, reply_text=reply, error_message=None)
 
@@ -721,16 +760,17 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 error_message=None,
             )
 
-    with tool_call(replace(call, approval=approval)):
+    with tool_call(replace(call, approval=approval)), running_action():
         result = _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt,
-                          redacted_text, max_retries, language, quiet or silent)
+                          redacted_text, max_retries, language, quiet or silent or policy is not None, tool_obj)
     if _is_known_tool(raw_name, tool_obj, cfg):
-        _step(name, STATUS_DONE if result.success else STATUS_FAILED, tool_obj, tool_args, result)
+        status = STATUS_UNKNOWN if result.outcome_unknown else (STATUS_DONE if result.success else STATUS_FAILED)
+        _step(name, status, tool_obj, tool_args, result)
     return result
 
 
 def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, original_prompt, redacted_text,
-             max_retries, language, hide_output) -> ToolExecutionResult:
+             max_retries, language, hide_output, tool) -> ToolExecutionResult:
     # Check if tool name is a discovered MCP tool (server__toolname format)
     if "__" in raw_name:
         server_name, mcp_tool_name = raw_name.split("__", 1)
@@ -768,8 +808,7 @@ def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, origi
                 pass
 
     # Check builtin tools first
-    if name in BUILTIN_TOOLS:
-        tool = BUILTIN_TOOLS[name]
+    if tool is not None:
         if tool.returns_outside_content_for(tool_args):
             note_outside_content()
         result = tool.execute(
@@ -783,7 +822,7 @@ def _execute(db, cfg, name, raw_name, tool_name, tool_args, system_prompt, origi
             user_print=_user_print,
             language=language,
         )
-        if result.success:
+        if result.success and not result.outcome_unknown and name not in BRIDGE_ONLY_TOOLS:
             _record(name, tool_args, tool.inputSchema)
         return result
 

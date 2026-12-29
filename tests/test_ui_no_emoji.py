@@ -106,6 +106,7 @@ def _real_tray_menu():
     tray.tray_icon = SimpleNamespace(setContextMenu=lambda menu: None)
     tray.is_listening = False
     tray.is_bundled = False
+    tray.face_window = app_mod.FaceWindow()
     tray.create_menu()
     tray.activity_menu.refresh_from_settings()
     tray.menu._tray = tray
@@ -155,7 +156,10 @@ def test_no_window_draws_an_emoji(qapp, name, tmp_path, monkeypatch):
     try:
         if isinstance(widget, QWidget):
             widget.show()
-        assert _emoji_in(_on_screen_texts(widget)) == []
+        texts = _on_screen_texts(widget)
+        assert _emoji_in(texts) == []
+        if name.startswith("wizard-"):
+            assert [text for text in texts if "\N{EM DASH}" in text] == []
     finally:
         widget.close()
 

@@ -21,10 +21,10 @@ from jarvis.webchat.hub import ChatHub
 
 MODES = ("codex", "claude")
 # Every opt-in source on and shared with the cloud.
-ALL_SHARED = dict(activity_log_enabled=True, activity_log_share_with_cloud=True,
-                  document_search_enabled=True, document_search_share_with_cloud=True,
-                  calendar_enabled=True, calendar_share_with_cloud=True,
-                  email_enabled=True, email_share_with_cloud=True)
+ALL_SHARED = dict(activity_log_enabled=True, codex_share_activity_log=True, claude_share_activity_log=True,
+                  document_search_enabled=True, codex_share_document_search=True, claude_share_document_search=True,
+                  calendar_enabled=True, codex_share_calendar=True, claude_share_calendar=True,
+                  email_enabled=True, codex_share_email=True, claude_share_email=True)
 
 
 def cfg(**overrides):
@@ -87,17 +87,17 @@ class TestSharingWithTheCloud:
 
     def test_a_turn_whose_source_is_not_shared_with_the_cloud_is_not_shared(self):
         dm = memory_with(("what did I work on", {"activityLog"}), ("Code, mostly", {"activityLog"}))
-        for mode, shared in shared_contents(dm, cfg(activity_log_share_with_cloud=False)).items():
+        for mode, shared in shared_contents(dm, cfg(codex_share_activity_log=False, claude_share_activity_log=False)).items():
             assert shared == [], mode
 
     def test_every_recorded_source_must_be_shared(self):
         dm = memory_with(("mail and calendar", {"calendar", "email"}))
-        assert all(s == [] for s in shared_contents(dm, cfg(email_share_with_cloud=False)).values())
+        assert all(s == [] for s in shared_contents(dm, cfg(codex_share_email=False, claude_share_email=False)).values())
         assert all(s == ["mail and calendar"] for s in shared_contents(dm, cfg()).values())
 
     def test_an_unshared_source_does_not_hold_back_turns_from_other_sources(self):
         dm = memory_with(("what is on my calendar", {"calendar"}))
-        config = cfg(document_search_share_with_cloud=False, email_enabled=False)
+        config = cfg(codex_share_document_search=False, claude_share_document_search=False, email_enabled=False)
         assert all(s == ["what is on my calendar"] for s in shared_contents(dm, config).values())
 
     def test_a_turn_of_unknown_source_is_never_shared(self):

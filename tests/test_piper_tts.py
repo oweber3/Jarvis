@@ -1,9 +1,32 @@
 """Tests for Piper TTS implementation."""
 
-import pytest
-from unittest.mock import Mock, patch, MagicMock
 import threading
-import time
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pytest
+
+WAIT = 3.0
+
+
+@pytest.fixture
+def fake_audio(monkeypatch):
+    """Keep tests of configuration and voice loading independent of PortAudio."""
+    from tests.test_voice_latency import FakeOutputStream
+
+    monkeypatch.setattr(FakeOutputStream, "instances", [])
+    monkeypatch.setattr("sounddevice.OutputStream", FakeOutputStream)
+    return FakeOutputStream
+
+
+@pytest.fixture
+def fake_player():
+    from tests.test_tts_voice_outputs import FakeVoice
+    from tests.test_voice_latency import make_tts
+
+    tts = make_tts(FakeVoice([np.ones(500, dtype=np.int16)]))
+    yield tts
+    tts.stop()
 
 
 class TestPiperTTSInterface:
@@ -211,73 +234,55 @@ class TestPiperTTSWithMocking:
             # Should have caught the error
             assert tts._init_error is not None
 
-    def test_speak_queues_text(self):
-        """PiperTTS.speak should queue text for processing."""
-        from src.jarvis.output.tts import PiperTTS
+    def test_speak_queues_text(self, fake_player, monkeypatch):
+        from tests.test_tts_voice_outputs import ManualStream
 
-        tts = PiperTTS(enabled=True, model_path="/fake/model.onnx")
-
-        # Don't actually start the thread
-        tts.speak("Hello world")
-
-        # Text should be in queue (may have been preprocessed)
-        assert not tts._q.empty()
-
-    def test_speak_does_nothing_when_disabled(self):
-        """PiperTTS.speak should do nothing when disabled."""
-        from src.jarvis.output.tts import PiperTTS
-
-        tts = PiperTTS(enabled=False)
-        tts.speak("Hello world")
-
-        # Queue should be empty
-        assert tts._q.empty()
-
-    def test_speak_does_nothing_for_empty_text(self):
-        """PiperTTS.speak should do nothing for empty text."""
-        from src.jarvis.output.tts import PiperTTS
-
-        tts = PiperTTS(enabled=True, model_path="/fake/model.onnx")
-        tts.speak("")
-        tts.speak("   ")
-
-        # Queue should be empty
-        assert tts._q.empty()
-
-    def test_interrupt_sets_flag(self):
-        """PiperTTS.interrupt should set the interrupt flag."""
-        from src.jarvis.output.tts import PiperTTS
-
-        tts = PiperTTS(enabled=True)
-
-        assert not tts._should_interrupt.is_set()
-        tts.interrupt()
-        assert tts._should_interrupt.is_set()
-
-    def test_is_speaking_returns_event_state(self):
-        """PiperTTS.is_speaking should return the speaking event state."""
-        from src.jarvis.output.tts import PiperTTS
-
-        tts = PiperTTS(enabled=True)
-
-        assert tts.is_speaking() is False
-
-        tts._is_speaking.set()
-        assert tts.is_speaking() is True
-
-        tts._is_speaking.clear()
-        assert tts.is_speaking() is False
-
-    def test_get_last_spoken_text_returns_stored_text(self):
-        """PiperTTS.get_last_spoken_text should return the last spoken text."""
-        from src.jarvis.output.tts import PiperTTS
-
-        tts = PiperTTS(enabled=True)
-
+        monkeypatch.setattr(ManualStream, "instances", [])
+        monkeypatch.setattr("sounddevice.OutputStream", ManualStream)
+        tts = fake_player
+        ready, done = threading.Event(), threading.Event()
+        tts.speak("**Hello** world", completion_callback=done.set, duration_callback=lambda _: ready.set())
+        assert ready.wait(WAIT)
+        assert tts.is_speaking()
         assert tts.get_last_spoken_text() == ""
-
-        tts._last_spoken_text = "Hello world"
+        ManualStream.instances[0].play_all()
+        assert done.wait(WAIT)
+        assert not tts.is_speaking()
         assert tts.get_last_spoken_text() == "Hello world"
+
+    @pytest.mark.parametrize("enabled, text", [(False, "Hello world"), (True, ""), (True, "   ")])
+    def test_disabled_or_blank_speech_is_ignored(self, enabled, text, fake_audio, fake_player):
+        tts = fake_player
+        tts.enabled = enabled
+        events = []
+        tts.speak(text, completion_callback=lambda: events.append("done"))
+        tts.enabled = True
+        done = threading.Event()
+        tts.speak("Next", completion_callback=done.set)
+        assert done.wait(WAIT)
+        assert len(fake_audio.instances) == 1
+        assert events == []
+
+    def test_interrupt_after_dequeue_cannot_be_cleared_by_the_same_reply(self, fake_audio, fake_player, monkeypatch):
+        tts = fake_player
+        play = tts._speak_once
+        stopped, done = threading.Event(), threading.Event()
+        events = []
+
+        def stop_before_synthesis(reply):
+            if not stopped.is_set():
+                tts.interrupt()
+                stopped.set()
+            play(reply)
+
+        monkeypatch.setattr(tts, "_speak_once", stop_before_synthesis)
+        tts.speak("Cancelled.", first_audio_callback=lambda: events.append("audio"),
+                  completion_callback=lambda: events.append("done"))
+        assert stopped.wait(WAIT)
+        tts.speak("Next.", completion_callback=done.set)
+        assert done.wait(WAIT)
+        assert len(fake_audio.instances) == 1
+        assert events == []
 
 
 class TestPiperTTSFactory:
@@ -522,25 +527,24 @@ class TestPiperTTSThreadSafety:
             tts.start()
             tts.stop()
 
-    def test_concurrent_speaks(self):
-        """Multiple threads calling speak should not crash."""
-        from src.jarvis.output.tts import PiperTTS
+    def test_concurrent_speaks(self, fake_audio, fake_player):
+        tts = fake_player
+        heard = []
 
-        tts = PiperTTS(enabled=True, model_path="/fake/model.onnx")
+        def speak_text(index):
+            for number in range(10):
+                tts.speak(f"{index} {number}", completion_callback=lambda: heard.append(tts.get_last_spoken_text()))
 
-        # Don't start the actual worker thread
-        def speak_text():
-            for _ in range(10):
-                tts.speak("Hello world")
-
-        threads = [threading.Thread(target=speak_text) for _ in range(3)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        # Should not crash, queue should have items
-        # (actual number depends on timing)
+        threads = [threading.Thread(target=speak_text, args=(i,)) for i in range(3)]
+        done = threading.Event()
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(WAIT)
+            assert not thread.is_alive()
+        tts.speak("Last", completion_callback=done.set)
+        assert done.wait(WAIT)
+        assert sorted(heard) == [f"{i} {n}" for i in range(3) for n in range(10)]
 
 
 class TestPiperVoiceDownloadRetry:

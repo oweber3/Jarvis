@@ -360,7 +360,7 @@ Examples:
         # — cases the old `\{[^{}]*\}` regex missed.
         json_text = _extract_json_object(response_text)
         if not json_text:
-            debug_log(f"intent judge: no JSON found in response: {response_text[:100]}", "voice")
+            debug_log("intent judge: no JSON found in response", "voice")
             return None
 
         try:
@@ -435,8 +435,7 @@ Examples:
 
             # Log input
             mode = "hot_window" if in_hot_window else "wake_word"
-            transcript_preview = "; ".join(s.text[:30] for s in segments[-3:])
-            debug_log(f"🧠 Intent judge [{mode}]: \"{transcript_preview}...\"", "voice")
+            debug_log(f"🧠 Intent judge [{mode}]", "voice")
 
             messages = [
                 {"role": "system", "content": system_prompt},
@@ -518,15 +517,13 @@ Examples:
                 self._last_failure_reason = ""
                 direction = "✅ DIRECTED" if judgment.directed else "❌ NOT DIRECTED"
                 stop_str = " [STOP]" if judgment.stop else ""
-                query_str = f" → \"{judgment.query}\"" if judgment.query else ""
                 debug_log(
-                    f"🧠 Intent judge: {direction} ({judgment.confidence}){stop_str}{query_str}",
+                    f"🧠 Intent judge: {direction}{stop_str}",
                     "voice"
                 )
-                debug_log(f"   Reasoning: {judgment.reasoning}", "voice")
             else:
-                self._last_failure_reason = f"unparseable response: {response_text[:80]}"
-                debug_log(f"🧠 Intent judge: failed to parse: {response_text[:100]}", "voice")
+                self._last_failure_reason = "unparseable response"
+                debug_log("🧠 Intent judge: failed to parse", "voice")
 
             return judgment
 

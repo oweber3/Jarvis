@@ -56,6 +56,7 @@ class TestHandshake:
     def test_initialize_precedes_initialized_and_opts_into_experimental_api(self, client):
         result = client.start()
         assert result["params"]["capabilities"]["experimentalApi"] is True
+        assert "item/agentMessage/delta" not in result["params"]["capabilities"]["optOutNotificationMethods"]
         assert client.request("test/order", {}, 5)["received"][:2] == ["initialize", "initialized"]
 
     def test_start_is_idempotent_while_running(self, client):

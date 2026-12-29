@@ -17,7 +17,7 @@ def load(tmp_path, monkeypatch, values=None):
 class TestSmartHomeSettings:
     def test_everything_is_off_by_default(self, tmp_path, monkeypatch):
         cfg = load(tmp_path, monkeypatch)
-        assert cfg.smarthome_enabled is False and cfg.smarthome_share_with_cloud is False
+        assert cfg.smarthome_enabled is False and cfg.codex_share_smarthome is False
         assert cfg.smarthome_ha_url == "" and cfg.smarthome_mqtt_host == ""
         assert cfg.smarthome_ha_verify_tls is True and cfg.smarthome_mqtt_tls is False
         defaults = get_default_config()
@@ -29,13 +29,13 @@ class TestSmartHomeSettings:
             "smarthome_enabled": True, "smarthome_ha_url": " http://192.168.1.50:8123 ",
             "smarthome_mqtt_host": " 192.168.1.50 ", "smarthome_mqtt_port": 8883, "smarthome_mqtt_tls": True,
             "smarthome_mqtt_discovery_prefix": "/custom/", "smarthome_mqtt_hidden": ["mqtt:a", 3, " "],
-            "smarthome_confirm_devices": ["ha:lock.front"], "smarthome_share_with_cloud": True})
-        assert cfg.smarthome_enabled and cfg.smarthome_share_with_cloud and cfg.smarthome_mqtt_tls
+            "smarthome_confirm_devices": ["ha:lock.front"], "codex_share_smarthome": True})
+        assert cfg.smarthome_enabled and cfg.codex_share_smarthome and cfg.smarthome_mqtt_tls
         assert cfg.smarthome_ha_url == "http://192.168.1.50:8123" and cfg.smarthome_mqtt_host == "192.168.1.50"
         assert cfg.smarthome_mqtt_port == 8883 and cfg.smarthome_mqtt_discovery_prefix == "custom"
         assert cfg.smarthome_mqtt_hidden == ["mqtt:a"] and cfg.smarthome_confirm_devices == ["ha:lock.front"]
 
-    @pytest.mark.parametrize("key,bad", [("smarthome_enabled", "yes"), ("smarthome_share_with_cloud", 1),
+    @pytest.mark.parametrize("key,bad", [("smarthome_enabled", "yes"), ("codex_share_smarthome", 1),
                                          ("smarthome_mqtt_port", "1883"), ("smarthome_mqtt_hidden", "mqtt:a")])
     def test_wrongly_typed_values_fall_back_to_the_safe_default(self, tmp_path, monkeypatch, key, bad):
         cfg = load(tmp_path, monkeypatch, {key: bad})

@@ -6,6 +6,7 @@ from ...debug import debug_log
 from ...llm import get_llm_backend
 from ...utils.location import get_location_info
 from ..base import Tool, ToolContext
+from ..request_policy import satellite_place
 from ..types import ToolExecutionResult
 
 
@@ -209,14 +210,17 @@ class WeatherTool(Tool):
             place_from_fallback = False
 
             if not location_str:
+                location_str = satellite_place(context.cfg) or ""   # where the speaker is, not this computer
+
+            if not location_str:
                 # No location provided - try auto-detected coordinates first.
-                user_loc = self._get_user_location(context)
+                user_loc = self._get_user_location(context) if satellite_place(context.cfg) is None else None
                 if user_loc:
                     lat = user_loc["lat"]
                     lon = user_loc["lon"]
                     location_display = user_loc["display_name"]
                     debug_log(
-                        f"    📍 using detected location: {location_display} ({lat}, {lon})",
+                        "    📍 using detected location",
                         "tools",
                     )
                 else:
@@ -231,7 +235,7 @@ class WeatherTool(Tool):
                     extracted = _extract_place_from_user_text(user_text, cfg)
                     if extracted:
                         debug_log(
-                            f"    📍 auto-detect unavailable; extracted place from user text: '{extracted}'",
+                            "    📍 auto-detect unavailable; extracted place from user text",
                             "tools",
                         )
                         location_str = extracted
@@ -250,7 +254,7 @@ class WeatherTool(Tool):
             if location_str:
                 # User specified a location (or we pulled one from their text) — geocode it.
                 debug_log(
-                    f"    🌤️ geocoding location: '{location_str}'"
+                    f"    🌤️ geocoding location ({len(location_str)} chars)"
                     + (" (from user text fallback)" if place_from_fallback else ""),
                     "tools",
                 )
@@ -289,7 +293,7 @@ class WeatherTool(Tool):
                 if country:
                     location_display += f", {country}"
 
-                debug_log(f"    📍 resolved to {location_display} ({lat}, {lon})", "tools")
+                debug_log("    📍 location resolved", "tools")
 
             # Step 2: Get current weather + forecast
             weather_url = "https://api.open-meteo.com/v1/forecast"
@@ -414,14 +418,14 @@ class WeatherTool(Tool):
                 reply_text="Weather service is taking too long to respond. Please try again."
             )
         except requests.exceptions.RequestException as e:
-            debug_log(f"weather request failed: {e}", "tools")
+            debug_log(f"weather request failed: {type(e).__name__}", "tools")
             context.user_print("⚠️ Weather service unavailable.")
             return ToolExecutionResult(
                 success=False,
                 reply_text="Weather service is temporarily unavailable. Please try again later."
             )
         except Exception as e:
-            debug_log(f"weather error: {e}", "tools")
+            debug_log(f"weather error: {type(e).__name__}", "tools")
             context.user_print("⚠️ Error getting weather.")
             return ToolExecutionResult(
                 success=False,

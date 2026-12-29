@@ -71,24 +71,26 @@ def test_a_hand_set_mlx_backend_is_shown_and_kept_on_windows(window_with, monkey
     win, cfg = window_with({"whisper_backend": "mlx"})
     try:
         assert win._widgets["whisper_backend"].currentData() == "mlx"
-        win._on_save()
+        win._widgets["low_power_mode"].click()
         assert json.loads(cfg.read_text()).get("whisper_backend") == "mlx"
     finally:
         win.close()
 
 
 @pytest.mark.unit
-def test_reply_mode_leads_the_first_page():
+def test_appearance_leads_the_first_page():
     from desktop_app.settings_window import CATEGORIES, FIELD_METADATA
 
     first_page = CATEGORIES[0][0]
-    assert next(fm for fm in FIELD_METADATA if fm.category == first_page).key == "reply_mode"
+    assert next(fm for fm in FIELD_METADATA if fm.category == first_page).key == "appearance"
 
 
 @pytest.mark.unit
-def test_windows_page_names_the_config_only_features_and_their_specs(window_with):
+def test_windows_page_names_the_config_only_features_and_their_specs(window_with, monkeypatch):
+    from types import SimpleNamespace
     from desktop_app.settings_window import CONFIG_ONLY_WINDOWS_KEYS
 
+    monkeypatch.setattr("desktop_app.settings_window.sys", SimpleNamespace(platform="win32"))
     win, _cfg = window_with({})
     try:
         text = win._windows_config_note.text()

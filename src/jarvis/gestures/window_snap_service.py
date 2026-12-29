@@ -21,6 +21,8 @@ GESTURE_GUIDE = ("Raise one finger to aim, make a fist to grab the window under 
                  "to me. Say click, double click or right click to click at the pointer. Pull two open hands apart "
                  "or together to zoom, and cross your wrists to turn gesture control off.")
 
+STOP_WAIT_SEC = 6.0  # longer than the joins of the tracker's two threads and the watchdog
+
 _talk_handler: Optional[Callable[[], None]] = None
 
 
@@ -57,6 +59,7 @@ class WindowSnapService:
         self._unsubscribe: Optional[Callable[[], None]] = None
         self._stop_watchdog: Optional[threading.Event] = None
         self._watchdog: Optional[threading.Thread] = None
+        self._stopping: Optional[threading.Event] = None  # set once the stop in progress has finished
         self._exit_hook = False
         self._no_talk_said = False
 
@@ -127,14 +130,30 @@ class WindowSnapService:
         return "started"
 
     def stop(self) -> bool:
-        """Let go of a held window, then release the camera. Returns whether gesture snapping was on."""
+        """Let go of a held window, then release the camera. Returns whether gesture snapping was on.
+
+        Crossed wrists stop it on their own thread, so a stop that finds it already off waits for that one."""
         with self._lock:
             tracker, snap, unsubscribe = self._tracker, self._snap, self._unsubscribe
             stop_watchdog, watchdog = self._stop_watchdog, self._watchdog
             self._tracker = self._snap = self._unsubscribe = None
             self._stop_watchdog = self._watchdog = None
+            if snap is not None:
+                self._stopping = threading.Event()
+            stopping = self._stopping
         if snap is None:
+            if stopping is not None and not stopping.wait(STOP_WAIT_SEC):
+                debug_log("gesture snapping: the stop in progress did not finish in time", "gestures")
             return False
+        try:
+            self._release(tracker, snap, unsubscribe, stop_watchdog, watchdog)
+        finally:
+            stopping.set()
+        return True
+
+    @staticmethod
+    def _release(tracker: Any, snap: WindowSnap, unsubscribe: Optional[Callable[[], None]],
+                 stop_watchdog: Optional[threading.Event], watchdog: Optional[threading.Thread]) -> None:
         if unsubscribe is not None:
             unsubscribe()
         snap.close()
@@ -149,7 +168,6 @@ class WindowSnapService:
         snap_state.publish(False)  # after the watchdog, so its heartbeat cannot turn the flag back on
         debug_log("gesture snapping stopped", "gestures")
         _say("🖐️ Gesture snapping off")
-        return True
 
     def click(self, kind: str) -> str:
         """Click at the pointer for a spoken click: ``"clicked"``, ``"busy"`` (holding, scrolling or zooming) or

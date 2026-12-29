@@ -33,10 +33,8 @@ def test_qt_fixture_survives_test_boundaries(tmp_path):
 
         @pytest.mark.parametrize('iteration', range(20))
         def test_chat_churn(qapp, monkeypatch, iteration):
-            from desktop_app.chat_window import ChatWindow
-            monkeypatch.setattr('desktop_app.chat_window.get_hot_window_messages', lambda: [])
-            window = ChatWindow(submit_fn=lambda text: None)
-            window._append_user('test message')
+            from desktop_app.web_chat_window import WebChatWindow
+            window = WebChatWindow(8766, "stopped", view_factory=lambda: None)
             window.show()
             qapp.processEvents()
             window.close()

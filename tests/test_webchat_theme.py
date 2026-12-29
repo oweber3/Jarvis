@@ -1,6 +1,6 @@
-"""The web chat page wears the desktop HUD palette, dark and light: one source of colour (``desktop_app.themes``).
+"""The phone uses the desktop HUD palette. The web chat uses a separate neutral palette.
 
-The page's palettes are generated from ``HUD_COLORS`` and ``HUD_COLORS_LIGHT`` into
+The phone palettes are generated from ``PHONE_COLOURS`` and ``PHONE_COLOURS_LIGHT`` into
 ``webchat-ui/src/generated/theme.css`` (committed), so they need no Node to check and cannot drift from
 the windows they sit beside. Both must keep text readable (WCAG AA, 4.5:1).
 """
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from desktop_app import web_chat_theme
-from desktop_app.themes import FONT_MONO, FONT_UI, HUD_COLORS, HUD_COLORS_LIGHT
+from desktop_app.themes import FONT_MONO, FONT_UI, PHONE_COLOURS, PHONE_COLOURS_LIGHT
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "webchat-ui" / "src" / "generated" / "theme.css"
@@ -34,7 +34,7 @@ def contrast(first: str, second: str) -> float:
     return (a + 0.05) / (b + 0.05)
 
 
-PALETTES = {"dark": HUD_COLORS, "light": HUD_COLORS_LIGHT}
+PALETTES = {"dark": PHONE_COLOURS, "light": PHONE_COLOURS_LIGHT}
 SELECTORS = {"dark": ":root", "light": ':root[data-theme="light"]'}
 
 
@@ -46,7 +46,7 @@ def test_every_colour_becomes_a_variable_with_the_same_value(theme):
 
 
 def test_the_light_palette_has_exactly_the_keys_of_the_dark_one():
-    assert set(HUD_COLORS_LIGHT) == set(HUD_COLORS)
+    assert set(PHONE_COLOURS_LIGHT) == set(PHONE_COLOURS)
 
 
 def test_the_page_uses_the_desktop_fonts():
@@ -62,6 +62,7 @@ def test_the_committed_file_is_current():
 def test_the_generator_writes_the_file(tmp_path):
     target = tmp_path / "theme.css"
     assert web_chat_theme.write(target) == target
+    assert target.with_name("orbPalette.ts").is_file()
     assert target.read_text(encoding="utf-8") == web_chat_theme.theme_css()
 
 
@@ -118,19 +119,14 @@ def orb_constants() -> dict:
 
 
 def test_the_orb_palette_is_generated_with_every_colour_unchanged():
-    from desktop_app.themes import ORB_PALETTE
-    assert orb_constants()["palette"] == dict(ORB_PALETTE)
+    from desktop_app.orb_light import PALETTES
+    assert orb_constants()["palette"] == {key: list(map(list, value)) for key, value in PALETTES.items()}
 
 
 def test_every_orb_state_look_is_generated_from_the_desktop_orb():
-    from desktop_app.orb_widget import _LOOKS
-    looks = orb_constants()["looks"]
-    assert set(looks) == {state.value for state in _LOOKS}
-    for state, look in _LOOKS.items():
-        generated = looks[state.value]
-        assert generated == {"glow": look.glow, "spin": look.spin, "think": look.think, "voiceGain": look.voice_gain,
-                             "stir": look.stir, "colour": look.colour, "accent": look.accent, "label": look.label,
-                             "swell": look.swell}, state
+    from dataclasses import asdict
+    from desktop_app.orb_light import LOOKS
+    assert orb_constants()["looks"] == {state.value: asdict(look) for state, look in LOOKS.items()}
 
 
 def test_the_committed_orb_file_is_current():
@@ -140,6 +136,15 @@ def test_the_committed_orb_file_is_current():
 
 
 def test_the_generator_writes_both_files(tmp_path):
-    written = web_chat_theme.write(tmp_path / "theme.css", orb_target=tmp_path / "orbPalette.ts")
+    written = web_chat_theme.write(tmp_path / "theme.css")
     assert written == tmp_path / "theme.css"
     assert (tmp_path / "orbPalette.ts").read_text(encoding="utf-8") == web_chat_theme.orb_ts()
+
+
+@pytest.mark.parametrize("selector", SELECTORS.values())
+def test_web_chat_contrast_on_neutral_surfaces(selector):
+    palette = block((ROOT / "webchat-ui/src/web.css").read_text(encoding="utf-8"), selector)
+    for surface in ("background", "sidebar", "card", "popover", "muted", "accent"):
+        for ink in ("foreground", "muted-foreground", "warning", "destructive", "hud-success", "hud-accent-indigo"):
+            assert contrast(palette[ink], palette[surface]) >= 4.5, (ink, surface)
+    assert contrast(palette["primary"], palette["primary-foreground"]) >= 4.5

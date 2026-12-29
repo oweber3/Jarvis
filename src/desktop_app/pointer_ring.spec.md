@@ -14,13 +14,13 @@ While gesture snapping is on (`jarvis/gestures/gestures.spec.md`, Gesture snappi
 ## When it shows
 
 - **Only while gesture snapping runs**: the controller reads `jarvis.gestures.snap_state.is_on()` about five times a second (every 200 ms). The flag is written by the daemon's gesture snapping with a heartbeat, so it reads off within about a second if the daemon dies; an unreadable flag, or a missing `snap_state` module, counts as off.
-- **Off switch**: `gesture_snap_pointer_ring` (default on, Settings > Extras > Gesture control > Pointer Ring). Saving Settings applies it at once, without a restart; turning it off removes the ring and stops polling.
+- **Off switch**: `gesture_snap_pointer_ring` (default on, Settings > Computer control > Gesture control > Pointer Ring). Saving Settings applies it at once, without a restart; turning it off removes the ring and stops polling.
 - **Fades**: it fades in when the flag turns on and out when it turns off, each in `FADE_S` (0.2 s).
 
 ## Look
 
 - One soft ring: a radial glow that is clear in the middle, rises to a thin bright ring a little over half way out and fades to nothing at the edge. The hollow middle (about a third of the radius) leaves the pointer's tip uncovered.
-- Holographic: the glow is the listening colour from `state_colours` (cyan) and the thin ring alternates that colour, the accent (blue) and white round the circle, turning slowly, so it reads as the orb's light.
+- Holographic: the glow is the listening colour from the chosen Orb Colour via `state_colours` and the thin ring alternates that colour, the accent and white round the circle, turning slowly, so it reads as the orb's light.
 - Breathing: the glow swells and settles gently every `BREATH_PERIOD_S` (2.4 s), never going dark while shown.
 
 ## Behaviour rules

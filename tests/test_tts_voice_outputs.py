@@ -184,7 +184,7 @@ def engines():
     created = []
 
     def make(chunks, *, pc=True, outputs=(), voice=None):
-        tts = PiperTTS(enabled=True, pc_speakers_enabled=pc, voice_outputs=list(outputs))
+        tts = PiperTTS(enabled=True, pc_speakers_enabled=pc, voice_outputs=list(outputs), sentence_silence=0)
         voice = voice or FakeVoice(chunks)
         tts._voice = voice
         tts._sample_rate = voice.config.sample_rate
@@ -601,9 +601,17 @@ def _chatterbox(pc):
 def test_chatterbox_honours_the_pc_voice_switch_with_unchanged_timing(fake_pygame, pc, volume):
     tts = _chatterbox(pc)
     durations, completed = [], []
-    tts._duration_callback = durations.append
-    tts._completion_callback = lambda: completed.append(True)
-    tts._speak_once("Hello there.")
+    done = threading.Event()
+
+    def complete():
+        completed.append(True)
+        done.set()
+
+    try:
+        tts.speak("Hello there.", completion_callback=complete, duration_callback=durations.append)
+        assert done.wait(WAIT)
+    finally:
+        tts.stop()
     assert fake_pygame.played_at_volume == volume
     assert durations == [pytest.approx(1.0)]
     assert completed == [True]

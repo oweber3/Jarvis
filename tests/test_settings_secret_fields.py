@@ -57,16 +57,19 @@ class TestSecretFields:
     def test_saving_a_new_key_stores_it_and_keeps_it_out_of_config(self, window):
         win, cfg = window
         win._widgets["embedding_api_key"]._edit.setText("sk-new-456")
-        win._on_save()
+        win._widgets["embedding_api_key"]._store.click()
         assert credentials.get_secret("embedding_api_key") == "sk-new-456"
         assert "sk-new-456" not in cfg.read_text() and "embedding_api_key" not in json.loads(cfg.read_text())
         assert credentials.get_secret("llm_api_key") == "sk-stored-123"
 
-    def test_remove_deletes_the_stored_key_on_save(self, window):
+    def test_removing_a_stored_key_needs_confirmation(self, window, monkeypatch):
+        from PyQt6.QtWidgets import QMessageBox
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
         win, _ = window
         win._widgets["llm_api_key"]._remove.click()
         assert credentials.get_secret("llm_api_key") == "sk-stored-123"
-        win._on_save()
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        win._widgets["llm_api_key"]._remove.click()
         assert credentials.get_secret("llm_api_key") == ""
 
     def test_reset_to_defaults_does_not_delete_stored_keys(self, window, monkeypatch):
@@ -77,7 +80,6 @@ class TestSecretFields:
         win._widgets["llm_api_key"]._edit.setText("typed")
         win._on_reset()
         assert win._widgets["llm_api_key"]._edit.text() == ""
-        win._on_save()
         assert credentials.get_secret("llm_api_key") == "sk-stored-123"
 
     def test_a_store_failure_is_reported_and_nothing_reaches_config(self, window, monkeypatch):
@@ -86,8 +88,8 @@ class TestSecretFields:
         monkeypatch.setattr("desktop_app.settings_window.QMessageBox.warning", lambda *a, **k: warnings.append(a))
         monkeypatch.setattr(credentials, "set_secret", lambda key, value: False)
         win._widgets["embedding_api_key"]._edit.setText("sk-lost")
-        win._on_save()
-        assert warnings and "sk-lost" not in cfg.read_text()
+        win._widgets["embedding_api_key"]._store.click()
+        assert win._errors["embedding_api_key"].text() and "sk-lost" not in cfg.read_text()
 
 
 class _NoStore:
@@ -116,7 +118,7 @@ def test_without_a_credential_store_saving_settings_keeps_the_key_in_config(qapp
     from desktop_app.settings_window import SettingsWindow
     win = SettingsWindow()
     try:
-        win._on_save()
+        win._widgets["low_power_mode"].click()
     finally:
         win.close()
     assert json.loads(cfg.read_text()).get("brave_search_api_key") == "plain-brave"

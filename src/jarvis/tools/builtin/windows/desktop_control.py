@@ -12,6 +12,7 @@ from ....platform.windows.apps import PartialPlacementError
 from ....platform.windows.files import AmbiguousTargetError
 from ....platform.windows.window_states import normalise_window_word
 from ....utils.redact import redact
+from ._common import ActionOutcomeUnknown, unknown_outcome
 
 PLACEMENT_FIELDS = ('monitor', 'zone', 'state')
 PLACEMENT_PROPERTIES = {
@@ -202,7 +203,8 @@ class WindowsTool(Tool):
             options.update(self._extra_request(action, args))
             options.update(self._call_options(action, args))
             from ....platform.windows._bounded import run_bounded
-            outcome = run_bounded(lambda: self._operate(action, target, context.cfg, **options), self.timeout_sec)
+            outcome = run_bounded(lambda: self._operate(action, target, context.cfg, **options), self.timeout_sec,
+                                  mutating=action not in ('list', 'displays', 'desktops'))
             launch = outcome if isinstance(outcome, _Launched) else None
             data = launch.data if launch else outcome
             text = json.dumps(_redact_data(data), ensure_ascii=False)
@@ -223,6 +225,8 @@ class WindowsTool(Tool):
             debug_log(f'{self.name} found several matches ({len(exc.data["candidates"])}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=json.dumps(_redact_data(exc.data), ensure_ascii=False),
                                        error_message=redact(str(exc)))
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (OSError, ValueError, TypeError) as exc:
             debug_log(f'{self.name} failed ({type(exc).__name__}).', 'windows')
             message = redact(str(exc))
@@ -533,7 +537,7 @@ class OpenWebsiteTool(Tool):
                                            if args.get(key) not in (None, '')})
             from ....platform.windows._bounded import run_bounded
             data = run_bounded(lambda: self._operate(args.get('url'), browser, placement, context.cfg),
-                               self.timeout_sec)
+                               self.timeout_sec, mutating=True)
             _remember_safely('', {**data, 'application': data['browser']})
             context.user_print('🌐 Website opened.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
@@ -542,6 +546,8 @@ class OpenWebsiteTool(Tool):
             _remember_safely('', {**exc.data, 'application': exc.data.get('browser', '')})
             return ToolExecutionResult(success=False, reply_text=json.dumps(_redact_data(exc.data), ensure_ascii=False),
                                        error_message=redact(str(exc)))
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except (OSError, ValueError, TypeError) as exc:
             debug_log(f'openWebsite failed ({type(exc).__name__}).', 'windows')
             return ToolExecutionResult(success=False, reply_text=None, error_message=redact(str(exc)))
@@ -581,18 +587,66 @@ class OpenPathTool(WindowsTool):
                           '"chemistry textbook"; or a full path copied exactly from a tool result. Several '
                           'matches come back as candidates to choose from.')
 
-    def fast_targets(self, cfg):
-        """Offer the user's saved names for files and folders to deterministic routing; no file access."""
-        from ....fastpath.matcher import FastTarget
-        return tuple(FastTarget((name,), name, '', name) for name in getattr(cfg, 'windows_path_aliases', {}))
+    after_candidates = ('Nothing was opened. Ask the user which one they mean. When they answer, call openPath with '
+                        'that candidate\'s path; the choice is then remembered.')
 
-    def _operate(self, action, target, cfg, placement=None):
+    def fast_targets(self, cfg):
+        """Offer the user's saved names for files and folders to deterministic routing; no item is looked at."""
+        from ....fastpath.matcher import FastTarget
+        from ....memory import saved_places
+        offered = {saved_places.place_key(name): name for name in saved_places.names(getattr(cfg, 'db_path', None))}
+        offered.update({saved_places.place_key(name): name for name in getattr(cfg, 'windows_path_aliases', {})})
+        # Two spellings of one configured name are both the same item, so one of them is enough.
+        return tuple(FastTarget((name,), name, '', name) for name in offered.values())
+
+    def _call_options(self, action, args):
+        """The request to learn a name from; none after outside content, which must not decide what a name opens."""
+        from ...request_scope import current_request, outside_content_seen
+        request = None if outside_content_seen() else current_request()
+        return {'request': request} if request is not None else {}
+
+    def _operate(self, action, target, cfg, placement=None, request=None):
+        from ....memory import saved_places
+        try:
+            result = self._open(target, cfg, placement)
+        except (AmbiguousTargetError, FileNotFoundError) as exc:
+            chosen = saved_places.narrowed(target, request, saved_places.window_sec(cfg))
+            if chosen is None:
+                if isinstance(exc, AmbiguousTargetError):
+                    saved_places.note_question(target, [item['path'] for item in exc.data['candidates']], request)
+                    exc.data['next'] = self.after_candidates
+                raise
+            result = self._open(chosen, cfg, placement)
+        return {**result, **self._learn(result['target'], cfg, request)}
+
+    @staticmethod
+    def _learn(path, cfg, request):
+        """Save the name the user was asked about when this item is their answer (saved_places.spec.md)."""
+        from ....memory import saved_places
+        saved_places.note_opened(path)
+        name = saved_places.answered(path, request, saved_places.window_sec(cfg))
+        if name is None:
+            return {}
+        try:
+            saved_places.save(cfg.db_path, name, path)
+        except Exception as exc:  # noqa: BLE001 - the item is open; not remembering it never fails the call
+            debug_log(f'saved place not stored ({type(exc).__name__}).', 'places')
+            return {}
+        return {'remembered_as': name}
+
+    @staticmethod
+    def _open(target, cfg, placement):
+        from ....memory import saved_places
         from ....platform.windows import files
         aliases = cfg.windows_path_aliases
+
+        def saved(name):
+            return saved_places.lookup(getattr(cfg, 'db_path', None), name)
+
         if not placement:
-            return files.open_path(target, aliases=aliases)
+            return files.open_path(target, aliases=aliases, saved=saved)
         # Resolved once (a saved name or lookup included), before the displays are read.
-        path, _kind, source = files.resolve_path(target, aliases=aliases)
+        path, _kind, source = files.resolve_path(target, aliases=aliases, saved=saved)
         monitor, rectangle, label, state = _resolve_placement(cfg, placement)
         extra = {'zone': label} if label else {}
         try:

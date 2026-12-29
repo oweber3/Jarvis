@@ -8,7 +8,7 @@ from ....debug import debug_log
 from ....platform.windows import audio
 from ...base import Tool, ToolContext
 from ...types import StepNote, ToolExecutionResult
-from ._common import disabled_result, failure, parse_number
+from ._common import ActionOutcomeUnknown, unknown_outcome, disabled_result, failure, parse_number
 
 _ACTIONS = ["get", "set", "up", "down", "mute", "unmute"]
 _DEFAULT_STEP = 10
@@ -117,6 +117,8 @@ class SystemVolumeTool(Tool):
                 return ToolExecutionResult(
                     True, f"System audio {'muted' if state.muted else 'unmuted'}; volume {_describe(state)}"
                 )
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         except audio.AudioError as exc:
             context.user_print("⚠️ Could not control the volume.")
             return failure(str(exc))

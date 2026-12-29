@@ -1,6 +1,6 @@
 # Phone Access Specification
 
-Jarvis can be reached from the user's phone through a web app served by the daemon on the PC. The phone shows the same chat as the web chat (`webchat/webchat.spec.md`: thread, tool steps, projects, model picker, start screen), a full-screen voice mode with the desktop's particle-sphere orb (`src/desktop_app/orb_widget.spec.md`), pending desktop confirmations and quick actions, and the user can talk to Jarvis from the phone and hear the reply on the phone in Jarvis's own voice. Nothing is hosted elsewhere: the phone talks straight to the PC over the home network or a private VPN the owner chooses (for example Tailscale, Headscale or WireGuard). How the phone reaches the PC is the owner's choice and outside Jarvis.
+Jarvis can be reached from the user's phone through a web app served by the daemon on the PC. The phone shows the same chat as the web chat (`webchat/webchat.spec.md`: thread, tool steps, projects, model and effort menus), a full-screen voice mode with the desktop's voice orb (`src/desktop_app/orb_widget.spec.md`), pending desktop confirmations and quick actions, and the user can talk to Jarvis from the phone and hear the reply on the phone in Jarvis's own voice. Nothing is hosted elsewhere: the phone talks straight to the PC over the home network or a private VPN the owner chooses (for example Tailscale, Headscale or WireGuard). How the phone reaches the PC is the owner's choice and outside Jarvis.
 
 ## Principles
 
@@ -29,6 +29,7 @@ Jarvis can be reached from the user's phone through a web app served by the daem
 | `remote/voice.py` | `PhoneVoice`: audio validation, transcription, synthesis of replies, the per-device audio status; `AudioStore`: one-shot, short-lived, in-memory reply audio; `wav_bytes` |
 | `remote/phone.py` | `PhoneState`: what the phone shows beside the chat (pending confirmation, PC statistics, quick actions, voice availability, audio status) and its change notification |
 | `remote/backend.py` | `DaemonBackend`: the only module of this package that touches `jarvis.daemon`, the confirmation store, system statistics, the dictation engine's transcription and the voice engine's synthesis. Tests replace it with a fake |
+| `remote/http_base.py` | `GuardedHandler` and `private_http_server`: the client, Host, Origin, content-type and size checks, device tokens and pairing route, shared with the voice link (`voice_link/voice_link.spec.md`), which has its own port and paired devices |
 | `remote/server.py` | `RemoteServer`: threaded HTTP or HTTPS server, routing, authentication, static files; the chat routes are `webchat/api.py`'s `ChatApi` |
 | `remote/runtime.py` | `start(cfg)` / `stop()`: called by the daemon; starts nothing when disabled |
 | `remote/__main__.py` | `python -m jarvis.remote pair` / `devices` / `revoke <id>` / `cert`: pairing, device management and the HTTPS certificate from a terminal |
@@ -40,9 +41,9 @@ Jarvis can be reached from the user's phone through a web app served by the daem
 
 ### One hub, two servers
 
-The web chat's hub (`ChatHub`) owns the open chat, the mirror of the dialogue memory into it and the query tracking. Phone access uses that same hub, whether or not `web_chat_enabled` is on:
+Desktop and phone access share one `ChatHub` for the open chat, dialogue memory and query tracking.
 
-- `webchat.runtime.acquire_hub(cfg)` creates the hub and its `ChatStore` on first use, starts it, and counts users. The web chat's runtime and phone access each acquire it at start and release it at stop; the last release stops the hub and closes the store. Starting phone access with the web chat off therefore starts a hub and no web chat server, and the other way round.
+- `webchat.runtime.acquire_hub(cfg)` creates the hub and its `ChatStore` on first use, starts it, and counts users. The web chat's runtime and phone access each acquire it at start and release it at stop; the last release stops the hub and closes the store.
 - The web chat's loopback server stays loopback only and has no device tokens. Phone access never opens a route on it, and the phone's routes are served only by `RemoteServer`, behind the checks above and a device token.
 - Phone requests are submitted with the origin `phone` and the source `typed` or `voice`, so the stored turn shows as typed or spoken in every view of the chat.
 - The hub accepts extra change signals (`ChatHub.watch`), so a confirmation appearing or resolving, or reply audio becoming ready, wakes the phone's long poll within half a second.
@@ -107,7 +108,7 @@ Both are written atomically (temporary file, then replace). `DeviceStore` re-rea
 
 Pairing:
 
-1. On the PC, the user opens `Phone Access` from the tray and presses **Pair a phone**, or runs `python -m jarvis.remote pair`. A six-digit code is created, valid for five minutes. Starting a new code replaces the old one.
+1. On the PC, the user opens `Phone Access…` from the tray and presses **Pair a phone**, or runs `python -m jarvis.remote pair`. A six-digit code is created, valid for five minutes. Starting a new code replaces the old one.
 2. On the phone, the user opens the address the dialog shows. The page asks for the code and a device name.
 3. `POST /api/pair` checks the code in constant time. A correct code issues a 256-bit token, stores its hash with the device, and deletes the pairing file, so a code works once. Each wrong code counts; the fifth wrong attempt deletes the code. An expired code is deleted when it is checked.
 4. The phone keeps the token in its browser storage and sends it as `Authorization: Bearer <token>`.
@@ -128,7 +129,7 @@ Static files need no token; they hold no data: `/` and `/index.html`, `/assets/<
 | `POST /api/unpair` | token | | Revokes the calling device |
 | `POST /api/voice` | token | raw audio (`application/octet-stream`) | A spoken request (**Voice**) |
 | `GET /api/audio/<token>` | device token and audio token | | One reply's audio, once (**Voice**) |
-| The chat routes | token | | `GET /api/state`, `/api/models`, `/api/suggestions`, `/api/library`, `/api/search`, `POST /api/projects`, `PATCH`/`DELETE /api/projects/<id>`, `POST /api/chats`, `GET`/`PATCH`/`DELETE /api/chats/<id>`, `POST /api/chats/<id>/open`, `POST /api/chats/<id>/rewind` (with `"speak"` as for `POST /api/chat`), `POST /api/attachments`, `DELETE /api/attachments/<id>`, `GET /api/attachments/support`, `POST /api/model`: exactly as in `webchat/webchat.spec.md` (HTTP API), served by the same `ChatApi` |
+| The chat routes | token | | `GET /api/state`, `/api/models`, `/api/suggestions`, `/api/library`, `/api/search`, `POST /api/projects`, `PATCH`/`DELETE /api/projects/<id>`, `POST /api/chats`, `GET`/`PATCH`/`DELETE /api/chats/<id>`, `POST /api/chats/<id>/open`, `POST /api/chats/<id>/rewind` (with `"speak"` as for `POST /api/chat`), `POST /api/attachments`, `DELETE /api/attachments/<id>`, `GET /api/attachments/support`, `POST /api/model`: served by the same `ChatApi` (see `webchat/webchat.spec.md`, HTTP API). Suggestions are phone only. The phone cannot patch `voice_joins` (404) |
 
 Not served to a phone, answered `404`: `POST /api/clear` (deleting everything is a desktop action), `POST /api/attachments/screenshot` (the screen of the PC is not for a phone to ask for), `GET /api/identity` and the `/api/mic/*` routes (the PC's microphone; a phone records with its own).
 
@@ -143,6 +144,7 @@ A missing or unknown token gets `401`. The page then forgets its token and retur
   "phone": {
     "confirmation": {"id": "...", "tool": "...", "action": "...", "target": "...", "consequence": "...", "expires_in": 41},
     "pc": {"cpu": 12.0, "ram": 41.5},
+    "orb_colour": "blue",
     "quick_actions": ["Pause the music"],
     "allow_confirm": true,
     "voice": {"available": true, "reason": null, "audio": {"7": {"status": "ready", "url": "/api/audio/3f9c..."}}}
@@ -152,6 +154,7 @@ A missing or unknown token gets `401`. The page then forgets its token and retur
 
 - `state` is the assistant state, except that it reads `thinking` while a request from the web chat or a phone is in flight, since text queries do not change the voice state.
 - `confirmation` is present only while a `CONFIRM_DIALOG` request is pending and `remote_access_allow_confirm` is on, otherwise `null`. It names the tool, action, target and consequence so the user knows what they approve.
+- `orb_colour` is a validated choice of blue, grey, violet or emerald. A change wakes the long poll. No other orb settings are sent.
 - `pc` is CPU and memory use in percent, or absent when `psutil` is unavailable.
 - `voice.available` and `voice.reason` say whether a spoken request can work now: reasons `no_https` (the server is plain HTTP), `disabled` (dictation is off in Settings, which the speech model is shared with), `unavailable` (no dictation engine) and `not_ready` (the speech model is still loading).
 - `voice.audio` holds the reply audio of this device's requests that asked for it, keyed by query id: `pending` while it is being synthesised, `ready` with the one-shot `url`, `none` when there is nothing to play (the request failed or was stopped, the reply was empty, no voice could speak it, or the audio has already been fetched). An entry lives as long as its clip (two minutes from when the audio was made), and reads `none` once its clip is gone.
@@ -184,7 +187,7 @@ The phone records with its own microphone, the PC transcribes and speaks. The pa
 - **Upload and wait.** The page sends the audio, shows the transcript as its own message at once, shows that the PC is working (the orb thinking in voice mode, the indicator above the message box otherwise), then fetches the reply audio with its device token and plays it through an `AnalyserNode`.
 - **Barge-in.** While Jarvis speaks to the phone, a tap on the orb or the microphone button stops playback. In conversation mode the page starts listening in that same tap and conversation mode stays on; otherwise the reply simply ends.
 - **Conversation mode.** On in voice mode, off outside it: after Jarvis finishes speaking the page listens again by itself, until silence with no speech, a refusal, an error or a tap that stops a request in flight ends it. While it is on, the microphone stream stays open between turns; turning it off, closing voice mode, leaving the page or backgrounding it releases the microphone.
-- **Orb levels.** While listening the orb follows the phone microphone's level (and so does the small level bar above the message box); while speaking it follows the reply audio's level (`AnalyserNode`); otherwise it uses the synthetic envelope.
+- **Orb levels.** While listening the orb follows the phone microphone's level (and so does the small level bar above the message box); while speaking it follows the reply audio's level (`AnalyserNode`); a missing speaking level falls back to the synthetic envelope. A measured zero means silence.
 
 ## Privacy of audio
 
@@ -198,11 +201,11 @@ These are requirements, not defaults:
 
 ## Transcript
 
-The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, the desktop chat, the web chat and the phone all land in one chat with one history. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
+The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, desktop chat and the phone share one conversation. The desktop can opt out of saving desktop voice exchanges per chat. Phone speech always joins the open chat. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
 
 ## The phone app
 
-The phone app is the web chat's React app built in its `phone` mode (`webchat-ui/`, `npm run build:phone`), so the phone and the desktop share one set of components: thread, tool steps, Edit and Ask again, long chats a page at a time, projects sidebar (in a drawer), model picker, start screen, timestamps, search, attachments and light and dark. Its colours are the HUD palettes generated from `desktop_app/themes.py`; the orb's colours are generated from `ORB_PALETTE` (`webchat-ui/src/generated/orbPalette.ts`), and a test fails when the committed file is stale.
+The phone app is the web chat's React app built in its `phone` mode (`webchat-ui/`, `npm run build:phone`), so the phone and the desktop share one set of components: thread, tool steps, Edit and Ask again, long chats a page at a time, projects sidebar (in a drawer), model and effort menus, timestamps, search, attachments and light and dark. The phone keeps its own greeting, suggestion cards, mark and reply mode switch. Its colours are the HUD palettes generated from `desktop_app/themes.py`; the orb's colours are generated from `ORB_VARIANTS` and the shared orb shader (`webchat-ui/src/generated/orbPalette.ts`), and a test fails when the committed file is stale.
 
 The phone mode lays the page out as a phone chat app, chat first. What it changes:
 
@@ -213,8 +216,8 @@ The phone mode lays the page out as a phone chat app, chat first. What it change
 - **Message box.** The attachment button and, when the PC has quick actions, a lightning button on the left; the microphone button, the voice mode button and Send on the right. The model picker is in the settings sheet.
 - **Dock.** A stack just above the message box, inside the conversation's sticky footer, holds the voice indicator, the confirmation card and the toast. The conversation scrolls behind it, and it never covers the message box or the keyboard.
 - **Microphone button.** One spoken request without voice mode (conversation mode is off outside voice mode). While it works, a small indicator in the dock says what is happening (listening, with a level bar that follows the microphone, sending, working, speaking); a refusal shows there in plain words until the next request or until it is dismissed.
-- **Voice mode.** The voice mode button opens a full-screen modal dialog and starts listening in the same tap, with conversation mode on. It shows the orb large and centred with its state caption (listening, thinking, speaking, and refusals in plain words), the latest thing the owner said and Jarvis's reply as short text under it, a pending confirmation and the toast above its buttons, a **Conversation** switch that turns conversation mode off and on, and a large close button. Tapping the orb talks, ends a recording and sends it, stops a request in flight or interrupts Jarvis speaking, as **The page's voice behaviour** describes. A reply already being read aloud when voice mode opens plays on, and listening follows it. Closing voice mode (the close button or Esc), leaving the page or backgrounding it ends voice mode, stops recording and playback and releases the microphone; a request the PC already took carries on and its reply lands in the chat. Focus moves into the dialog when it opens and returns to the voice mode button when it closes. Voice mode uses the page's theme; the orb keeps its own dark backdrop in both, as on the desktop.
-- **Orb.** A canvas port of the desktop orb (`orb_widget.spec.md`, the sphere of light), shown only in voice mode: the same points, depth, turning, voice-driven surface, thinking band, wake flash, state colours and labels, drawn with additive light. It animates with `requestAnimationFrame` only while the page and the orb are visible and rests at a lower rate when idle, honours reduced motion (a still sphere with the state colour), and reads `offline` with a "can't reach the PC" label when the PC cannot be reached. The point count is lower than on the desktop (3,200) to spare the phone's battery.
+- **Voice mode.** The voice mode button opens a full-screen modal dialog and starts listening in the same tap, with conversation mode on. It shows the orb large and centred with its state caption (listening, thinking, speaking, and refusals in plain words), the latest thing the owner said and Jarvis's reply as short text under it, a pending confirmation and the toast above its buttons, a **Conversation** switch that turns conversation mode off and on, and a large close button. Tapping the orb talks, ends a recording and sends it, stops a request in flight or interrupts Jarvis speaking, as **The page's voice behaviour** describes. A reply already being read aloud when voice mode opens plays on, and listening follows it. Closing voice mode (the close button or Esc), leaving the page or backgrounding it ends voice mode, stops recording and playback and releases the microphone; a request the PC already took carries on and its reply lands in the chat. Focus moves into the dialog when it opens and returns to the voice mode button when it closes. The wordless orb floats over either page theme.
+- **Orb.** Voice mode draws the desktop shader on a transparent WebGL 2 canvas (`orb_widget.spec.md`). The canvas uses the generated shader sources, colours and motion table. The phone follows its own listening and speaking, shows thinking for upload and waiting, and shows error for a failed voice request. Otherwise it follows the PC's state. A PC still starting up shows the startup light. An unreachable PC shows the offline light. The state is available to a screen reader and the action caption stays below the orb. Animation runs only while visible, at about 30 frames a second when active and eight at idle. Offline, muted and reduced motion use still frames. A missing or lost context switches to the software port.
 - **Confirmation card.** When a desktop confirmation is pending, a card in the dock (and in voice mode, while it is open) shows what Jarvis wants to do with **Approve** and **Deny** and a countdown; while the keyboard is up it drops the consequence line to keep the conversation's room. Answering on the phone or on the desktop resolves the same request; whichever comes first wins and the other is closed. It is absent when `remote_access_allow_confirm` is off.
 - **Quick actions.** The buttons from `remote_access_quick_actions`, each sent as a typed request: chips on an empty chat, under the start screen's suggestions, and a bottom sheet behind the lightning button by the message box. There is no permanent row.
 - **Settings sheet.** A bottom sheet behind the header's settings button: who answers and which model (the model picker), light and dark, **Read replies aloud** (an opt-in switch, off by default, remembered in the browser's storage), whether voice can work now and why not, and **Unpair** (forgets the token and revokes the device on the PC).
@@ -227,7 +230,7 @@ The page polls with the long-poll endpoint and backs off (1 s, doubling to 15 s)
 
 ## Desktop dialog
 
-A `Phone Access` tray entry (with a phone line icon) opens a dialog (shared HUD theme, plain text, no emoji) that:
+A `Phone Access…` tray entry (with a phone line icon) opens a dialog (shared HUD theme, plain text, no emoji) that:
 
 - says whether phone access is on and, when it is off, offers **Turn on**, which writes `remote_access_enabled: true` and asks for a restart;
 - lists the addresses to open on the phone: with a certificate configured, `https://<remote_access_tls_host>:<port>/`; otherwise `http://<address>:<port>/` for each private IPv4 address of this PC and its host name, with a note that voice needs HTTPS and the command that sets it up (`python -m jarvis.remote cert`);

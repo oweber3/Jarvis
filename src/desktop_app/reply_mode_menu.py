@@ -13,11 +13,11 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup
 from PyQt6.QtWidgets import QMenu
 
-from desktop_app.themes import apply_theme, line_icon
+from desktop_app.themes import apply_theme, set_menu_icon
 from jarvis.bridge.modes import LABELS, LOCAL, MODES
 
 # Line icons: the PC for local replies, a cloud for the cloud modes.
-_ICONS = {"local": "home", "codex": "cloud", "claude": "cloud"}
+_ICONS = {mode: "home" if mode == LOCAL else "cloud" for mode in MODES}
 
 
 def request_line(mode: str) -> str:
@@ -59,14 +59,14 @@ class ReplyModeMenu(QObject):
         super().__init__(parent)
         self.menu = QMenu()
         apply_theme(self.menu)
-        self.menu.setIcon(line_icon("switch"))
+        set_menu_icon(self.menu, "switch")
         self._group = QActionGroup(self.menu)
         self._group.setExclusive(True)
         self._actions: Dict[str, QAction] = {}
         self._mode = LOCAL
         for mode in MODES:
             action = QAction(self.menu)
-            action.setIcon(line_icon(_ICONS[mode]))
+            set_menu_icon(action, _ICONS[mode])
             action.setCheckable(True)
             action.triggered.connect(lambda _checked=False, m=mode: self._chosen(m))
             self._group.addAction(action)

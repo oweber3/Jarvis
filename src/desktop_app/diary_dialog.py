@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QObject
 from PyQt6.QtGui import QFont
 
-from .themes import apply_theme, divider, eyebrow, set_role
+from .themes import apply_theme, divider, section_label, set_role
 
 # IPC protocol prefix - must match daemon.py
 DIARY_IPC_PREFIX = "__DIARY__:"
@@ -60,9 +60,6 @@ class DiaryUpdateDialog(QDialog):
         layout.setContentsMargins(24, 20, 24, 20)
 
         # Title
-        caption = eyebrow("Jarvis  /  Diary")
-        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(caption)
         title = QLabel("Updating Your Diary")
         title.setObjectName("title")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -83,7 +80,7 @@ class DiaryUpdateDialog(QDialog):
         layout.addWidget(divider())
 
         # Conversations section
-        layout.addWidget(eyebrow("Today's Conversations"))
+        layout.addWidget(section_label("Today's Conversations"))
 
         self.conversations_text = QTextEdit()
         self.conversations_text.setReadOnly(True)
@@ -92,7 +89,7 @@ class DiaryUpdateDialog(QDialog):
         layout.addWidget(self.conversations_text)
 
         # Diary entry section
-        layout.addWidget(eyebrow("Diary Entry"))
+        layout.addWidget(section_label("Diary Entry"))
 
         self.diary_text = QTextEdit()
         self.diary_text.setReadOnly(True)

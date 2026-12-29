@@ -70,6 +70,12 @@ def test_the_chat_address_is_the_loopback_port():
 
 
 class TestDaemonStatusPage:
+    def test_status_page_has_no_decorative_badge_or_logo(self, window):
+        from PyQt6.QtWidgets import QLabel
+        labels = window._notice_page.findChildren(QLabel)
+        assert all(label.pixmap().isNull() for label in labels)
+        assert [label.text() for label in labels] == [window._notice_title.text(), window._notice_body.text()]
+
     @pytest.mark.parametrize("status", ["starting", "stopping", "stopped", "crashed"])
     def test_a_daemon_that_is_not_running_shows_a_status_page_not_the_chat(self, window, status):
         window.set_daemon_status(status)
@@ -232,3 +238,32 @@ def test_the_platform_close_shortcut_hides_the_window_and_keeps_it(window, qapp)
     assert not window.isVisible()
     window.show()
     assert window.isVisible()
+
+
+def test_missing_browser_explains_how_to_retry_and_only_opens_a_verified_page(qapp, monkeypatch):
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
+    verdict = FOREIGN
+    win = WebChatWindow(PORT, "running", view_factory=lambda: None, identity=lambda: "token",
+                        verifier=lambda *_: verdict)
+    try:
+        assert not win._retry_button.isHidden()
+        win._retry_button.click()
+        assert opened == []
+        verdict = JARVIS
+        win._retry_button.click()
+        assert opened == [web_chat_url(PORT)]
+    finally:
+        win.close()
+
+
+def test_a_stopped_daemon_explains_that_chat_needs_listening(window):
+    window.set_daemon_status("stopped")
+    assert "Start Listening" in window.notice_text()
+    assert "chat" in window.notice_text().lower()
+
+
+def test_open_window_uses_actual_port_after_a_restart(window, qapp):
+    window.set_server_port(12349)
+    running(window, qapp)
+    assert window.stub.loaded == [web_chat_url(12349)]

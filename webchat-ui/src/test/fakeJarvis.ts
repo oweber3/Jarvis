@@ -2,7 +2,7 @@
 // long poll (answered at once when something changed, otherwise held until something does), and a scripted
 // reply engine. It keeps the server's rules that the page depends on, nothing more.
 
-import type { Chat, ChatMessage, Library, Notice, Snapshot, ToolStep } from "@/api"
+import type { CloudModel, CloudState, Chat, ChatMessage, Library, Notice, Snapshot, ToolStep } from "@/api"
 
 type Held = { text: string }
 
@@ -30,6 +30,9 @@ export class FakeJarvis {
     { id: "big", name: "Huge 70B", installed: false },
   ]
   currentModel = "gemma"
+  cloud: CloudState | null = null
+  cloudModels: CloudModel[] = []
+  mode = { mode: "local", enabled: ["local"] }
   /** The steps of the request in flight, as the hub serves them. */
   liveSteps: { tool: string; status: string; label: string }[] = []
   chats: Chat[] = []
@@ -63,6 +66,7 @@ export class FakeJarvis {
       last_mode: "",
       last_model: "",
       pinned: false,
+      voice_joins: true,
     }
     this.chats.unshift(chat)
     this.messages.set(id, [])
@@ -139,19 +143,24 @@ export class FakeJarvis {
     const refuse = (status: number, error: string) => json(status, { error })
 
     if (route === "GET /api/poll") return json(200, await this.poll(url, init.signal ?? undefined))
+    if (route === "POST /api/appearance") return json(200, { appearance: body.appearance })
     if (route === "GET /api/library") return json(200, this.library())
     if (route === "GET /api/models")
       return json(200, {
-        mode: { mode: "local", enabled: ["local"] },
+        mode: this.mode,
         current: this.currentModel,
         switchable: true,
         models: this.localModels,
-        cloud: null,
+        cloud: this.cloud && { ...this.cloud, models: this.cloudModels },
       })
     if (route === "POST /api/model") {
       const choice = body as { kind: string; value: string; effort?: string }
       this.modelChoices.push(choice)
+      if (choice.kind === "mode") this.mode = { ...this.mode, mode: choice.value }
       if (choice.kind === "local") this.currentModel = choice.value
+      if (choice.kind === "cloud" && this.cloud) {
+        this.cloud = { ...this.cloud, model: choice.value, effort: choice.effort ?? "" }
+      }
       this.bump()
       return json(200, { ok: true })
     }
@@ -161,7 +170,6 @@ export class FakeJarvis {
         screenshot: { ok: false, reason: "screenshot_unavailable" },
         limits: { max_upload_bytes: 10485760, max_attachments: 4, max_images: 3, max_file_chars: 20000 },
       })
-    if (route === "GET /api/suggestions") return json(200, { cards: [] })
     if (route === "GET /api/mic") return json(200, { available: false, reason: "unavailable", max_seconds: 120 })
     if (route === "POST /api/stop") {
       if (this.held) this.finish(null)
@@ -185,7 +193,11 @@ export class FakeJarvis {
       }
       if (method === "POST" && action === "/rewind")
         return this.rewind(chat, body as { message_id: number; text?: string; newest_id?: number }, json, refuse)
-      if (method === "PATCH") return json(200, { ok: true })
+      if (method === "PATCH") {
+        Object.assign(chat, body)
+        this.bump()
+        return json(200, { ok: true })
+      }
     }
     return refuse(404, "not_found")
   }
@@ -296,9 +308,9 @@ export class FakeJarvis {
       messages,
       notices: [...this.notices],
       live_steps: this.busyQuery ? [...this.liveSteps] : [],
-      mode: { mode: "local", enabled: ["local"] },
+      mode: this.mode,
       model: { current: this.currentModel, switchable: true },
-      cloud: null,
+      cloud: this.cloud,
     } as Snapshot
   }
 }

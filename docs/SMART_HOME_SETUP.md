@@ -47,7 +47,7 @@ In Home Assistant, open **Settings > Voice assistants > Expose** and expose the 
 ## 4. Connect Jarvis
 
 1. In Home Assistant, signed in as an **administrator** (the account you created first is one), click your name (bottom left), open **Security**, and under **Long-lived access tokens** choose **Create token**. Copy it. Home Assistant only tells administrators which devices are exposed, so a token from a non-administrator account does not work.
-2. In Jarvis, open **Settings > Smart Home**, turn it on, enter the Home Assistant address exactly as your browser shows it (for example `http://192.168.1.50:8123`) and paste the token.
+2. In Jarvis, open **Settings > Connections > Smart home**, turn it on, enter the Home Assistant address exactly as your browser shows it (for example `http://192.168.1.50:8123`) and paste the token.
 3. Press **Test connection**. Jarvis shows how many devices it can see.
 
 The token is stored in Windows Credential Manager, never in Jarvis's config file.
@@ -56,8 +56,8 @@ Try "turn on the living room lights" or "what's the temperature in the bedroom".
 
 ## MQTT only
 
-If your devices publish Home Assistant MQTT discovery messages (ESPHome, Tasmota, WLED and Zigbee2MQTT can), Jarvis can use them straight from an MQTT broker such as [Mosquitto](https://mosquitto.org/). In **Settings > Smart Home > MQTT**, enter the broker's address, port and login, then press **Test connection**. If you also run Home Assistant, connect devices through Home Assistant instead; Jarvis hides MQTT copies of devices Home Assistant already has.
+If your devices publish Home Assistant MQTT discovery messages (ESPHome, Tasmota, WLED and Zigbee2MQTT can), Jarvis can use them straight from an MQTT broker such as [Mosquitto](https://mosquitto.org/). In **Settings > Connections > Smart home > MQTT**, enter the broker's address, port and login, then press **Test connection**. If you also run Home Assistant, connect devices through Home Assistant instead; Jarvis hides MQTT copies of devices Home Assistant already has.
 
 ## Safety
 
-Lights, plugs, fans, blinds and scenes change straight away. Jarvis always asks before it unlocks a door, disarms an alarm, opens a garage door or gate, runs a script, or changes more than 10 devices at once. You can make any device always ask in **Settings > Smart Home > Devices**.
+Lights, plugs, fans, blinds and scenes change straight away. Jarvis always asks before it unlocks a door, disarms an alarm, opens a garage door or gate, runs a script, or changes more than 10 devices at once. You can make any device always ask in **Settings > Connections > Smart home > Devices**.

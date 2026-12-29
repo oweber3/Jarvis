@@ -11,6 +11,7 @@ key where it was rather than lose it.
 from __future__ import annotations
 
 import secrets
+import sys
 from typing import Any, List, Optional
 
 from .debug import debug_log
@@ -27,6 +28,12 @@ _CHUNK_CHARS = 1000
 _CHUNK_MARKER = "\x00chunks:"
 
 _backend: Any = None
+
+
+def store_name(platform: Optional[str] = None) -> str:
+    """The system keyring shown in sign-in and secret controls."""
+    return {"win32": "Windows Credential Manager", "darwin": "Keychain"}.get(
+        platform or sys.platform, "the system credential store")
 
 
 def set_backend(backend: Any) -> None:
@@ -55,7 +62,7 @@ def account_key(kind: str, name: str) -> str:
 
 
 def _check(key: str) -> None:
-    if key in SECRET_KEYS or key in DEVICE_SECRET_KEYS:
+    if key in SECRET_KEYS or key in DEVICE_SECRET_KEYS or key == "api.connection":
         return
     kind, _, name = key.partition(":")
     if kind not in ACCOUNT_SECRET_KINDS or not name.strip() or "#" in name:

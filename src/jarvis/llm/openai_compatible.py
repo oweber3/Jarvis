@@ -23,15 +23,22 @@ which backend is active.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
 
+import http.client
 import json
+import threading
+from copy import deepcopy
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterator, List, Optional
+
 import requests
 
 from ..debug import debug_log
 from .errors import is_timeout_error
-from .backend import LLMBackend, ToolsNotSupportedError, strip_nonstandard_message_fields
+from .backend import (
+    ChatEnd, LLMBackend, StreamError, TextDelta, ToolsNotSupportedError, _StreamMessage,
+    _stream_json, strip_nonstandard_message_fields,
+)
 
 
 @dataclass
@@ -103,6 +110,7 @@ class OpenAICompatibleBackend(LLMBackend):
 
     def __init__(self, base_url: str, api_key: Optional[str] = None) -> None:
         self._base_url = base_url.rstrip("/")
+        self._chat_url = f"{self._base_url}/chat/completions"
         self._api_key = api_key or None
 
     @property
@@ -126,6 +134,8 @@ class OpenAICompatibleBackend(LLMBackend):
         thinking: bool = False,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        *,
+        cancel: Optional[threading.Event] = None,
     ) -> Optional[str]:
         # Thinking is a model attribute on this provider; the flag is ignored.
         messages = [
@@ -143,14 +153,7 @@ class OpenAICompatibleBackend(LLMBackend):
             payload["max_tokens"] = max_tokens
 
         try:
-            with requests.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=timeout_sec,
-            ) as resp:
-                resp.raise_for_status()
-                data = resp.json()
+            data = self._post_json(self._chat_url, payload, timeout_sec, cancel)
 
             normalised = _normalise_response(data) if isinstance(data, dict) else None
             if normalised:
@@ -159,12 +162,11 @@ class OpenAICompatibleBackend(LLMBackend):
                     content = msg.get("content")
                     if isinstance(content, str) and content.strip():
                         return content
-                debug_log(
-                    f"OpenAICompatibleBackend.direct: empty content from response keys={list(data.keys())}",
-                    "llm",
-                )
-        except requests.exceptions.Timeout:
-            debug_log(f"OpenAICompatibleBackend.direct: timeout after {timeout_sec}s", "llm")
+                debug_log("OpenAICompatibleBackend.direct: empty content", "llm")
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if cancel is not None:
+                raise
+            debug_log(f"OpenAICompatibleBackend.direct: request failed ({type(exc).__name__})", "llm")
             return None
         except Exception as e:
             # The exception string can embed the full URL (and any query-string
@@ -254,7 +256,9 @@ class OpenAICompatibleBackend(LLMBackend):
             tc_list = msg.get("tool_calls")
             if not isinstance(tc_list, list):
                 continue
-            for tc in tc_list:
+            # Sanitising a message copies just its top level. Keep the caller's tool arguments intact.
+            msg["tool_calls"] = deepcopy(tc_list)
+            for tc in msg["tool_calls"]:
                 func = tc.get("function")
                 if not isinstance(func, dict):
                     continue
@@ -263,15 +267,14 @@ class OpenAICompatibleBackend(LLMBackend):
                     func["arguments"] = json.dumps(args)
         return messages
 
-    def chat(
+    def _chat_payload(
         self,
         chat_model: str,
         messages: List[Dict[str, Any]],
-        timeout_sec: float = 30.0,
-        extra_options: Optional[Dict[str, Any]] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        thinking: bool = False,
-    ) -> Optional[Dict[str, Any]]:
+        extra_options: Optional[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]],
+        thinking: bool,
+    ) -> Dict[str, Any]:
         sanitised = strip_nonstandard_message_fields(messages)
         sanitised = self._encode_tool_call_arguments(sanitised)
         payload: Dict[str, Any] = {
@@ -299,16 +302,56 @@ class OpenAICompatibleBackend(LLMBackend):
                     payload[key] = value
         if tools and isinstance(tools, list) and len(tools) > 0:
             payload["tools"] = tools
+        return payload
+
+    def _read_chat_stream(self, response: http.client.HTTPResponse) -> Iterator[TextDelta | ChatEnd]:
+        message = _StreamMessage()
+        if response.headers.get_content_type() == "application/json":
+            # Some servers honour the request but return a single completion instead of SSE.
+            data = _stream_json(response.read())
+            if not isinstance(data, dict) or data.get("error"):
+                raise StreamError("Invalid chat completion")
+            yield from message.add(_normalise_response(data).get("message"))
+            yield ChatEnd({**data, "message": message.finish()})
+            return
+
+        metadata: Dict[str, Any] = {}
+        choice: Dict[str, Any] = {}
+        for line in response:
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                assembled = message.finish()
+                yield ChatEnd({**metadata, "choices": [{**choice, "message": assembled}], "message": assembled})
+                return
+            chunk = _stream_json(data)
+            if not isinstance(chunk, dict) or chunk.get("error") or not isinstance(chunk.get("choices"), list):
+                raise StreamError("Invalid chat completion")
+            choices = chunk.pop("choices")
+            metadata.update(chunk)
+            for item in choices:
+                if not isinstance(item, dict):
+                    raise StreamError("Invalid completion choice")
+                if item.get("index", 0) != 0:
+                    continue
+                delta = item.pop("delta", {})
+                choice.update(item)
+                yield from message.add(delta)
+
+    def chat(
+        self,
+        chat_model: str,
+        messages: List[Dict[str, Any]],
+        timeout_sec: float = 30.0,
+        extra_options: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        thinking: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        payload = self._chat_payload(chat_model, messages, extra_options, tools, thinking)
 
         try:
-            with requests.post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=timeout_sec,
-            ) as resp:
-                resp.raise_for_status()
-                data = resp.json()
+            data = self._post_json(self._chat_url, payload, timeout_sec)
             if isinstance(data, dict):
                 return _normalise_response(data)
         except requests.exceptions.Timeout:
@@ -354,14 +397,7 @@ class OpenAICompatibleBackend(LLMBackend):
         timeout_sec: float = 15.0,
     ) -> Optional[List[float]]:
         try:
-            resp = requests.post(
-                f"{self._base_url}/embeddings",
-                json={"model": model, "input": text},
-                headers=self._headers(),
-                timeout=timeout_sec,
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            data = self._post_json(f"{self._base_url}/embeddings", {"model": model, "input": text}, timeout_sec)
             arr = data.get("data") if isinstance(data, dict) else None
             if isinstance(arr, list) and arr and isinstance(arr[0], dict):
                 vec = arr[0].get("embedding")

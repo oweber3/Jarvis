@@ -5,22 +5,44 @@ import { MODE_LABELS, MODE_ORDER, MODE_SHORT_LABELS, cloudValue, effortName, loc
 import { cn } from "@/lib/utils"
 import { useJarvis } from "@/useJarvis"
 
-// The pickers in the message box, left to right: who answers (this PC, Codex or Claude), which model of
+// The pickers in the message box, left to right: who answers (this PC, Codex, Claude or API), which model of
 // that one, and for a cloud model that has effort levels, how hard it thinks.
 
-export const ModelPicker: FC = () => (
-  <>
-    <ModeSwitch />
-    <ModelMenu />
-    <EffortMenu />
-  </>
-)
+export const ModelPicker: FC<{ phone?: boolean }> = ({ phone = false }) => {
+  const menus = (
+    <>
+      <ModeSwitch phone={phone} />
+      <ModelMenu />
+      <EffortMenu />
+    </>
+  )
+  return phone ? menus : <div className="chat-pickers">{menus}</div>
+}
 
-const ModeSwitch: FC = () => {
+const ModeSwitch: FC<{ phone: boolean }> = ({ phone }) => {
   const { mode, actions } = useJarvis()
   const active = mode?.mode
   const modes = MODE_ORDER.filter((m) => m === "local" || (mode?.enabled ?? []).includes(m))
   if (!active || modes.length < 2) return null
+
+  if (!phone) {
+    const label = (MODE_SHORT_LABELS[active] ?? active) + (active === "local" ? "" : ", cloud")
+    return (
+      <ChoiceMenu
+        label={`Reply mode: ${label}`}
+        heading="Reply mode"
+        value={active}
+        options={modes.map((id) => ({
+          id,
+          name: MODE_SHORT_LABELS[id] ?? id,
+          icon: id === "local" ? <CpuIcon /> : <CloudIcon />,
+          description: id === "local" ? "Runs on this computer" : "Sends requests to the cloud",
+        }))}
+        onChoose={(id) => void actions.chooseModel(modeValue(id))}
+        trigger={<span>{label}</span>}
+      />
+    )
+  }
 
   return (
     <div role="radiogroup" aria-label="Who answers" className="bg-muted/60 flex items-center gap-0.5 rounded-lg p-0.5">
@@ -68,12 +90,12 @@ const ChoiceMenu: FC<{
   onChoose: (id: string) => void
 }> = ({ label, heading, value, options, trigger, onChoose }) => (
   <DropdownMenu.Root>
-    <DropdownMenu.Trigger aria-label={label} className={cn(TRIGGER, "max-w-56")}>
+    <DropdownMenu.Trigger data-slot="picker" aria-label={label} className={cn(TRIGGER, "max-w-56")}>
       {trigger}
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" aria-hidden />
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
-      <DropdownMenu.Content side="top" align="start" sideOffset={6} className={MENU_CONTENT}>
+      <DropdownMenu.Content data-slot="picker-menu" collisionPadding={import.meta.env.MODE === "phone" ? 0 : 8} side="top" align="start" sideOffset={6} className={MENU_CONTENT}>
         <DropdownMenu.Label className="text-muted-foreground px-2.5 pt-1 pb-1.5 text-xs font-medium">{heading}</DropdownMenu.Label>
         <DropdownMenu.RadioGroup value={value ?? ""} onValueChange={(next) => next !== value && onChoose(next)}>
           {options.map((option) => (
@@ -107,7 +129,7 @@ const ModelMenu: FC = () => {
       const local: Option[] = models.map((m) => ({
         id: localValue(m.id),
         name: m.name,
-        description: m.installed ? "Runs on this PC" : "Not installed",
+        description: m.installed ? "Runs on this computer" : "Not installed",
         icon: <CpuIcon />,
         disabled: !m.installed || !modelState.switchable,
       }))
@@ -115,7 +137,7 @@ const ModelMenu: FC = () => {
         local.unshift({
           id: localValue(modelState.current),
           name: modelState.current,
-          description: "Runs on this PC",
+          description: "Runs on this computer",
           icon: <CpuIcon />,
           disabled: !modelState.switchable,
         })
@@ -125,6 +147,7 @@ const ModelMenu: FC = () => {
     if (!cloud?.ready) return { options: [] as Option[], value: undefined }
     const listed: Option[] = cloudModels.map((m) => ({
       id: cloudValue(m.id),
+      disabled: cloud.mode === "api",
       name: m.name,
       ...(m.description ? { description: m.description } : {}),
       icon: <CloudIcon />,

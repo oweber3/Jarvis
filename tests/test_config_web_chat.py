@@ -1,4 +1,4 @@
-"""Web chat settings: off by default, bounded loopback port."""
+"""Web chat settings: one bounded loopback port."""
 import json
 
 import pytest
@@ -15,13 +15,11 @@ def load(tmp_path, monkeypatch, values=None):
 
 @pytest.mark.unit
 class TestWebChatSettings:
-    def test_the_web_chat_is_off_by_default(self, tmp_path, monkeypatch):
-        assert get_default_config()["web_chat_enabled"] is False
-        assert load(tmp_path, monkeypatch).web_chat_enabled is False
-
-    def test_only_a_real_true_turns_it_on(self, tmp_path, monkeypatch):
-        assert load(tmp_path, monkeypatch, {"web_chat_enabled": True}).web_chat_enabled is True
-        assert load(tmp_path, monkeypatch, {"web_chat_enabled": "yes"}).web_chat_enabled is False
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_old_switch_does_not_affect_loading(self, tmp_path, monkeypatch, enabled):
+        cfg = load(tmp_path, monkeypatch, {"web_chat_enabled": enabled, "web_chat_port": 9888})
+        assert cfg.web_chat_port == 9888
+        assert "web_chat_enabled" not in get_default_config() and not hasattr(cfg, "web_chat_enabled")
 
     def test_the_default_port_loads_unchanged(self, tmp_path, monkeypatch):
         assert load(tmp_path, monkeypatch).web_chat_port == get_default_config()["web_chat_port"]
@@ -43,5 +41,5 @@ class TestWebChatSettings:
         keys = {k for k in get_default_config() if k.startswith("web_chat_")}
         fields = {f.key: f for f in FIELD_METADATA}
         assert keys <= set(fields), sorted(keys - set(fields))
-        assert {fields[k].category for k in keys} == {"extras"}
-        assert "extras" in {key for key, _ in CATEGORIES}
+        assert {fields[k].category for k in keys} == {"general"}
+        assert "general" in {key for key, _ in CATEGORIES}

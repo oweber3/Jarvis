@@ -1,4 +1,4 @@
-"""Background reply path used by the reply engine in a cloud reply mode (``codex`` or ``claude``).
+"""Background reply path used by the reply engine in a cloud reply mode.
 
 Runs after redaction, pending-confirmation handling and the fast-command path, and replaces the
 local planner, router, enrichment and chat loop. Failures are explicit and never fall back to the
@@ -10,12 +10,14 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from ..reply.cancellation import EarlyReply, current_cancel, wait_for_approval
 from ..utils.redact import redact
 from . import runtime
+from .modes import PROVIDERS
 from .settings import BridgeSettings, bridge_settings, share_private_turn
 
 _MESSAGE_CHARS = 1000
-MODE_LABELS = {"codex": "Codex", "claude": "Claude"}
+MODE_LABELS = {mode: provider.short_name for mode, provider in PROVIDERS.items()}
 
 
 def no_images_text(mode: str) -> str:
@@ -65,8 +67,15 @@ def build_desktop_context(cfg: Any, settings: BridgeSettings, origin: str,
     what it acted on in this conversation, each under its sharing switch, with one reference-data note.
 
     The foreground is read only when it is shared and the request was made at the PC. No titles, paths
-    or content: see ``memory/desktop_referents.spec.md``."""
+    or content: see ``memory/desktop_referents.spec.md``.
+
+    A shared speaker's request carries nothing of the desktop: only what it is, what it may ask for and where it
+    stands (``voice_link/voice_link.spec.md``)."""
     from ..memory import desktop_referents as dr
+    from ..tools.request_policy import policy_for, satellite_place
+    policy = policy_for(origin)
+    if policy is not None:
+        return {"shared_speaker_note": policy.instructions, "speaker_place": satellite_place(cfg) or "unknown"}
     desktop: Dict[str, Any] = {}
     if settings.share_foreground_window and origin != "phone":
         foreground = dr.foreground_for_request(read_foreground())
@@ -79,7 +88,7 @@ def build_desktop_context(cfg: Any, settings: BridgeSettings, origin: str,
         from .tools import CLOUD_GATED_TOOLS
         others = dr.others_for_request([
             other for other in dr.live_others(cfg)
-            if other.tool not in CLOUD_GATED_TOOLS or CLOUD_GATED_TOOLS[other.tool].shared(cfg)])
+            if other.tool not in CLOUD_GATED_TOOLS or other.tool in settings.shared_private_sources])
         if windows:
             desktop["desktop_referents"] = windows
         if others:
@@ -102,7 +111,7 @@ def run_bridge_reply(mode: str, db: Any, cfg: Any, tts: Any, redacted: str, dial
                      language: Optional[str], quiet: bool, deliver: Callable[..., str],
                      origin: Optional[str] = None,
                      read_foreground: Callable[[], Any] = lambda: None,
-                     attachments: tuple = ()) -> Optional[str]:
+                     attachments: tuple = (), voice=None) -> Optional[str]:
     """Hand ``redacted`` to the running bridge of ``mode`` and deliver the validated result once.
 
     ``attachments`` go to the bridge with the request, never into the dialogue; a bridge that takes no
@@ -118,21 +127,32 @@ def run_bridge_reply(mode: str, db: Any, cfg: Any, tts: Any, redacted: str, dial
     settings = bridge_settings(cfg, mode)
     origin = origin or ("chat" if quiet else "voice")
     dialogue, shared_private = _shared_dialogue(dialogue_memory, settings)
-    outcome = service.run_request(
-        redacted, dialogue,
-        origin, language, db, quiet,
-        desktop=build_desktop_context(cfg, settings, origin, read_foreground), **extra,
-    )
-    debug_log(f"{mode} request outcome: {outcome.kind}" + (f" ({outcome.reason})" if outcome.reason else ""),
-              "bridge")
-    if outcome.kind == "cancelled" or not (outcome.text or "").strip():
-        return None
+    desktop = build_desktop_context(cfg, settings, origin, read_foreground)
+    cancel = current_cancel()
+    if isinstance(cancel, EarlyReply) and not (
+        cancel.mode == mode and origin == "voice"
+        and getattr(cfg, "early_cloud_requests", False) is True
+    ):
+        wait_for_approval()
     if shared_private:
         # A reply built on shared private data is as private as the turn that read it
         # (memory/activity_log.spec.md): out of the diary and the console log.
         from ..memory.activity_log import mark_turn_private
         mark_turn_private(*shared_private)
         debug_log("shared dialogue held private data; reply kept private", "bridge")
+    if voice is not None:
+        extra["voice"] = voice
+    outcome = service.run_request(redacted, dialogue, origin, language, db, quiet, desktop=desktop, **extra)
+    debug_log(f"{mode} request outcome: {outcome.kind}" + (f" ({outcome.reason})" if outcome.reason else ""),
+              "bridge")
+    if outcome.kind == "cancelled":
+        if voice is not None and voice.begun:
+            raise RequestCancelled()
+        return None
+    if voice is not None and voice.begun and outcome.kind != "reply":
+        return voice.broke_off()
+    if not (outcome.text or "").strip():
+        return None
     try:
         return deliver(outcome.text, redacted, cfg, tts, dialogue_memory, quiet)
     except RequestCancelled:

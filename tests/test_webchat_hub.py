@@ -11,6 +11,7 @@ import pytest
 import dialogue_clock
 from fake_webchat_backend import FakeWebChatBackend
 from jarvis.memory.chat_store import ANY_PROJECT, ChatStore
+from jarvis.tools.step_log import StepLog
 from jarvis.webchat.hub import DEFAULT_CHAT_TITLE, ChatHub
 
 
@@ -183,6 +184,39 @@ class TestRewind:
                                            ("assistant", "A fresh answer.", "typed")]
         assert [m["content"] for m in backend.memory.all_messages()] == [
             "first question", "Done.", "second question, reworded", "A fresh answer."]
+
+    def test_ask_again_after_unsaved_speech_keeps_live_context_and_only_saves_the_typed_exchange(self, hub, backend, store):
+        chat = open_id(store)
+        hub.set_voice_joins(chat, False)
+        backend.speak("spoken", "voice reply")
+        hub.submit("follow up")
+        first, last = store.messages(chat)
+        backend.reply_text = "fresh reply"
+        assert hub.rewind(chat, first.id, newest_id=last.id).status == "accepted"
+        assert [m.content for m in store.messages(chat)] == ["follow up", "fresh reply"]
+        assert [m["content"] for m in backend.memory.all_messages()] == [
+            "spoken", "voice reply", "follow up", "fresh reply"]
+
+    def test_unsaved_voice_does_not_lend_its_steps_to_the_next_reply(self, backend, store):
+        steps = StepLog()
+        hub = ChatHub(backend, store, steps=steps)
+        hub.sync()
+        chat = open_id(store)
+        hub.set_voice_joins(chat, False)
+        steps.record("systemVolume", "done", "Set volume")
+        backend.speak("volume please", "done")
+        hub.submit("typed")
+        assert not store.messages(chat)[-1].steps
+
+    def test_voice_preference_is_applied_to_a_whole_exchange(self, hub, backend, store):
+        chat = open_id(store)
+        hub.set_voice_joins(chat, False)
+        backend.memory.add_message("user", "spoken")
+        hub.sync()
+        hub.set_voice_joins(chat, True)
+        backend.memory.add_message("assistant", "voice reply")
+        hub.sync()
+        assert store.messages(chat) == []
 
     def test_regenerating_asks_the_same_words_again(self, hub, backend, store):
         chat, ids = self.two_exchanges(hub, store)

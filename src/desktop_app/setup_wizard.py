@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from jarvis.credentials import store_name
 from jarvis.config import SUPPORTED_CHAT_MODELS, DEFAULT_CHAT_MODEL, DEFAULT_FAST_MODEL
 from jarvis.utils.vram import (
     detect_total_vram_mb,
@@ -335,7 +336,7 @@ def should_show_setup_wizard(force_server_check: bool = False) -> bool:
     """
     # An OpenAI-compatible user has opted out of the local Ollama stack,
     # so the Ollama-centric prerequisites don't apply — never auto-show.
-    # (The wizard can still be opened manually from the tray to switch back.)
+    # (The wizard is available under Help in the tray to switch back.)
     try:
         cfg = load_settings()
         if getattr(cfg, "llm_provider", "ollama") == "openai_compatible":
@@ -395,7 +396,7 @@ try:
     from PyQt6.QtGui import QFont, QColor, QPalette, QPixmap, QPainter
 
     from desktop_app.qt_worker import KeepAliveWorker
-    from desktop_app.themes import line_icon, link, set_role, set_state, themed_stylesheet
+    from desktop_app.themes import line_icon, link, set_role, set_state, apply_theme
     from desktop_app.mcp_catalogue import get_wizard_entries, MCPEntry
     from desktop_app import node_setup
 
@@ -529,9 +530,6 @@ class ScrollableWizardPage(QWizardPage):
         header = QHBoxLayout()
         if has_scroll and layout.contentsMargins().left() == 0:
             header.setContentsMargins(28, 20, 28, 0)
-        brand = QLabel("J A R V I S   /   SETUP")
-        brand.setObjectName("setupBrand")
-        header.addWidget(brand)
         header.addStretch()
         for index, name in enumerate(("Voice", "Intelligence", "Capabilities", "Ready")):
             label = QLabel(f"{index + 1:02}  {name}")
@@ -656,7 +654,7 @@ class SetupWizard(QWizard):
 
     def _apply_theme(self):
         """Apply the shared Jarvis theme with SVG indicator icons."""
-        self.setStyleSheet(themed_stylesheet())
+        apply_theme(self)
 
 
 class WelcomePage(ScrollableWizardPage):
@@ -673,7 +671,7 @@ class WelcomePage(ScrollableWizardPage):
         # Header
         header_layout = QVBoxLayout()
 
-        title = QLabel("Check Ollama on this PC")
+        title = QLabel("Check Ollama on this computer")
         title.setObjectName("title")
         header_layout.addWidget(title)
 
@@ -897,7 +895,7 @@ class ProviderChoicePage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Pick what runs Jarvis's language models: Ollama on this PC, or a "
+            "Pick what runs Jarvis's language models: Ollama on this computer, or a "
             "model server you already use. Either way they stay on hardware you "
             "control. You choose the models themselves on a later step."
         )
@@ -1652,7 +1650,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         self._api_key_input.setText("")
         if credentials.has_secret("llm_api_key"):
             self._api_key_input.setPlaceholderText(
-                "stored in Windows Credential Manager; type a new key to replace it")
+                f"Stored in {store_name()}. Type a new key to replace it.")
         self._chat_model_combo.setCurrentText(str(config.get("llm_chat_model", "") or ""))
         self._embed_model_combo.setCurrentText(str(config.get("embedding_model", "") or ""))
         saved_fast = str(config.get("fast_model", "") or "")
@@ -1738,7 +1736,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             from jarvis import credentials
             if api_key and not credentials.set_secret("llm_api_key", api_key):
                 QMessageBox.warning(self, "Credential store",
-                                    "The API key could not be saved to Windows Credential Manager.")
+                                    f"The API key could not be saved to {store_name()}.")
             credentials.drop_stored_plaintext(config, "llm_api_key")
 
             # Embeddings: when the server can't embed and the user opted for the
@@ -2405,7 +2403,7 @@ class ModelsPage(ScrollableWizardPage):
         cv = required_vram_mb(self._chat_model) or 0
         if self._linked or self._fast_model == self._chat_model:
             total = cv + overhead
-            detail = f"(chat {cv // 1024} GB + embed+whisper {overhead // 1024} GB — shared VRAM)"
+            detail = f"(chat {cv // 1024} GB + embed+whisper {overhead // 1024} GB, shared VRAM)"
         else:
             total = fv + cv + overhead
             detail = (f"(fast {fv // 1024} GB + chat {cv // 1024} GB "
@@ -2592,46 +2590,6 @@ class ModelsPage(ScrollableWizardPage):
         return super().nextId()
 
 
-def _is_faster_whisper_turbo_supported() -> bool:
-    """Check if the installed faster-whisper supports the large-v3-turbo model."""
-    try:
-        import faster_whisper
-        from packaging.version import Version
-        return Version(faster_whisper.__version__) >= Version("1.1.0")
-    except Exception:
-        return False
-
-
-def _get_effective_whisper_backend(
-    apple_silicon: bool,
-    backend_preference: Optional[str] = None,
-) -> str:
-    """Resolve the Whisper backend the listener will use.
-
-    MLX is only usable on Apple Silicon when its import succeeds.  An
-    explicit faster-whisper preference disables MLX, while an explicit MLX
-    preference falls back to faster-whisper when MLX is unavailable.  Keep
-    this resolution in sync with ``VoiceListener._determine_whisper_backend``
-    so the wizard never offers a model the listener cannot load.
-    """
-    if backend_preference is None:
-        try:
-            cfg = load_settings()
-            backend_preference = getattr(cfg, "whisper_backend", "auto")
-        except Exception:
-            backend_preference = "auto"
-
-    backend_preference = str(backend_preference or "auto").lower()
-    if backend_preference not in ("auto", "mlx", "faster-whisper"):
-        backend_preference = "auto"
-
-    if backend_preference == "faster-whisper":
-        return "faster-whisper"
-
-    mlx_available = apple_silicon and check_mlx_whisper_installed()
-    return "mlx" if mlx_available else "faster-whisper"
-
-
 class _SliderScale(QWidget):
     """A row of labels, each centred on one stop of a horizontal slider.
 
@@ -2736,7 +2694,7 @@ class WhisperSetupPage(ScrollableWizardPage):
         ("base", "Base", "~140MB", "~1GB VRAM", "Fast, decent accuracy"),
         ("small", "Small", "~465MB", "~2GB VRAM", "Good balance of speed and accuracy"),
         ("medium", "Medium", "~1.5GB", "~5GB VRAM", "Best balance (Recommended)"),
-        ("large-v3-turbo", "Large V3 Turbo", "~1.5GB", "~6GB VRAM", "Best accuracy, needs more VRAM"),
+        ("large-v3-turbo", "Turbo", "~1.5GB", "~6GB VRAM", "Large v3 Turbo recognises speech quickly and needs more memory"),
     ]
 
     # English-only models - optimised for English, slightly better accuracy
@@ -2956,17 +2914,8 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._worker: Optional[CommandWorker] = None
 
     def _get_current_model_options(self) -> list:
-        """Get the model options list based on current language mode.
-
-        Filters out large-v3-turbo unless the effective Whisper backend can
-        load it.  MLX supports turbo on Apple Silicon; faster-whisper needs a
-        version that includes the model.
-        """
-        options = self.WHISPER_MODEL_OPTIONS_EN if self._is_english_only else self.WHISPER_MODEL_OPTIONS
-        backend = _get_effective_whisper_backend(self._is_apple_silicon)
-        if backend != "mlx" and not _is_faster_whisper_turbo_supported():
-            options = [opt for opt in options if opt[0] != "large-v3-turbo"]
-        return options
+        """Turbo is multilingual on both Whisper backends."""
+        return self.WHISPER_MODEL_OPTIONS_EN if self._is_english_only else self.WHISPER_MODEL_OPTIONS
 
     def _on_language_changed(self, is_english: bool):
         """Handle language mode change."""
@@ -3004,8 +2953,6 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._name_scale.set_texts([name for _, name, _, _, _ in options])
         self._size_scale.set_texts([f"{size}\n{vram}" for _, _, size, vram, _ in options])
 
-        # Find best matching position for current selection. If a stale turbo
-        # selection was filtered out, use the same medium fallback as startup.
         model_ids = [m[0] for m in options]
         current_base = self._selected_whisper_model.replace(".en", "")
 
@@ -3019,8 +2966,6 @@ class WhisperSetupPage(ScrollableWizardPage):
             slider_pos = model_ids.index(target)
         elif current_base == "large-v3-turbo" and "medium.en" in model_ids:
             slider_pos = model_ids.index("medium.en")
-        elif current_base == "large-v3-turbo" and "medium" in model_ids:
-            slider_pos = model_ids.index("medium")
         elif "tiny.en" in model_ids:
             slider_pos = model_ids.index("tiny.en")
         elif "tiny" in model_ids:
@@ -3237,9 +3182,6 @@ class WhisperSetupPage(ScrollableWizardPage):
 
         if success:
             self._refresh_mlx_status()
-            # MLX may have been installed while this page was open. Rebuild
-            # the choices so large-v3-turbo becomes selectable immediately.
-            self._rebuild_slider_ui()
         else:
             self.status_label.setText(f"Failed to install MLX Whisper: {message}")
             set_role(self.status_label, "status-error")
@@ -3609,7 +3551,7 @@ class CloudModesPage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Jarvis answers on this PC and works fully offline. If you use Claude or ChatGPT, "
+            "Jarvis answers on this computer and works fully offline. If you use Claude or ChatGPT, "
             "you can also allow Jarvis to hand requests to them. Leave both off to keep "
             "everything local."
         )
@@ -3657,7 +3599,8 @@ class CloudModesPage(ScrollableWizardPage):
         note = QLabel(
             "Allowing a mode does not switch to it: Jarvis starts in local mode. Say \"use Claude\" "
             "or \"use ChatGPT\", or choose a mode from the tray, when you want one. You can change "
-            "this later in Settings."
+            "this later in Settings. For a separately billed model API, use Settings > Assistant > Custom API. "
+            "In API mode requests, shared context and tool results go to your chosen provider."
         )
         note.setWordWrap(True)
         set_role(note, "muted")
@@ -3968,7 +3911,7 @@ class MCPPage(ScrollableWizardPage):
 
         layout.addSpacing(8)
 
-        # Node.js note: only while a ticked server needs Node.js and this PC has none
+        # Node.js note: only while a ticked server needs Node.js and this computer has none
         self._node_ok = True
         self._node_worker: Optional[CommandWorker] = None
         self._node_box = QWidget()
@@ -4049,7 +3992,7 @@ class MCPPage(ScrollableWizardPage):
 
         # Tip about more MCPs in settings
         tip = QLabel(
-            "Many more MCP servers are available in <b>Settings → MCP Servers</b>, "
+            "Many more MCP servers are available in <b>Settings → Connections → Tool servers (MCP)</b>, "
             "including GitHub, Slack, Spotify, and custom servers."
         )
         tip.setWordWrap(True)
@@ -4080,7 +4023,7 @@ class MCPPage(ScrollableWizardPage):
         else:
             how = (f"{link(node_setup.NODE_DOWNLOAD_URL, 'Download Node.js')}, install it, "
                    "then press Check again.")
-        self._node_note.setText(f"{listed} {need} Node.js, which this PC does not have yet. {how}")
+        self._node_note.setText(f"{listed} {need} Node.js, which this computer does not have yet. {how}")
         self._install_node_btn.setVisible(can_install)
         self._install_node_btn.setEnabled(not installing)
         self._recheck_node_btn.setEnabled(not installing)
@@ -4203,9 +4146,8 @@ class SearchProvidersPage(ScrollableWizardPage):
         layout.addWidget(title)
 
         subtitle = QLabel(
-            "Jarvis uses DuckDuckGo for web search. When DuckDuckGo blocks a "
-            "request or has nothing useful, these optional fallbacks keep "
-            "answers flowing — all off by default except Wikipedia."
+            "If DuckDuckGo blocks a search or finds nothing useful, Jarvis can send "
+            "the search to these services. Only Wikipedia is on by default."
         )
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)
@@ -4240,7 +4182,7 @@ class SearchProvidersPage(ScrollableWizardPage):
         self._brave_input.setEchoMode(QLineEdit.EchoMode.Password)
         if self._brave_key_stored():
             self._brave_input.setPlaceholderText(
-                "Stored in Windows Credential Manager; type a new key to replace it")
+                f"Stored in {store_name()}. Type a new key to replace it.")
         brave_layout.addWidget(self._brave_input)
 
         layout.addWidget(brave_card)
@@ -4320,7 +4262,7 @@ class SearchProvidersPage(ScrollableWizardPage):
             brave_key = (self._brave_input.text() or "").strip()
             if brave_key and not credentials.set_secret("brave_search_api_key", brave_key):
                 QMessageBox.warning(self, "Credential store",
-                                    "The Brave key could not be saved to Windows Credential Manager.")
+                                    f"The Brave key could not be saved to {store_name()}.")
             credentials.drop_stored_plaintext(config, "brave_search_api_key")
 
             wiki_on = bool(self._wiki_check.isChecked())
@@ -4397,13 +4339,13 @@ class CompletePage(ScrollableWizardPage):
             "• After Jarvis replies, speak your follow-up; no need to repeat the wake word\n"
             "• Jarvis will appear in your system tray (menu bar on macOS)\n"
             "• Right-click the tray icon to access settings and controls\n"
-            "• View logs by clicking 'View Logs' in the tray menu"
+            "• Open Help > Logs in the tray menu to see startup details"
         )
         tips.setWordWrap(True)
         card_layout.addWidget(tips)
 
         # Memory viewer tip with special styling
-        brain_tip = QLabel("Peek inside Jarvis's brain: open the Memory Viewer to see what he remembers")
+        brain_tip = QLabel("Open History > Memory in the tray menu to see what Jarvis remembers")
         brain_tip.setWordWrap(True)
         brain_tip.setObjectName("tip")
         card_layout.addWidget(brain_tip)

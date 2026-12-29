@@ -39,10 +39,11 @@ def services():
 @pytest.fixture
 def allowed(mock_config, services):
     """Start in local mode with Codex and Claude allowed; returns the configuration."""
-    def start(codex=True, claude=True, mode="local"):
+    def start(codex=True, claude=True, mode="local", api=False):
         mock_config.reply_mode = mode
         mock_config.codex_enabled = codex
         mock_config.claude_enabled = claude
+        mock_config.api_enabled = api
         configure_reply_mode_tool(mock_config)
 
         def factory(name):
@@ -51,7 +52,7 @@ def allowed(mock_config, services):
                 return services[name]
             return build
 
-        modes.start(mock_config, factories={"codex": factory("codex"), "claude": factory("claude")},
+        modes.start(mock_config, factories={"codex": factory("codex"), "claude": factory("claude"), "api": factory("api")},
                     save=lambda values: True)
         return mock_config
     return start
@@ -130,6 +131,18 @@ class TestFastPath:
 
 @pytest.mark.unit
 class TestSwitchingThroughTheEngine:
+    def test_only_api_allowed_switches_locally_and_goes_back(self, allowed, services, db, dialogue_memory):
+        from jarvis.reply import engine
+        cfg = allowed(codex=False, claude=False, api=True)
+
+        def ask(text):
+            return engine.run_reply_engine(db, cfg, None, text, dialogue_memory, quiet=True)
+
+        assert "provider" in ask("use API mode")
+        assert ask("tell me about black holes") == "api answered"
+        assert "this PC" in ask("go local")
+        assert services["api"].requests == ["tell me about black holes"]
+
     def test_use_claude_then_the_next_request_goes_to_claude(self, allowed, services, db, dialogue_memory):
         from jarvis.reply import engine
         cfg = allowed()

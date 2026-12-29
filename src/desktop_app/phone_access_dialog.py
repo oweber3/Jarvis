@@ -28,7 +28,7 @@ from jarvis.remote.pairing import DeviceStore
 from jarvis.remote.runtime import devices_directory, phone_links
 from jarvis.remote.tls import tls_config
 
-from .themes import apply_theme, divider, eyebrow, hud_heading, set_role
+from .themes import apply_theme, divider, section_label, window_heading, set_role
 
 
 @dataclass
@@ -87,7 +87,7 @@ class PhoneAccessDialog(QDialog):
         layout.setSpacing(12)
         layout.setContentsMargins(24, 20, 24, 20)
 
-        heading, _, _ = hud_heading("Remote", "Phone Access")
+        heading, _, _ = window_heading("Phone Access")
         layout.addWidget(heading)
         layout.addWidget(divider())
 
@@ -102,13 +102,13 @@ class PhoneAccessDialog(QDialog):
         links = self._card()
         links_layout = QVBoxLayout(links)
         links_layout.setContentsMargins(14, 12, 14, 12)
-        links_layout.addWidget(eyebrow("Open one of these in your phone's browser"))
+        links_layout.addWidget(section_label("Open one of these in your phone's browser"))
         self.links_label = _plain("", selectable=True)
         self.links_label.setObjectName("link")
         links_layout.addWidget(self.links_label)
         links_layout.addWidget(_plain("The phone must be on your home network or your VPN (such as Tailscale).",
                                       muted=True))
-        self.https_hint = _plain("Talking to Jarvis from the phone needs HTTPS. In a terminal on this PC run "
+        self.https_hint = _plain("Talking to Jarvis from the phone needs HTTPS. In a terminal on this computer run "
                                  "python -m jarvis.remote cert --local (home Wi-Fi) or "
                                  "python -m jarvis.remote cert (Tailscale).", muted=True, selectable=True)
         links_layout.addWidget(self.https_hint)
@@ -136,7 +136,7 @@ class PhoneAccessDialog(QDialog):
         pairing_layout.addWidget(self.code_hint)
         layout.addWidget(pairing)
 
-        layout.addWidget(eyebrow("Paired phones"))
+        layout.addWidget(section_label("Paired phones"))
         self.devices_box = QVBoxLayout()
         self.devices_box.setSpacing(8)
         layout.addLayout(self.devices_box)
@@ -215,7 +215,7 @@ class PhoneAccessDialog(QDialog):
             set_role(self.status_label, "status-success")
             debug_log("phone access turned on from the tray", "desktop")
         else:
-            self.status_label.setText("The setting could not be saved. Try Settings > Extras > Phone access.")
+            self.status_label.setText("The setting could not be saved. Try Settings > Connections > Phone access.")
             set_role(self.status_label, "status-warning")
 
     def start_pairing(self) -> None:

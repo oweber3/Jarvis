@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..debug import debug_log
+from ..tools.request_policy import current_policy
 from ..utils.redact import redact
 
 # Returns facts about the launched window ({"hwnd", "process", "monitor"}) or None when unknown.
@@ -246,7 +247,10 @@ def _max_age(cfg: Any) -> float:
 
 
 def live_referents(cfg: Any) -> List[DesktopReferent]:
-    """Window referents young enough to belong to the current conversation (the dialogue memory window)."""
+    """Window referents young enough to belong to the current conversation (the dialogue memory window).
+    A shared speaker's request is another conversation and gets none."""
+    if current_policy() is not None:
+        return []
     try:
         return _store.recent(max_age_sec=_max_age(cfg))
     except Exception as exc:  # noqa: BLE001 - context is optional, never fatal to a reply
@@ -255,7 +259,9 @@ def live_referents(cfg: Any) -> List[DesktopReferent]:
 
 
 def live_others(cfg: Any) -> List[OtherReferent]:
-    """Device, media and clipboard referents of the current conversation."""
+    """Device, media and clipboard referents of the current conversation (none for a shared speaker)."""
+    if current_policy() is not None:
+        return []
     try:
         return _store.others(max_age_sec=_max_age(cfg))
     except Exception as exc:  # noqa: BLE001 - context is optional, never fatal to a reply

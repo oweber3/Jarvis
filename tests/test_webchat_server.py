@@ -439,30 +439,34 @@ class TestPolling:
         assert call(parts, "GET", "/api/poll?rev=abc&after=xyz")[0] == 200
 
 
-class TestSuggestionsEndpoint:
-    def test_returns_cards_built_from_the_backend_sources(self, parts):
-        parts.backend.suggestion_data = {"routines": ["morning"], "workspaces": ["study"], "workspaces_available": True}
-        status, data, response = call(parts, "GET", "/api/suggestions")
-        assert status == 200 and response.getheader("Cache-Control") == "no-store"
-        assert [c["kind"] for c in data["cards"]][:2] == ["routine", "workspace"]
-        assert data["cards"][0]["action"] == "send" and "morning" in data["cards"][0]["text"]
+class TestChatPreferences:
+    def test_suggestions_are_only_served_to_the_phone(self, parts):
+        assert call(parts, "GET", "/api/suggestions")[0] == 404
 
-    def test_nothing_configured_still_offers_examples(self, parts):
-        status, data, _ = call(parts, "GET", "/api/suggestions")
-        assert status == 200 and data["cards"] and {c["kind"] for c in data["cards"]} == {"example"}
+    def test_voice_preference_belongs_to_one_chat_and_only_affects_new_desktop_speech(self, parts):
+        hub = parts.hub
+        chat = hub.new_chat().chat
+        path = f"/api/chats/{chat.id}"
+        parts.backend.speak("before", "saved")
+        assert call(parts, "PATCH", path, {"voice_joins": False})[0] == 200
+        parts.backend.speak("desktop", "spoken")
+        hub.sync()
+        hub.submit("typed")
+        hub.submit("phone", origin="phone", source="voice")
+        page = call(parts, "GET", path)[1]
+        assert page["chat"]["voice_joins"] is False
+        assert [m["text"] for m in page["messages"]] == ["before", "saved", "typed", "Done.", "phone", "Done."]
+        assert hub.new_chat().chat.voice_joins
+        hub.open_chat(chat.id)
+        assert not hub.snapshot(0)["chat"]["voice_joins"]
+        assert call(parts, "PATCH", path, {"voice_joins": True})[0] == 200
+        parts.backend.speak("after", "saved again")
+        hub.sync()
+        assert call(parts, "GET", path)[1]["messages"][-1]["text"] == "saved again"
 
-    def test_a_foreign_host_is_refused(self, parts):
-        status, _, _ = call(parts, "GET", "/api/suggestions", headers={"Host": "evil.example"})
-        assert status == 403
-
-    def test_only_get_is_allowed(self, parts):
-        status, _, _ = call(parts, "POST", "/api/suggestions", body={})
-        assert status == 404
-
-    def test_a_failing_backend_gives_examples_not_an_error(self, parts):
-        parts.backend.suggestion_data = RuntimeError("boom")
-        status, data, _ = call(parts, "GET", "/api/suggestions")
-        assert status == 200 and {c["kind"] for c in data["cards"]} == {"example"}
+    def test_voice_setting_requires_a_boolean(self, parts):
+        chat = parts.hub.new_chat().chat
+        assert call(parts, "PATCH", f"/api/chats/{chat.id}", {"voice_joins": "no"})[0] == 400
 
 
 class TestPinAndSearch:
@@ -507,3 +511,47 @@ class TestPinAndSearch:
     def test_search_is_guarded_like_every_route(self, parts):
         status, _, _ = call(parts, "GET", "/api/search?q=x", headers={"Host": "evil.example"})
         assert status == 403
+
+
+def test_desktop_appearance_is_prepared_before_render_and_only_this_preference_can_be_changed(parts):
+    import re
+    from jarvis.config import read_config_file, update_config_values
+    page = parts.server.settings.static_dir / "index.html"
+    page.write_text('<html lang="en"><head><title>Jarvis Chat</title></head></html>')
+    assert update_config_values({"appearance": "light", "future": 7})
+    html = call(parts, "GET", "/")[1].decode()
+    assert 'data-appearance="light"' in html
+    key = re.search(r'data-page-key="([a-f0-9]+)"', html)[1]
+    assert parts.server.identity_token not in html
+    origin = {"Origin": f"http://127.0.0.1:{parts.server.port}"}
+    edit = {"page": key, "appearance": "system", "previous": "light"}
+    for bad in (None, {"Origin": "http://localhost:1234"}, {"Origin": "null"}):
+        assert call(parts, "POST", "/api/appearance", edit, bad)[0] == 403
+    assert call(parts, "POST", "/api/appearance", {**edit, "page": "bad"}, origin)[0] == 403
+    for invalid in ({"codex_enabled": True}, {"appearance": "day"}, {"appearance": True}):
+        assert call(parts, "POST", "/api/appearance", {**edit, **invalid}, origin)[0] == 400
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 200
+    assert call(parts, "GET", "/api/appearance")[1] == {"appearance": "system"}
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 409
+    assert read_config_file()["future"] == 7 and "codex_enabled" not in read_config_file()
+    assert update_config_values({"appearance": "dark"})
+    assert call(parts, "GET", "/api/appearance")[1] == {"appearance": "dark"}
+    assert "appearance" not in read_config_file()
+    assert b'data-appearance="dark"' in call(parts, "GET", "/")[1]
+
+
+def test_browser_import_is_only_offered_before_a_desktop_choice(parts):
+    import re
+    from jarvis.config import read_config_file, update_config_values
+    page = parts.server.settings.static_dir / "index.html"
+    page.write_text('<html lang="en"></html>')
+    html = call(parts, "GET", "/")[1].decode()
+    assert 'data-appearance="unset"' in html
+    key = re.search(r'data-page-key="([a-f0-9]+)"', html)[1]
+    origin = {"Origin": f"http://127.0.0.1:{parts.server.port}"}
+    edit = {"page": key, "appearance": "light", "previous": "unset"}
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 200
+    assert read_config_file()["appearance"] == "light"
+    assert update_config_values({"appearance": "dark"})
+    assert call(parts, "POST", "/api/appearance", edit, origin)[0] == 409
+    assert call(parts, "GET", "/api/appearance")[1]["appearance"] == "dark"

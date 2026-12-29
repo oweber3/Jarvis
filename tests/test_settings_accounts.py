@@ -1,4 +1,4 @@
-"""Settings > Calendar & Email: the account list, the sign-in buttons, the add dialogs and how the page fits the
+"""Settings > Connections > Calendar and email: the account list, the sign-in buttons, the add dialogs and how the page fits the
 settings window and the restart offer. Qt widgets run offscreen; the account store is a stub, except in the
 window test, which uses the real store against a loopback calendar server."""
 import json
@@ -206,46 +206,41 @@ def test_the_window_lists_the_page_and_follows_an_added_calendar(qapp, tmp_path,
     monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: cfg)
     monkeypatch.setattr("desktop_app.settings_window.QMessageBox.information", lambda *a, **k: None)
     from desktop_app.settings_window import SettingsWindow
-    win = SettingsWindow()
+    win = SettingsWindow(running=True)
     try:
-        assert "Calendar & Email" in win.visible_pages()
-        assert not win.accounts_changed and not win._widgets["calendar_enabled"].isChecked()
+        assert "Connections" in win.visible_pages()
+        assert win.notice.isHidden() and not win._widgets["calendar_enabled"].isChecked()
         server = FakeIcsServer("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n")
         try:
             page = win.accounts_page
             page._finish(page._store.add_ics("Uni", server.url), changed=True)
         finally:
             server.stop()
-        assert win.accounts_changed and win._widgets["calendar_enabled"].isChecked()
-        assert win.is_field_shown("calendar_share_with_cloud")
-        win._on_save()
+        assert not win.notice.isHidden() and win._widgets["calendar_enabled"].isChecked()
+        assert win.is_field_shown("codex_share_calendar")
         saved = json.loads(cfg.read_text(encoding="utf-8"))
         assert saved["calendar_sources"] == [{"name": "Uni", "type": "ics"}] and saved["calendar_enabled"] is True
     finally:
         win.close()
 
 
-def test_closing_settings_after_adding_an_account_offers_a_restart_even_when_cancelled(qapp, monkeypatch):
-    import desktop_app.settings_window as settings_window
-    from PyQt6.QtWidgets import QDialog, QMessageBox
+def test_restart_button_restarts_once_and_closing_does_not_prompt(qapp, monkeypatch):
+    from desktop_app import settings_window
     from desktop_app.app import JarvisSystemTray
+    restarts = []
+    def edit(window):
+        window._widgets["low_power_mode"].click()
+        assert not window.notice.isHidden()
+        window.restart.click()
+        return window.DialogCode.Rejected
 
-    class CancelledWindow:
-        changed_values = {}
-        accounts_changed = True
-
-        def exec(self):
-            return QDialog.DialogCode.Rejected
-
-    asked, restarts = [], []
-    monkeypatch.setattr(settings_window, "SettingsWindow", CancelledWindow)
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a) or QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(settings_window.SettingsWindow, "exec", edit)
     tray = JarvisSystemTray.__new__(JarvisSystemTray)
     tray.is_listening = True
     tray.stop_daemon = lambda: restarts.append("stop")
     tray.start_daemon = lambda: restarts.append("start")
     tray.show_settings()
-    assert asked and restarts == ["stop", "start"]
+    assert restarts == ["stop", "start"]
 
 
 def test_results_from_worker_threads_always_reach_the_page(qapp):

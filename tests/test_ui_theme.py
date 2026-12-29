@@ -1,4 +1,4 @@
-"""Behaviour tests for the single orb HUD theme every desktop window wears.
+"""Behaviour tests for the desktop theme every desktop window wears.
 
 The HUD palette (``HUD_COLORS``, derived from the orb's ``ORB_PALETTE``) is the
 only palette. See ``desktop_app.spec.md`` (Theme System). Per-window rendering
@@ -69,24 +69,18 @@ class TestOnePaletteSource:
         for name in ("COLORS", "JARVIS_THEME_STYLESHEET", "WIZARD_STYLESHEET"):
             assert not hasattr(themes, name), name
 
-    def test_status_colours_come_from_the_orb_palette(self):
-        from desktop_app.themes import HUD_COLORS, ORB_PALETTE
-        assert HUD_COLORS["success"] == ORB_PALETTE["green"]
-        assert HUD_COLORS["success_light"] == ORB_PALETTE["green_light"]
-        assert HUD_COLORS["warning"] == ORB_PALETTE["amber"]
-        assert HUD_COLORS["warning_light"] == ORB_PALETTE["amber_light"]
-        assert HUD_COLORS["error"] == ORB_PALETTE["red"]
-        assert HUD_COLORS["error_light"] == ORB_PALETTE["red_light"]
+    def test_desktop_palettes_are_independent_of_the_orb(self):
+        from desktop_app.themes import PALETTES, ORB_PALETTE
+        assert PALETTES["light"].keys() == PALETTES["dark"].keys()
+        for palette in PALETTES.values():
+            assert palette["bg_primary"] != ORB_PALETTE["backdrop"]
 
-    def test_orb_looks_only_use_orb_palette_colours(self):
-        from desktop_app.orb_widget import OrbState, _LOOKS
-        from desktop_app.themes import ORB_PALETTE
-        palette_values = set(ORB_PALETTE.values())
-        for state in OrbState:
-            assert _LOOKS[state].colour in palette_values, state
-            assert _LOOKS[state].accent in palette_values, state
-        assert _LOOKS[OrbState.ERROR].colour == ORB_PALETTE["red"]
-        assert _LOOKS[OrbState.DICTATING].colour != _LOOKS[OrbState.LISTENING].colour
+    def test_changing_orb_colour_leaves_the_window_palette_alone(self):
+        from desktop_app.themes import HUD_COLORS
+        from desktop_app.orb_widget import OrbState, state_colours
+        original = dict(HUD_COLORS)
+        assert state_colours(OrbState.IDLE, "blue") != state_colours(OrbState.IDLE, "grey")
+        assert HUD_COLORS == original
 
     def test_every_window_module_takes_colours_from_the_palette(self):
         offenders = {}
@@ -253,8 +247,8 @@ class TestStylingGoesThroughTheTheme:
 
     def test_every_role_a_window_sets_is_styled(self):
         import ast
-        from desktop_app.themes import CHAT_THEME_STYLESHEET, HUD_THEME_STYLESHEET
-        sheets = HUD_THEME_STYLESHEET + CHAT_THEME_STYLESHEET
+        from desktop_app.themes import HUD_THEME_STYLESHEET
+        sheets = HUD_THEME_STYLESHEET
         missing = []
         for path in sorted(SRC.glob("*.py")):
             for call in _calls(path, "set_role"):
@@ -275,13 +269,10 @@ class TestStylingGoesThroughTheTheme:
         set_role(label, "status-error")
         assert label.palette().windowText().color().name() == QColor(HUD_COLORS["error_light"]).name()
 
-    def test_hud_heading_names_the_section_and_hides_an_empty_subtitle(self, qapp):
-        from PyQt6.QtGui import QFont
-        from desktop_app.themes import hud_heading
-        widget, title, subtitle = hud_heading("Settings", "Settings")
-        eyebrow = widget.findChild(type(title), "eyebrow")
-        assert "Settings" in eyebrow.text() and "Jarvis" in eyebrow.text()
-        assert eyebrow.font().capitalization() == QFont.Capitalization.AllUppercase
+    def test_heading_hides_an_empty_subtitle(self, qapp):
+        from desktop_app.themes import window_heading
+        widget, title, subtitle = window_heading("Settings")
+        assert not widget.findChild(type(title), "eyebrow")
         assert title.objectName() == "title" and title.text() == "Settings"
         assert subtitle.isHidden()
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from ..debug import debug_log
+from ..config import configured_orb_colour
 
 
 class PhoneState:
@@ -30,6 +31,7 @@ class PhoneState:
         voice = dict(self._voice.availability(secure=self._secure))
         voice["audio"] = self._voice.audio_status(device_id)
         return {
+            "orb_colour": configured_orb_colour(),
             "confirmation": self.confirmation(),
             "pc": self._backend.pc_stats(),
             "quick_actions": list(self._quick_actions),
@@ -38,9 +40,9 @@ class PhoneState:
         }
 
     def signal(self) -> tuple:
-        """A comparable value that changes when the confirmation or any reply audio status does."""
+        """A comparable value that changes when the orb colour, confirmation or reply audio status does."""
         confirmation = self.confirmation()
-        return (confirmation["id"] if confirmation else None, self._voice.watch_value())
+        return (confirmation["id"] if confirmation else None, self._voice.watch_value(), configured_orb_colour())
 
     def answer(self, request_id: str, approve: bool) -> bool:
         """Answer the pending confirmation. False when that request is no longer pending."""

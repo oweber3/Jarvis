@@ -1,6 +1,6 @@
-"""Settings > Calendar & Email: the connected calendars and mailboxes, and the ways to add one without a
+"""Settings > Connections > Calendar and email: the connected calendars and mailboxes, and the ways to add one without a
 terminal (sign in with Microsoft or Google, Gmail with an app password, another IMAP mailbox, a calendar
-link, classic Outlook on this PC).
+link, classic Outlook on this computer).
 
 The page only arranges widgets: every add, test and remove is ``jarvis.accounts.manage.AccountStore``,
 run off the GUI thread. Changes are written at once (secrets to Windows Credential Manager) and take
@@ -19,11 +19,13 @@ from PyQt6.QtWidgets import (
 
 from desktop_app.themes import apply_theme, set_role
 from jarvis.debug import debug_log
+from jarvis.credentials import store_name
 
 APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords"
-RESTART_NOTE = ("Changes take effect after Jarvis restarts; Jarvis offers to restart when you close Settings. "
+STORE = store_name()
+RESTART_NOTE = ("Changes take effect after Jarvis restarts. "
                 "Read only: Jarvis never sends, deletes or changes anything. Sign-ins and passwords stay in "
-                "Windows Credential Manager on this PC. To withdraw access later, remove the account here, and "
+                f"{STORE} on this computer. To withdraw access later, remove the account here, and "
                 "for a sign-in also at account.microsoft.com or myaccount.google.com/permissions.")
 GMAIL_STEPS = ("Gmail needs an app password: a separate 16-letter password just for Jarvis.\n"
                "1. In your Google Account, turn on 2-Step Verification (Security).\n"
@@ -80,7 +82,7 @@ def _open_url(url: str) -> bool:
 
 def _confirm_remove(parent: QWidget, name: str) -> bool:
     answer = QMessageBox.question(parent, "Remove account",
-                                  f"Remove {name}?\n\nIts stored password or sign-in is deleted from this PC. You can "
+                                  f"Remove {name}?\n\nIts stored password or sign-in is deleted from this computer. You can "
                                   "add it again later.",
                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                   QMessageBox.StandardButton.No)
@@ -136,7 +138,7 @@ class AccountsPage(QWidget):
         self.test_button.clicked.connect(self._test)
         self.remove_button = QPushButton("Remove")
         self.remove_button.setObjectName("danger")
-        self.remove_button.setToolTip("Remove the selected account and its stored password or sign-in from this PC.")
+        self.remove_button.setToolTip("Remove the selected account and its stored password or sign-in from this computer.")
         self.remove_button.clicked.connect(self._remove)
         row.addWidget(self.test_button)
         row.addWidget(self.remove_button)
@@ -192,7 +194,7 @@ class AccountsPage(QWidget):
         self.google_hint = _hint("Google Calendar, every calendar you show there. For Gmail, use Add Gmail below.")
         layout.addWidget(self.google_hint)
 
-        self.outlook_button = QPushButton("Use Outlook on this PC")
+        self.outlook_button = QPushButton("Use Outlook on this computer")
         self.outlook_button.setToolTip("Read the calendar and inbox of classic Outlook, which is installed here.")
         self.outlook_button.clicked.connect(self._outlook)
         self.outlook_hint = _hint("Classic Outlook is installed here: one click connects its calendar and inbox, "
@@ -313,7 +315,7 @@ class AccountsPage(QWidget):
             self.cancel_button.setEnabled(False)
 
     def _outlook(self) -> None:
-        self._start("Reading Outlook on this PC...")
+        self._start("Reading Outlook on this computer...")
         self._run(lambda: self._store.add_outlook(calendar=True, mail=True),
                   lambda outcome: self._finish(outcome, changed=True))
 

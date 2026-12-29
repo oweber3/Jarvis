@@ -5,9 +5,10 @@ Handles memory enrichment, tool planning and execution.
 """
 
 from __future__ import annotations
+from functools import partial
 from typing import Optional, TYPE_CHECKING
 
-from ..utils.redact import redact
+from ..utils.redact import redact, scrub_secrets
 from ..memory.activity_log import (consume_turn_private, is_turn_private, mark_turn_private,
                                    withheld_from_console)
 from .. import personality
@@ -15,11 +16,13 @@ from ..system_prompt import build_system_prompt
 from .attachments import request_images, request_note
 from ..tools.request_scope import note_outside_content
 from ..tools.registry import run_tool_with_retries, generate_tools_description, generate_tools_json_schema, BUILTIN_TOOLS
+from ..tools.request_policy import current_policy, policy_for, satellite_place
 from ..tools.builtin.stop import STOP_SIGNAL
 from ..tools.schema_validation import validate_arguments
 from ..assistant_state import AssistantState, set_state
 from ..debug import debug_log
-from .cancellation import check_cancelled, current_cancel
+from .cancellation import check_cancelled, current_cancel, run_query, wait_for_approval
+from .streaming import VoiceReply, without_reasoning_block
 from ..llm import (
     extract_text_from_response,
     get_embedding_backend,
@@ -28,19 +31,23 @@ from ..llm import (
     Tier,
     ToolsNotSupportedError,
 )
+from ..llm.backend import StreamError
 from ..llm.errors import RequestCancelled
 
 
 def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
-                       tools=None, thinking=False, model=None):
+                       tools=None, thinking=False, model=None, on_text=None):
     """Local indirection: route the engine's chat call through the active
     backend (Ollama or OpenAI-compatible, per ``cfg.llm_provider``) so the
     runtime swap is transparent to the rest of the engine.
 
     ``model`` overrides the chat model (the tool phase of tool-model mode).
+    ``on_text`` receives the visible text as the model writes it; only a
+    request with a Stop signal can stream.
     Kept as a module-level function so tests can patch this single symbol
     to capture every chat call rather than reaching into the backend ABC.
     """
+    check_cancelled()
     backend = get_llm_backend(cfg)
     chat_model = model or cfg.llm_chat_model
     visible = _with_visible_images(backend, chat_model, messages)
@@ -53,6 +60,7 @@ def chat_with_messages(cfg, messages, *, timeout_sec=30.0, extra_options=None,
             extra_options=extra_options,
             tools=tools,
             thinking=thinking,
+            on_text=on_text,
         )
     return backend.chat(
         chat_model, visible,
@@ -289,8 +297,8 @@ def _is_malformed_model_output(content: str) -> bool:
         debug_log("  ⚠️ Detected leaked Gemma <unusedNN> sentinel", "planning")
         return True
 
-    # Hallucinated API specs / data-dump payloads — the model replied with
-    # raw JSON that has no conversational fields.
+    # Hallucinated API specs / data-dump payloads — the reply itself is raw
+    # JSON or a fragment of it. Prose that quotes such a setting is a normal reply.
     json_hallucination_indicators = [
         '"specVersion":', '"openapi":', '"swagger":',
         '"apis":', '"endpoints":', '"paths":',
@@ -299,8 +307,10 @@ def _is_malformed_model_output(content: str) -> bool:
         '"current_date":', '"high":', '"low":',
         '"lang": "json"', '"section":',
     ]
+    fenced = re.fullmatch(r"```\w*\s*(.*?)\s*```", trimmed, re.DOTALL)
+    is_data = re.match(r'[{\[]|"[^"\n]*"\s*:', fenced.group(1) if fenced else trimmed) is not None
     for indicator in json_hallucination_indicators:
-        if indicator in trimmed:
+        if is_data and indicator in trimmed:
             debug_log(f"  ⚠️ Detected JSON hallucination pattern: {indicator}", "planning")
             return True
 
@@ -513,7 +523,7 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
     # Diary enrichment (episodic conversation history)
     if enrichment_source in ("all", "diary") and keywords:
         try:
-            debug_log(f"diary search: keywords={keywords}, from={from_time}, to={to_time}", "memory")
+            debug_log(f"diary search: {len(keywords)} keywords", "memory")
 
             from ..memory.conversation import search_conversation_memory_by_keywords
             context_results = search_conversation_memory_by_keywords(
@@ -530,15 +540,12 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
                 raw_diary_entries = list(context_results)
                 print(f"  📖 Diary: recalled {len(context_results)} entries", flush=True)
                 for entry in context_results[:3]:
-                    # Show a short preview of each diary entry (first 80 chars,
-                    # with an ellipsis when the source was longer so the log
-                    # makes it obvious the line is truncated rather than short).
-                    flat = entry.strip().replace("\n", " ")
+                    flat = redact(entry)
                     preview = flat[:80] + ("…" if len(flat) > 80 else "")
                     print(f"     · {preview}", flush=True)
                 debug_log(f"diary enrichment: {len(context_results)} results", "memory")
         except Exception as e:
-            debug_log(f"diary enrichment failed: {e}", "memory")
+            debug_log(f"diary enrichment failed: {type(e).__name__}", "memory")
 
     # Graph memory enrichment (structured knowledge about the user).
     # The graph is a question-answer index: each node holds knowledge facts the
@@ -571,7 +578,7 @@ def _recall_memory(db, cfg, keywords, questions, from_time=None, to_time=None):
                 # Fewer than 2 meaningful words produces noisy LIKE matches against
                 # a single generic term — skip rather than surface irrelevant hits.
                 if len(question_words) < 2:
-                    debug_log(f"skipping graph search: <2 content words after stopwords ({question_words})", "memory")
+                    debug_log(f"skipping graph search: {len(question_words)} content words", "memory")
                 else:
                     graph_nodes = graph_store.search_nodes(" ".join(question_words), limit=5)
                     for node in graph_nodes:
@@ -726,7 +733,8 @@ def _maybe_digest_tool_result(
         flat = digested.replace("\n", " ")
         preview = flat[:80] + ("…" if len(flat) > 80 else "")
         print(
-            f"    🧩 Tool digest: {len(digested)} chars — \"{preview}\"",
+            f"    🧩 Tool digest: {len(digested)} chars"
+            + (f" — \"{preview}\"" if current_policy() is None else ""),
             flush=True,
         )
         debug_log(
@@ -763,7 +771,10 @@ def _live_time_location_string(cfg) -> str:
     """Return a one-liner describing current local time and location, or ""."""
     try:
         tz_name: Optional[str] = None
-        if not getattr(cfg, 'location_enabled', True):
+        speaker_place = satellite_place(cfg)
+        if speaker_place is not None:
+            location_context = f"Location: {speaker_place or 'Unknown'}"
+        elif not getattr(cfg, 'location_enabled', True):
             location_context = "Location: Disabled"
         else:
             location_context, tz_name = get_location_context_with_timezone(
@@ -884,10 +895,10 @@ def _foreground_window(cfg, origin: str):
     """The window the user is looking at when the request arrives, or None.
 
     Read once per request, bounded, on Windows with Windows tools on, and never for a request from a
-    paired phone (the person is not at the PC). Never the window title. See
+    paired phone or a shared speaker (the person is not at the PC). Never the window title. See
     ``memory/desktop_referents.spec.md`` (Foreground window).
     """
-    if origin == "phone" or sys.platform != "win32" or not getattr(cfg, "windows_tools_enabled", False):
+    if origin == "phone" or policy_for(origin) is not None or sys.platform != "win32" or not getattr(cfg, "windows_tools_enabled", False):
         return None
     try:
         from ..memory.desktop_referents import ForegroundWindow
@@ -957,8 +968,9 @@ def _build_enrichment_context_hint(cfg, recent_messages: list, referent_block: s
 
 def _shows_arguments(tool_name: str) -> bool:
     """Whether a tool's arguments may be shown: false for a tool whose arguments are the user's own words
-    (device names, search phrases, mail senders, reminder text: ``log_arguments`` on the tool)."""
-    return bool(getattr(BUILTIN_TOOLS.get(tool_name), "log_arguments", True))
+    (device names, search phrases, mail senders, reminder text: ``log_arguments`` on the tool), and for every
+    tool while a shared speaker's request runs, whose words never reach a log."""
+    return current_policy() is None and bool(getattr(BUILTIN_TOOLS.get(tool_name), "log_arguments", True))
 
 
 def _console_tool_call(tool_name: str, tool_args) -> str:
@@ -981,10 +993,30 @@ def _console_tool_error(tool_name: str, error: str) -> str:
     return f"{tool_name} error: {text if len(text) <= 240 else text[:237] + '...'}"
 
 
+def _console_plan_step(step: str, plan_is_private: bool) -> str:
+    """A plan step for the console. A plan that uses a private tool shows tool names only, because the user's
+    own words can also appear in its free-text steps."""
+    if not plan_is_private:
+        return redact(step)[:50]
+    words = re.match(r"\w+", step.strip())
+    return words.group() if words and words.group() in BUILTIN_TOOLS else "(details withheld from the log)"
+
+
 def _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet, *,
-                   record_tools=None, error=False):
+                   record_tools=None, error=False, voice=None):
     """Shared reply output and dialogue recording for every engine route."""
+    wait_for_approval()
     safe_reply = reply.strip()
+    if voice is not None and voice.begun:
+        voice.speak(safe_reply)
+    elif not error and tts is not None and tts.enabled:
+        tts.speak(safe_reply)
+    _record_turn(safe_reply, redacted, dialogue_memory, quiet, record_tools=record_tools, error=error, voice=voice)
+    return safe_reply
+
+
+def _record_turn(safe_reply, redacted, dialogue_memory, quiet, *, record_tools=None, error=False, voice=None):
+    """Show a finished turn on the console and store it in the conversation, once."""
     # A reply that quoted an opt-in private source (the activity log, documents, a calendar or email) stays out
     # of the diary and the console log.
     private = consume_turn_private()  # the private sources the turn quoted; empty when it is not private
@@ -996,18 +1028,18 @@ def _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet, *,
             print(f"\n{icon} Jarvis\n  {_indent_text(shown)}\n", flush=True)
     except Exception as exc:
         debug_log(f'reply formatting failed: {exc}', 'planning')
-    if not error and tts is not None and tts.enabled:
-        tts.speak(safe_reply)
     if dialogue_memory is not None:
         try:
             dialogue_memory.add_message('user', redacted, diary=not private, private_sources=private)
             if record_tools is not None:
                 record_tools(private)
-            dialogue_memory.add_message('assistant', safe_reply, diary=not private, private_sources=private)
+            stored_at = dialogue_memory.add_message('assistant', safe_reply, diary=not private,
+                                                    private_sources=private)
+            if voice is not None:
+                voice.stored(dialogue_memory, stored_at)
             debug_log('interaction added to dialogue memory', 'memory')
         except Exception as exc:
             debug_log(f'dialogue memory error: {exc}', 'memory')
-    return safe_reply
 
 
 def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
@@ -1018,7 +1050,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     origin: Optional[str] = None,
                     attachments: tuple = (),
                     may_confirm: bool = True,
-                    own_words: bool = True) -> Optional[str]:
+                    own_words: bool = True,
+                    voice: Optional[VoiceReply] = None) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1044,9 +1077,11 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         addressed: False for a voice request engaged only by the hot window (no
             wake word); fast routes marked ``needs_wake_word`` are then not
             offered. Typed requests are addressed.
-        origin: ``voice``, ``chat`` or ``phone``. Defaults to ``chat`` when
-            ``quiet`` and ``voice`` otherwise. A phone request never reads the
-            window in front of the PC.
+        origin: ``voice``, ``chat``, ``phone`` or ``satellite``. Defaults to
+            ``chat`` when ``quiet`` and ``voice`` otherwise. A phone request
+            never reads the window in front of the PC. A satellite request (a
+            shared speaker) is limited to its policy (``tools/request_policy.py``):
+            a few tools, no confirmations and no long-term memory.
         attachments: What the owner attached to this one message
             (``reply.attachments.RequestAttachment``). The model reads the file text, as fenced data, and
             sees the images beside the request; none of it is recorded in the dialogue memory. A request
@@ -1056,24 +1091,47 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         own_words: False when ``text`` is a model's reading of what was heard rather than the words
             themselves. A tool only the user may start (``autopilotControl``) then does not count it as their
             command.
+        voice: Speaks an eligible reply, starting before the model has finished
+            (``streaming.spec.md``). A reply it has not ``opened`` by then is
+            only returned, for the caller to speak.
 
     Returns:
         Generated reply text or None
     """
     from ..tools.request_scope import request_scope
-    try:
-        with request_scope(origin):
-            return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                                     attachments, may_confirm, own_words)
-    except RequestCancelled:
-        # Stop was pressed: nothing is delivered and nothing is added to the conversation.
-        debug_log("reply stopped by the user", "planning")
-        return None
+
+    def generate():
+        confirmation_ref = f"reply-{uuid.uuid4().hex}"
+        try:
+            with request_scope(origin, text or ""):
+                check_cancelled()
+                try:
+                    return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
+                                             attachments, confirmation_ref, voice, may_confirm, own_words)
+                except Exception as exc:
+                    if voice is None or not voice.begun:
+                        raise
+                    debug_log(f"reply failed ({type(exc).__name__}) after speech began", "planning")
+                    return voice.broke_off()
+        except RequestCancelled:
+            if voice is not None:
+                voice.stopped()
+            from ..tools.confirmation import get_confirmation_store
+            store = get_confirmation_store()
+            pending = store.pending_for_ref(confirmation_ref)
+            if pending is not None:
+                store.discard_pending(pending.request.id, "cancelled")
+                debug_log("confirmation of a stopped reply discarded", "safety")
+            debug_log("reply stopped by the user", "planning")
+            return None
+
+    return run_query(generate)
 
 
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                      attachments=(), may_confirm=True, own_words=True) -> Optional[str]:
+                      attachments, _confirmation_ref, voice, may_confirm=True, own_words=True) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
+    policy = current_policy()  # None for the owner's own requests
     # Step 1: Redact sensitive information
     redacted = redact(text)
     consume_turn_private()  # a mark left by a turn that never delivered must not carry over
@@ -1081,9 +1139,11 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # Check pending confirmation before starting LLM deliberation
     from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
     _conf_store = get_confirmation_store()
-    if not may_confirm and _conf_store.has_pending_voice():
+    # A pending question is the owner's: a "yes" or anything else heard by a shared speaker leaves it alone.
+    if policy is None and not may_confirm and _conf_store.has_pending_voice():
         debug_log("pending confirmation left alone: speech engaged only by the Autopilot session", "safety")
-    elif _conf_store.has_pending_voice():
+    elif policy is None and _conf_store.has_pending_voice():
+        wait_for_approval()
         _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en")
         if _conf_status == VoiceResponseStatus.AFFIRMATIVE:
             _approved = _conf_store.claim_approved()
@@ -1092,7 +1152,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             else:
                 # Runs on this query's own thread, never the voice listener's.
                 _exec_res = _conf_store.run_approved(_approved, db=db, cfg=cfg)
-                _reply = _exec_res.reply_text or ("Action completed." if _exec_res.success else (_exec_res.error_message or "Action failed."))
+                if _exec_res.outcome_unknown:
+                    from ..tools.types import OUTCOME_UNKNOWN_REPLY
+                    _reply = _exec_res.reply_text or OUTCOME_UNKNOWN_REPLY
+                else:
+                    _reply = _exec_res.reply_text or (
+                        "Action completed." if _exec_res.success else (_exec_res.error_message or "Action failed.")
+                    )
             return _deliver_reply(redact(_reply), redacted, cfg, tts, dialogue_memory, quiet)
         elif _conf_status == VoiceResponseStatus.NEGATIVE:
             _conf_store.clear_pending()
@@ -1110,12 +1176,22 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     else:
         fast_match = match_command(redacted, cfg, language, addressed=addressed)
     if fast_match is not None:
+        wait_for_approval()
         fast_reply = dispatch(fast_match, db, cfg, redacted, language,
-                              executor=run_tool_with_retries, quiet=quiet, own_words=own_words)
+                              executor=partial(run_tool_with_retries, request_ref=_confirmation_ref), quiet=quiet,
+                              own_words=own_words)
+        check_cancelled()
         if fast_match.silent and not fast_reply:
             debug_log(f'FAST_ROUTE {fast_match.command_id} done silently', 'routing')
             return ''
         return _deliver_reply(fast_reply, redacted, cfg, tts, dialogue_memory, quiet)
+    if policy is not None:
+        # A clear command for something this speaker may not do is refused in fixed words, so no model gets
+        # the chance to say it was done.
+        refused = match_command(redacted, cfg, language, addressed=addressed, limited=False)
+        if refused is not None:
+            debug_log(f'FAST_ROUTE {refused.command_id} refused for a {origin} request', 'routing')
+            return _deliver_reply(policy.refusal_for(refused.tool_name), redacted, cfg, tts, dialogue_memory, quiet)
     if not attachments and origin in ("voice", "chat"):
         from ..autopilot import session as autopilot
         guide = autopilot.get_service()
@@ -1134,14 +1210,19 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         debug_log(f'BRIDGE_ROUTE mode={reply_mode}', 'routing')
         check_cancelled()  # Stop pressed before the hand-off: nothing is sent
 
-        def _deliver_unless_stopped(*args, **kwargs):
-            check_cancelled()  # Stop pressed while the bridge worked: nothing is delivered or recorded
-            return _deliver_reply(*args, **kwargs)
-
+        if (voice is not None and origin == "voice" and not quiet and reply_mode in ("codex", "claude")
+                and getattr(cfg, "speak_replies_early", True) is True):
+            voice.record = partial(_record_turn, redacted=redacted, dialogue_memory=dialogue_memory,
+                                   quiet=quiet, voice=voice)
+        else:
+            voice = None
         return run_bridge_reply(reply_mode, db, cfg, tts, redacted, dialogue_memory, language, quiet,
-                                deliver=_deliver_unless_stopped, origin=origin,
+                                deliver=partial(_deliver_reply, voice=voice), origin=origin,
                                 read_foreground=lambda: _foreground_window(cfg, origin),
-                                attachments=attachments)
+                                attachments=attachments, voice=voice)
+    # Redaction and deterministic routing can overlap the judge. Even the
+    # first local model call must wait, since the server may serialise it.
+    wait_for_approval()
     debug_log('LLM_ROUTE', 'routing')
 
     # Step 2: Check for recent dialogue context
@@ -1188,7 +1269,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             debug_log("turn context holds private data; reply kept private", "memory")
 
     # Refresh MCP tools on new conversation (memory expired)
-    if is_new_conversation and getattr(cfg, "mcps", {}):
+    if policy is None and is_new_conversation and getattr(cfg, "mcps", {}):
         try:
             from ..tools.registry import refresh_mcp_tools, is_mcp_cache_initialized
             if is_mcp_cache_initialized():
@@ -1199,7 +1280,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
     # Load MCP tools cache now so the planner sees the full catalog.
     mcp_tools: dict = {}
-    if getattr(cfg, "mcps", {}):
+    if policy is None and getattr(cfg, "mcps", {}):
         try:
             from ..tools.registry import get_cached_mcp_tools
             mcp_tools = get_cached_mcp_tools()
@@ -1227,7 +1308,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # A positive single-step ``["Reply to the user."]`` plan is NOT the
     # same as ``[]``: it's the planner deciding no memory or tools are
     # needed. Both cases are preserved for the engine to distinguish.
-    _all_builtin_names = list(BUILTIN_TOOLS.keys())
+    _all_builtin_names = list(BUILTIN_TOOLS if policy is None else policy.visible(BUILTIN_TOOLS))
     _all_mcp_names = list(mcp_tools.keys())
     _full_catalog_names = _all_builtin_names + _all_mcp_names
     # Tool-model mode (reply.spec.md): a dedicated model chooses and calls tools; the router and planner
@@ -1276,6 +1357,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     if _tool_mode:
         routed_tools = [name for name in _full_catalog_names if name not in TOOL_STAGE_EXCLUDED]
         debug_log(f"tool router skipped: tool model {_tool_model} sees {len(routed_tools)} tools", "planning")
+    elif policy is not None:
+        routed_tools = list(_full_catalog_names)
+        debug_log(f"tool router skipped: a {origin} request sees its {len(routed_tools)} tools", "planning")
     elif isinstance(_cached_routed, list):
         routed_tools = list(_cached_routed)
         debug_log("tool router served from hot-window cache", "planning")
@@ -1392,9 +1476,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         and _query_word_count <= 8
         and getattr(cfg, "planner_enabled", True)
     )
+    check_cancelled()
     if _tool_mode:
         # The tool model calls tools itself and asks for memory through recallMemory.
         debug_log("planner skipped: tool-model mode", "planning")
+    elif policy is not None:
+        # The handful of tools needs no planning, and the planner could only ask for memory it may not read.
+        debug_log(f"planner skipped: {origin} request", "planning")
     elif _skip_planner:
         # Positive signal: no tools, no memory needed. The warm profile
         # (injected unconditionally below) provides user-context for the
@@ -1417,8 +1505,10 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         except Exception as _plan_exc:  # pragma: no cover — defensive
             debug_log(f"planner step failed (non-fatal): {_plan_exc}", "planning")
             action_plan = []
+    check_cancelled()
     if action_plan:
-        _plan_preview = " | ".join(s[:50] for s in action_plan)
+        _plan_private = not all(_shows_arguments(name) for name in tool_names_in_plan(action_plan, _full_catalog_names))
+        _plan_preview = " | ".join(_console_plan_step(s, _plan_private) for s in action_plan)
         print(
             f"  🗺️ Plan: {len(action_plan)} step(s) — {_plan_preview}",
             flush=True,
@@ -1434,7 +1524,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     #   no diary search, no graph search, no digest LLM).
     plan_demands_memory = bool(action_plan) and plan_requires_memory(action_plan)
     # In tool-model mode memory is looked up only when the tool model calls recallMemory.
-    needs_memory = not _tool_mode and ((not action_plan) or plan_demands_memory)
+    # A shared speaker's request never reads the owner's diary, knowledge graph or profile.
+    needs_memory = policy is None and not _tool_mode and ((not action_plan) or plan_demands_memory)
 
     # Recall gate: if the hot-window already carries a fresh tool result
     # covering the query topic, skip diary/graph enrichment for this turn.
@@ -1496,7 +1587,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         dialogue_memory.hot_cache_get(_wp_cache_key)
         if dialogue_memory and hasattr(dialogue_memory, "hot_cache_get") else None
     )
-    if isinstance(_wp_cached, str):
+    if policy is not None:
+        debug_log(f"warm profile withheld from a {origin} request", "memory")
+    elif isinstance(_wp_cached, str):
         warm_profile_block = _wp_cached
         debug_log("warm profile served from conversation cache", "memory")
     else:
@@ -1588,6 +1681,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         debug_log("memory enrichment skipped: planner did not request it", "memory")
 
     # Steps 4a and 4b: diary (episodic history) and graph (structured knowledge) lookups.
+    check_cancelled()
     raw_diary_entries, raw_graph_parts = _recall_memory(
         db, cfg, keywords, questions, search_params.get('from'), search_params.get('to'))
     conversation_context = "\n".join(raw_diary_entries)
@@ -1612,6 +1706,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     else:
         digest_enabled = bool(digest_cfg)
 
+    check_cancelled()
     if digest_enabled and (raw_diary_entries or raw_graph_parts):
         try:
             digest = digest_memory_for_query(
@@ -1661,13 +1756,17 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         _selection_source = f"{_selection_source}+carryover"
     # `stop` is the termination sentinel — always exposed so the chat
     # model can emit it once it has enough to answer.
-    if "stop" not in allowed_tools:
+    # A shared speaker always gets an answer, so it has neither: ``stop`` ends a turn without a word, and
+    # there is nothing to widen to.
+    if policy is None and "stop" not in allowed_tools:
         allowed_tools.append("stop")
     # Always expose the escape-hatch tool so the chat model can widen the
     # allow-list mid-loop when the initial routing turned out too narrow.
     # The tool model already sees the whole catalogue, so it has nothing to widen.
     if _tool_mode:
         _selection_source = "tool-model"
+    elif policy is not None:
+        _selection_source = origin
     elif "toolSearchTool" not in allowed_tools:
         allowed_tools.append("toolSearchTool")
     _selected_preview = ", ".join(allowed_tools[:8]) + (
@@ -1735,8 +1834,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         _compound_sub_questions = split_compound_query(text, language=language)
         if _compound_sub_questions:
             debug_log(
-                f"Compound query detected ({len(_compound_sub_questions)} parts): "
-                + " | ".join(_compound_sub_questions),
+                f"Compound query detected ({len(_compound_sub_questions)} parts)"
+                + (": " + " | ".join(_compound_sub_questions) if policy is None else ""),
                 "planning",
             )
 
@@ -1758,6 +1857,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
         # Add model-size-appropriate prompt components
         guidance.extend(prompts.to_list())
+        if policy is not None:
+            guidance.append(policy.instructions)
 
         # Every TTS engine Jarvis offers (Piper, Kokoro, Chatterbox) speaks only its English voices.
         # Responding in another language would produce garbled audio.
@@ -1910,6 +2011,10 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         except Exception as exc:  # noqa: BLE001
             debug_log(f"tool-carryover record failed: {exc}", "reply")
 
+    if voice is not None:
+        voice.record = partial(_record_turn, redacted=redacted, dialogue_memory=dialogue_memory, quiet=quiet,
+                               record_tools=_maybe_record_tool_carryover, voice=voice)
+
     def _extract_structured_tool_call(resp: dict):
         try:
             if isinstance(resp, dict) and isinstance(resp.get("message"), dict):
@@ -1972,7 +2077,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     if looks_malformed:
                         debug_log(
                             f"⚠️ tool-call parse failed on suspicious content "
-                            f"(len={len(stripped_preview)}): {stripped_preview!r}",
+                            f"(len={len(stripped_preview)}): {scrub_secrets(stripped_preview)!r}",
                             "planning",
                         )
 
@@ -2099,10 +2204,6 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     except (TypeError, ValueError):
         tool_search_cap = 3
 
-    # Every tool call of this reply carries this reference, so the confirmation a call raises is
-    # found exactly (``ConfirmationStore.pending_for_ref``).
-    _confirmation_ref = f"reply-{uuid.uuid4().hex}"
-
     def _held_question(tool_name: str, tool_call_id: str, result, text_mode: bool) -> Optional[str]:
         """The gate's own question when the call now waits for the user's confirmation, else None.
 
@@ -2124,6 +2225,19 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         print(f"    ✋ {tool_name} is waiting for your confirmation", flush=True)
         return question
 
+    def _unknown_action(tool_name: str, tool_call_id: str, result, text_mode: bool) -> str:
+        """Record the terminal result in the active calling protocol."""
+        from ..tools.types import OUTCOME_UNKNOWN_REPLY
+        message = {"tool_name": tool_name, "tool_failed": False}
+        model_text = redact(result.model_text)
+        if text_mode:
+            message.update(role="user", content=f"[Tool result: {tool_name}]\n{model_text}")
+        else:
+            message.update(role="tool", tool_call_id=tool_call_id, content=model_text)
+        messages.append(message)
+        debug_log(f"{tool_name} outcome unknown; reply ends with the tool report", "planning")
+        return redact(result.reply_text or OUTCOME_UNKNOWN_REPLY)
+
     reply: Optional[str] = None
     # The latest plausible natural-language candidate. Used by the max-turns
     # digest backstop when the loop exhausts without producing a reply.
@@ -2135,7 +2249,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # JARVIS_DUMP_PROMPTS=1 is set. Generated unconditionally so the
     # identifier stays stable even if dumping is toggled mid-loop.
     _dump_session_id = new_session_id()
-    if _prompt_dump_enabled():
+    _dump_prompts = _prompt_dump_enabled() and policy is None  # a shared speaker's words never reach the disk
+    _dump_turn = dump_reply_turn if policy is None else (lambda **_: None)
+    if _dump_prompts:
         print(f"  📝 Prompt dump enabled (session {_dump_session_id})", flush=True)
 
     # Visible progress indicator before LLM loop (helps diagnose hangs)
@@ -2152,7 +2268,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     _tool_phase = _tool_mode
     _tool_phase_calls: list[str] = []
     _tool_phase_note = ""
-    _tool_mode_schema = (list(tools_json_schema or []) + [RECALL_SCHEMA]) if _tool_mode else None
+    _tool_mode_schema = (list(tools_json_schema or []) + ([RECALL_SCHEMA] if policy is None else [])) if _tool_mode else None
 
     def _start_reply_phase(closing_text: str, failed: bool) -> None:
         """End the tool phase: the persona prompt (with any recalled memory), no reasoning traces and one
@@ -2229,23 +2345,12 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                         if _plan_exec_ok:
                             debug_log(
                                 f"planner: direct-executing plan step "
-                                f"{_tool_results_so_far + 1} — "
-                                f"{_name}({_args!r})",
+                                f"{_tool_results_so_far + 1} — {_name}",
                                 "planning",
                             )
-                            try:
-                                _plan_args_preview = json.dumps(
-                                    _args or {}, ensure_ascii=False
-                                )
-                            except Exception:
-                                _plan_args_preview = str(_args)
-                            if len(_plan_args_preview) > 160:
-                                _plan_args_preview = (
-                                    _plan_args_preview[:157] + "..."
-                                )
                             print(
                                 f"    🗺️ Plan step {_tool_results_so_far + 1} "
-                                f"→ direct-exec {_name} {_plan_args_preview}",
+                                f"→ direct-exec {_console_tool_call(_name, _args)}",
                                 flush=True,
                             )
                             _plan_call_id = (
@@ -2265,6 +2370,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                     }
                                 ],
                             })
+                            check_cancelled()
                             _plan_result = run_tool_with_retries(
                                 db=db,
                                 cfg=cfg,
@@ -2277,9 +2383,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                 language=language,
                                 request_ref=_confirmation_ref,
                             )
+                            check_cancelled()
                             _question = _held_question(_name, _plan_call_id, _plan_result, True)
                             if _question:
                                 reply = _question
+                                break
+                            if _plan_result.outcome_unknown:
+                                reply = _unknown_action(_name, _plan_call_id, _plan_result, True)
                                 break
                             if _plan_result.reply_text:
                                 _plan_text = _maybe_digest_tool_result(
@@ -2292,15 +2402,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                                 _plan_err = (
                                     _plan_result.error_message or "(no result)"
                                 )
-                                _plan_err_preview = (
-                                    _plan_err
-                                    if len(_plan_err) <= 240
-                                    else _plan_err[:237] + "..."
-                                )
-                                print(
-                                    f"    ❌ {_name} error: {_plan_err_preview}",
-                                    flush=True,
-                                )
+                                print(f"    ❌ {_console_tool_error(_name, _plan_err)}", flush=True)
                                 _plan_text = f"Error: {_plan_err}"
                             _plan_tool_results_after = _tool_results_so_far + 1
                             if action_plan:
@@ -2354,7 +2456,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         # Debug: log current messages array structure (original)
         if getattr(cfg, 'voice_debug', False):
             debug_log(f"  📋 Messages array has {len(messages)} messages:", "planning")
-            _private_dump = is_turn_private()  # sizes only when the context holds activity data
+            _private_dump = is_turn_private() or policy is not None  # sizes only when the context holds activity data
             for i, msg in enumerate(messages):
                 role = msg.get("role", "unknown")
                 content = msg.get("content", "")[:100] + ("..." if len(msg.get("content", "")) > 100 else "")
@@ -2362,6 +2464,17 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     content = f"({len(msg.get('content', '') or '')} characters)"
                 has_tool_calls = " (has tool_calls)" if msg.get("tool_calls") else ""
                 debug_log(f"    [{i}] {role}: {content}{has_tool_calls}", "planning")
+
+        # A response is the answer from its first sentence when no tool that does anything is offered:
+        # the reply phase of tool-model mode, or an allow-list holding only the two housekeeping tools
+        # and a plan that asks for no other (reply/streaming.spec.md).
+        _answers = voice is not None and (
+            not _tool_phase or len(_tool_phase_calls) >= TOOL_PHASE_MAX_CALLS if _tool_mode
+            else set(allowed_tools) <= {"stop", "toolSearchTool"} and not _plan_under_specified)
+        _on_text = None
+        if (_answers and getattr(cfg, "speak_replies_early", True) is True
+                and not (cfg.llm_provider == "openai_compatible" and getattr(cfg, "llm_thinking_enabled", False))):
+            _on_text = voice.stream(known_tool_names)
 
         # Send messages to the configured chat backend — try native tool calling
         # first, fall back to text-based if the model returns HTTP 400 (native
@@ -2382,13 +2495,14 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     tools=_dump_tools_schema,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
                     model=_chat_model,
+                    **({"on_text": _on_text} if _on_text else {}),
                 )
             except Exception as exc:  # noqa: BLE001 - a failing tool model must not end the reply
                 if not _tool_phase:
                     raise
                 debug_log(f"  ⚠️ tool model {_tool_model} failed ({type(exc).__name__})", "planning")
                 llm_resp = None
-            dump_reply_turn(
+            _dump_turn(
                 session_id=_dump_session_id,
                 turn=turn,
                 query=text,
@@ -2413,8 +2527,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     extra_options=None,
                     tools=_dump_tools_schema,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
+                    **({"on_text": _on_text} if _on_text else {}),
                 )
-                dump_reply_turn(
+                _dump_turn(
                     session_id=_dump_session_id,
                     turn=turn,
                     query=text,
@@ -2443,8 +2558,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     extra_options=None,
                     tools=None,
                     thinking=getattr(cfg, 'llm_thinking_enabled', False),
+                    **({"on_text": _on_text} if _on_text else {}),
                 )
-                dump_reply_turn(
+                _dump_turn(
                     session_id=_dump_session_id,
                     turn=turn,
                     query=text,
@@ -2457,17 +2573,23 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         check_cancelled()  # Stop pressed while the model was answering: its answer is not used
         if not llm_resp:
             debug_log("  ❌ LLM returned no response", "planning")
+            if voice is not None and voice.begun:
+                raise StreamError("the answer stopped part way")
             break
 
         # Debug: log raw LLM response structure
         # A private turn (it read a private source) logs sizes only, never the model's words.
-        _private_turn = is_turn_private()
+        # So does a shared speaker's turn.
+        _private_turn = is_turn_private() or policy is not None
         if getattr(cfg, 'voice_debug', False):
             debug_log(f"  🔍 Raw LLM response keys: {list(llm_resp.keys()) if isinstance(llm_resp, dict) else type(llm_resp)}", "planning")
             if isinstance(llm_resp, dict) and "message" in llm_resp and not _private_turn:
-                debug_log(f"  🔍 Message field: {llm_resp['message']}", "planning")
+                debug_log(f"  🔍 Message field: {scrub_secrets(str(llm_resp['message']))}", "planning")
 
         content = extract_text_from_response(llm_resp) or ""
+        _written = content  # exactly as streamed
+        if _answers:
+            content = without_reasoning_block(content)
         content = content.strip() if isinstance(content, str) else ""
 
         # Check if there's a thinking field when content is empty
@@ -2481,7 +2603,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         if content and _private_turn:
             debug_log(f"  📝 LLM response: ({len(content)} characters, private turn)", "planning")
         elif content:
-            debug_log(f"  📝 LLM response: '{content[:200]}{'...' if len(content) > 200 else ''}'", "planning")
+            debug_log(f"  📝 LLM response: '{scrub_secrets(content)[:200]}{'...' if len(content) > 200 else ''}'", "planning")
         else:
             debug_log("  📝 LLM response: (empty content)", "planning")
 
@@ -2489,10 +2611,17 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         if thinking and _private_turn:
             debug_log(f"  💭 LLM thinking: ({len(thinking)} characters, private turn)", "planning")
         elif thinking:
-            debug_log(f"  💭 LLM thinking: '{thinking[:300]}{'...' if len(thinking) > 300 else ''}'", "planning")
+            debug_log(f"  💭 LLM thinking: '{scrub_secrets(thinking)[:300]}{'...' if len(thinking) > 300 else ''}'", "planning")
 
         # Extract tool call if present
         t_name, t_args, t_call_id = _extract_structured_tool_call(llm_resp)
+
+        if voice is not None and voice.begun:
+            # The user is already hearing this response, so it is the answer. A call in it is not run.
+            if t_name:
+                debug_log(f"  ⚠️ {t_name} call after the answer had begun is not run", "planning")
+            reply = voice.settle(_written, lookup_dropped=bool(t_name) and t_name != "stop" and not _tool_mode)
+            break
 
         # ALWAYS append the assistant's response to messages exactly as received
         assistant_msg = {"role": "assistant", "content": content}
@@ -2542,7 +2671,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
 
             if _tool_mode and _tool_phase:
                 _tool_phase_calls.append(tool_name)
-            if _tool_mode and tool_name == RECALL_TOOL:
+            if _tool_mode and policy is None and tool_name == RECALL_TOOL:
                 # The engine's own memory lookup with the tool model's keywords and questions; the
                 # result is the tool result and joins the reply phase's system message.
                 _recall = recall_arguments(tool_args)
@@ -2647,9 +2776,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                 language=language,
                 request_ref=_confirmation_ref,
             )
+            check_cancelled()
             _question = _held_question(tool_name, tool_call_id, result, use_text_tools)
             if _question:
                 reply = _question
+                break
+            if result.outcome_unknown:
+                reply = _unknown_action(tool_name, tool_call_id, result, use_text_tools)
                 break
 
             # Handle stop tool - end conversation without response
@@ -2876,7 +3009,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             candidate_reply = extracted
             malformed_fallback = False
         elif _is_malformed_json_response(content):
-            debug_log(f"  ⚠️ Malformed content — delivering error reply: '{content[:80]}...'", "planning")
+            debug_log(f"  ⚠️ Malformed content — delivering error reply"
+                      + (f": '{scrub_secrets(content)[:80]}...'" if policy is None else ""), "planning")
             is_small = detect_model_size(cfg.llm_chat_model) == ModelSize.SMALL
             candidate_reply = (
                 "I had trouble understanding that request. "
@@ -2890,11 +3024,12 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             candidate_reply = content
             malformed_fallback = False
 
-        reply = candidate_reply
-        last_candidate_reply = candidate_reply
+        reply = scrub_secrets(candidate_reply) if _answers else candidate_reply
+        last_candidate_reply = reply
         break
 
     # Step 9: Handle error case - return error message if no reply
+    check_cancelled()
     if not reply or not reply.strip():
         # Max-turn backstop: the loop exhausted its turns without producing
         # a natural-language reply (e.g. pure tool-call loop). Run a cheap
@@ -2930,7 +3065,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         debug_log("no reply generated, returning error message", "planning")
 
         return _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet,
-                              record_tools=_maybe_record_tool_carryover, error=True)
+                              record_tools=_maybe_record_tool_carryover, error=True, voice=voice)
 
     return _deliver_reply(reply, redacted, cfg, tts, dialogue_memory, quiet,
-                          record_tools=_maybe_record_tool_carryover)
+                          record_tools=_maybe_record_tool_carryover, voice=voice)

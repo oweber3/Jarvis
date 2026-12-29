@@ -1,6 +1,6 @@
 # Registering the Microsoft and Google sign-in apps
 
-**Sign in with Microsoft** and **Sign in with Google** (Settings → Calendar & Email) need an OAuth app registered once by whoever publishes a Jarvis build. The registration holds the app's name and permissions. Users never see it or touch it: they click the button, sign in in their browser and allow read access.
+**Sign in with Microsoft** and **Sign in with Google** (Settings → Connections → Calendar and email) need an OAuth app registered once by whoever publishes a Jarvis build. The registration holds the app's name and permissions. Users never see it or touch it: they click the button, sign in in their browser and allow read access.
 
 This guide is for the project owner. It covers both registrations and where to paste the IDs. Until the IDs are in, the buttons are hidden, and every other option still works (Gmail app password, IMAP, calendar links, classic Outlook).
 
@@ -69,7 +69,7 @@ Optional: the loopback redirect works through `http://localhost` as registered. 
 - **Privacy policy**: on the same domain. It must say which Google data Jarvis accesses (calendar events, read only), how it is used (answering the user's questions on their own PC), that it is not stored on servers or shared, and that use complies with the Google API Services User Data Policy, including the Limited Use requirements.
 - **Scope justification**: a short explanation of why `calendar.readonly` is needed ("to answer the user's spoken questions about their own schedule, read only, on their device").
 - **Demo video** (unlisted YouTube link): show the full flow in English.
-  - Start Jarvis, open Settings → Calendar & Email and click Sign in with Google.
+  - Start Jarvis, open Settings → Connections → Calendar and email and click Sign in with Google.
   - Show the consent screen with the app name and the client ID visible in the browser address bar.
   - Then show Jarvis answering "what's on today?" from the calendar.
 - **Branding**: the app name and logo must match your home page.
@@ -92,7 +92,7 @@ To try an ID before committing it, put the same keys in your own `~/.config/jarv
 
 Then check it works:
 
-1. Start Jarvis and open **Settings → Calendar & Email**. The sign-in buttons should be enabled.
+1. Start Jarvis and open **Settings → Connections → Calendar and email**. The sign-in buttons should be enabled.
 2. Click **Sign in with Microsoft**, sign in in the browser and allow access. The browser shows "Signed in" and the account appears in the list. Click **Test**.
 3. Do the same with **Sign in with Google**.
 4. Restart Jarvis when asked and say "what's on today?".

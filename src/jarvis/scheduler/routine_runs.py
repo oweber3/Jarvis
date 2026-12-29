@@ -70,7 +70,7 @@ def run_scheduled_routine(routine: Any, cfg: Any, *, announce: Callable[..., Non
         if not text:
             debug_log("briefing unavailable; saying so", "scheduler")
             text = phrases.text("briefing_unavailable", language, routine=name)
-        announce(text, private_sources=private)
+        announce(f"{result.text}\n\n{text}" if result.outcome_unknown else text, private_sources=private)
         return
     if not result.success:
         announce(result.text, private_sources=private)

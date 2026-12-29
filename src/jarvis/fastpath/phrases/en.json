@@ -1370,6 +1370,22 @@
       ]
     },
     {
+      "id": "reply_mode.api",
+      "family": "reply_mode",
+      "tool": "replyMode",
+      "args": {
+        "action": "set",
+        "mode": "api"
+      },
+      "reply": null,
+      "phrases": [
+        "use api",
+        "use a p i mode",
+        "use api mode",
+        "switch to api mode"
+      ]
+    },
+    {
       "id": "personality.butler",
       "family": "personality",
       "tool": "personality",

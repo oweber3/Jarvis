@@ -129,23 +129,6 @@ def delete_index(cfg: Any = None) -> int:
     return removed
 
 
-# Set when the user switches cloud sharing off while Jarvis runs; switching it on waits for a restart.
-_sharing_stopped = False
-
-
-def stop_cloud_sharing() -> None:
-    """Withhold document search from Codex and Claude from now on, before the saved setting is reloaded."""
-    global _sharing_stopped
-    _sharing_stopped = True
-    print("🔒 Document search no longer shared with Codex or Claude", flush=True)
-    debug_log("document search cloud sharing stopped", "documents")
-
-
-def shared_with_cloud(cfg: Any) -> bool:
-    """Whether Codex and Claude may search the documents: only a real ``True``, and not stopped since."""
-    return getattr(cfg, "document_search_share_with_cloud", False) is True and not _sharing_stopped
-
-
 @dataclass
 class SearchResult:
     available: bool                      # False when the query could not be embedded
