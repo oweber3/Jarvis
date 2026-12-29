@@ -55,11 +55,10 @@ def _link_recent_file(tmp_path, monkeypatch) -> None:
     from comtypes.persist import IPersistFile
     from comtypes.shelllink import IShellLinkW, ShellLink
 
-    home, appdata = tmp_path / "home", tmp_path / "appdata"
+    home, appdata = tmp_path / "home", tmp_path / "appdata"  # USERPROFILE stays: the shell caches it
     recent = appdata / "Microsoft" / "Windows" / "Recent"
     (home / "Downloads").mkdir(parents=True)
     recent.mkdir(parents=True)
-    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("APPDATA", str(appdata))
     target = home / "Downloads" / "lease_agreement_2027.pdf"
     target.write_bytes(b"%PDF-1.4")

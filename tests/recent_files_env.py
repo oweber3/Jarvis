@@ -30,13 +30,16 @@ def make_link(link: os.PathLike, target: os.PathLike, opened: float) -> None:
 
 
 def make_env(cfg, tmp_path, monkeypatch):
-    """Point the profile folders at ``tmp_path`` and turn the activity log on in ``cfg``."""
+    """Point Jarvis's home and Recent folder at ``tmp_path`` and turn the activity log on in ``cfg``."""
     home = tmp_path / "home"
     (home / "Documents").mkdir(parents=True)
     recent = tmp_path / "appdata" / "Microsoft" / "Windows" / "Recent"
     recent.mkdir(parents=True)
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("HOME", str(home))
+    # Not through USERPROFILE: the shell caches the known folders it first resolves for the whole process,
+    # so a scratch profile would stay behind for later tests.
+    expand = os.path.expanduser
+    monkeypatch.setattr(os.path, "expanduser", lambda path: str(home) + str(path)[1:]
+                        if str(path) == "~" or str(path).startswith(("~/", "~\\")) else expand(path))
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     cfg.db_path = str(tmp_path / "jarvis.db")
     cfg.activity_log_enabled = True
