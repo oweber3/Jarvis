@@ -231,7 +231,7 @@ def test_unexpected_exit_reports_one_generic_notice(tray, bundled):
         tray.daemon_process = None
         tray._on_daemon_finished()  # normal queued completion, before the poll
     else:
-        tray.daemon_process = SimpleNamespace(poll=lambda: 7)
+        tray.daemon_process = SimpleNamespace(pid=1234, poll=lambda: 7)
 
     tray.check_daemon_status()
     tray.check_daemon_status()

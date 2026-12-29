@@ -263,6 +263,8 @@ In bundled mode, the daemon runs in the same process, so callbacks can be set di
 
 #### Subprocess Mode (Development)
 
+The development tray starts its daemon in the checkout root. It atomically records the checkout, daemon PID and start time and owning tray PID in a checkout-specific file beside the config, removed on exit. Startup checks only this record. It must match a live daemon's start time, exact module invocation and working directory, and its tray must be gone. Windows also checks the recorded parent PID. Missing, damaged or unverifiable records authorise no action. Only this daemon and its helper descendants are stopped, leaving user applications open.
+
 In subprocess mode, the daemon runs as a separate process. IPC is achieved via stdout:
 - **Diary updates**: Daemon emits JSON events prefixed with `__DIARY__:` (e.g., `__DIARY__:{"type":"token","data":"Hello"}`)
 - **Assistant state**: the daemon emits `__ASSISTANT_STATE__:<state>` (for example `__ASSISTANT_STATE__:listening`) after each change of `jarvis.assistant_state`, only when the desktop app started it (`JARVIS_STDIN_IPC=1`, not frozen); the log reader sets the face's `JarvisStateManager` to it. The line is found anywhere in a line, like the confirmation events, and never reaches the log viewer
