@@ -69,7 +69,7 @@ def test_a_disabled_extension_has_no_page_and_keeps_its_values(open_window):
 
     win, cfg = open_window({"robot_level": 7})
     assert sidebar_labels(win) == [label for _key, label in CATEGORIES]
-    win._widgets["windows_tools_enabled"].setChecked(False)
+    win._widgets["fast_commands_enabled"].click()
     win._widgets["low_power_mode"].click()
     assert json.loads(cfg.read_text())["robot_level"] == 7
 

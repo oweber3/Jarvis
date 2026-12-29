@@ -131,6 +131,7 @@ def test_settings_button_dispatches_without_saving(tray, monkeypatch, route, fea
     tray.daemon_process = SimpleNamespace(stdin=wire) if route == "subprocess" else None
     succeeded = threading.Event()
     if feature == "activity":
+        monkeypatch.setattr(settings_window, "sys", SimpleNamespace(platform="win32"))
         monkeypatch.setattr(daemon, "delete_activity_history", succeeded.set)
         monkeypatch.setattr(activity, "delete_history", succeeded.set)
         prefix = daemon.ACTIVITY_IPC_PREFIX

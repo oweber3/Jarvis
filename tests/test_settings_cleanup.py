@@ -86,9 +86,11 @@ def test_appearance_leads_the_first_page():
 
 
 @pytest.mark.unit
-def test_windows_page_names_the_config_only_features_and_their_specs(window_with):
+def test_windows_page_names_the_config_only_features_and_their_specs(window_with, monkeypatch):
+    from types import SimpleNamespace
     from desktop_app.settings_window import CONFIG_ONLY_WINDOWS_KEYS
 
+    monkeypatch.setattr("desktop_app.settings_window.sys", SimpleNamespace(platform="win32"))
     win, _cfg = window_with({})
     try:
         text = win._windows_config_note.text()

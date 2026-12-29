@@ -185,7 +185,10 @@ def test_an_echoed_key_never_reaches_the_reply(provider, api):
 
 
 def test_eval_profile_uses_the_selected_model_and_an_inert_executor(provider, tmp_path):
+    from unittest.mock import patch
     from evals.codex_runner import main
+    from jarvis.tools.builtin.windows.system_volume import SystemVolumeTool
+    from jarvis.tools.registry import BUILTIN_TOOLS
 
     def mute(model):
         model.execute("systemVolume", {"action": "mute"})
@@ -195,9 +198,11 @@ def test_eval_profile_uses_the_selected_model_and_an_inert_executor(provider, tm
     key.write_text(FAKE_KEY)
     assert keys.remove_key()
     path = tmp_path / "report.json"
-    assert main(["--mode", "api", "--base-url", provider.url, "--model", "eval-model",
-                 "--key-file", str(key), "--only", "bridge_answer_after_tool",
-                 "--reasoning-effort", "low", "--out", str(path)]) == 0
+    # The mute case needs the Windows tool schema even on other hosts. Execution stays inert.
+    with patch.dict(BUILTIN_TOOLS, {"systemVolume": SystemVolumeTool()}):
+        assert main(["--mode", "api", "--base-url", provider.url, "--model", "eval-model",
+                     "--key-file", str(key), "--only", "bridge_answer_after_tool",
+                     "--reasoning-effort", "low", "--out", str(path)]) == 0
     report = json.loads(path.read_text(encoding="utf8"))
     assert report["summary"]["passed"] == 1 and provider.bodies[0]["model"] == "eval-model"
     assert all(body["reasoning_effort"] == "low" for body in provider.bodies)

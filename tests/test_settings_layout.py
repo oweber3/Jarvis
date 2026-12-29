@@ -173,7 +173,11 @@ def test_config_loader_fallbacks_agree_with_the_defaults():
 
 
 @pytest.mark.unit
-def test_numbers_show_as_many_decimals_as_their_step(window_with):
+def test_numbers_show_as_many_decimals_as_their_step(window_with, monkeypatch):
+    from types import SimpleNamespace
+
+    # The thousandth-step gesture control is available on Windows.
+    monkeypatch.setattr("desktop_app.settings_window.sys", SimpleNamespace(platform="win32"))
     win, _cfg = window_with({"llm_chat_timeout_sec": 45.0, "gesture_snap_speed_response": 0.005})
     assert win._widgets["llm_chat_timeout_sec"].text() == "45 s"
     assert win._widgets["voice_wake_wait_seconds"].text() == "4.5 s"
