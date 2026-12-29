@@ -2299,6 +2299,7 @@ class ModelsPage(ScrollableWizardPage):
 
         self._is_complete = False
         self._missing_models = []
+        self._pulling = False
         self._current_model_index = 0
         self._worker = None
 
@@ -2484,6 +2485,8 @@ class ModelsPage(ScrollableWizardPage):
     def initializePage(self):
         from jarvis.config import _load_json
 
+        if self._pulling:
+            return  # Back and Next must not replace the active download list.
         saved = _load_json(default_config_path())
         # Keep the hardware recommendation for a new installation only. Populating
         # a combo must not trigger the downgrade logic for a manual selection.
@@ -2498,7 +2501,14 @@ class ModelsPage(ScrollableWizardPage):
                     combo.addItem(f"{model} (current)", model)
             self._sync_combo_states()
 
+    def _set_pulling(self, active):
+        self._pulling = active
+        for control in (self._chat_combo, self._fast_combo, self._link_cb, self.install_btn, self.skip_btn):
+            control.setEnabled(not active)
+
     def _install_models(self):
+        if self._pulling:
+            return
         if not self._save_model_to_config():
             self.status_label.setText("Could not save the model selection. Check config.json.")
             set_role(self.status_label, "status-warning")
@@ -2508,10 +2518,12 @@ class ModelsPage(ScrollableWizardPage):
             self.completeChanged.emit()
             return
         self._current_model_index = 0
+        self._set_pulling(True)
         self._install_next_model()
 
     def _install_next_model(self):
         if self._current_model_index >= len(self._missing_models):
+            self._set_pulling(False)
             self.progress.setVisible(False)
             self.log_output.setVisible(False)
             self.log_output.clear()
@@ -2520,8 +2532,6 @@ class ModelsPage(ScrollableWizardPage):
             set_role(self.status_label, "status-success")
             return
         m = self._missing_models[self._current_model_index]
-        self.install_btn.setEnabled(False)
-        self.skip_btn.setEnabled(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, 0)
         self.log_output.setVisible(True)
@@ -2553,8 +2563,7 @@ class ModelsPage(ScrollableWizardPage):
             self.progress.setVisible(False)
             self.status_label.setText(f"Failed to install model. {message}")
             set_role(self.status_label, "status-error")
-            self.install_btn.setEnabled(True)
-            self.skip_btn.setEnabled(True)
+            self._set_pulling(False)
 
     def _skip_models(self):
         self._is_complete = True

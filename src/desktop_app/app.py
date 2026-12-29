@@ -530,7 +530,7 @@ def _trim_extension_modules(logs: str) -> str:
 
 
 def _extract_fatal_section(logs: str) -> str:
-    """Extract the 'Fatal Python error' header + current thread stack.
+    """Extract a Python or Windows fatal exception header and current thread stack.
 
     In faulthandler dumps these lines carry the actual crash cause and
     appear between the fatal error line and the first other thread
@@ -538,8 +538,7 @@ def _extract_fatal_section(logs: str) -> str:
     Returns "" if not found.
     """
     import re
-    # Find "Fatal Python error: ..." line
-    m = re.search(r'^Fatal Python error: .+$', logs, re.MULTILINE)
+    m = re.search(r'^(?:Fatal Python error|Windows fatal exception): .+$', logs, re.MULTILINE)
     if not m:
         return ""
 
@@ -788,6 +787,12 @@ def collect_macos_crash_report(
         return None
 
 
+_NATIVE_STAGES = {
+    DesktopEvent.PIPER_RENDERING: "🔊 Piper is rendering its first sentence",
+    DesktopEvent.PIPER_AUDIO_READY: "🔊 Piper returned audio",
+}
+
+
 def check_previous_crash() -> Optional[str]:
     """
     Check if previous session crashed and return crash details if so.
@@ -806,8 +811,10 @@ def check_previous_crash() -> Optional[str]:
             # Check for crash log content
             if crash_log.exists():
                 content = crash_log.read_text(encoding='utf-8', errors='replace')
-                # Only report if there's actual crash info (faulthandler output or errors)
-                if 'Fatal' in content or 'Error' in content or 'Traceback' in content:
+                # A native exit() can bypass Python and faulthandler completely.
+                if content.rstrip().endswith(_NATIVE_STAGES[DesktopEvent.PIPER_RENDERING]):
+                    content += "\nError: Jarvis stopped before Piper returned audio.\n"
+                if any(key in content for key in ('Fatal', 'Windows fatal exception:', 'Error', 'Traceback')):
                     from desktop_app.report_filter import report_safe_log
                     # The bundled app's crash log holds the daemon's output, conversation included.
                     crash_content = report_safe_log(content)
@@ -2082,8 +2089,19 @@ class DaemonThread(KeepAliveWorker):
         old_stderr = sys_module.stderr
 
         try:
-            # Redirect stdout/stderr to capture logs
-            log_writer = LogStream(lambda line: _publish_daemon_line(self.log_signals, line, self))
+            def publish(line):
+                # The crash file must survive a native exit. Never copy arbitrary
+                # daemon output (conversation, paths and IPC) into it.
+                if old_stderr is not None and line.startswith(DESKTOP_EVENT_PREFIX):
+                    stage = _NATIVE_STAGES.get(line[len(DESKTOP_EVENT_PREFIX):].strip())
+                    if stage:
+                        try:
+                            print(stage, file=old_stderr, flush=True)
+                        except OSError:
+                            pass
+                _publish_daemon_line(self.log_signals, line, self)
+
+            log_writer = LogStream(publish)
             sys_module.stdout = log_writer
             sys_module.stderr = log_writer
 
@@ -3839,6 +3857,10 @@ class ServerCheckWorker(KeepAliveWorker):
 
 def main() -> int:
     """Main entry point for the desktop app."""
+    if sys.argv[1:] == ["--check-bundle"]:
+        from desktop_app.bundle_check import run
+        return run(Path.cwd() / "bundle-check.log")
+
     # Smoke-test fast path: runs before any UI, crash logging, or setup checks.
     if "--smoke-test" in set(sys.argv[1:]):
         return _smoke_test_main()

@@ -4,9 +4,10 @@ PyInstaller spec file for Jarvis Desktop App
 Builds a standalone executable for Windows, macOS, and Linux
 """
 
+import json
 import sys
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
 
 block_cipher = None
 
@@ -31,6 +32,7 @@ datas = [
     (str(src_path / 'desktop_app' / 'desktop_assets' / '*.png'), 'desktop_app/desktop_assets'),
     (str(src_path / 'jarvis' / 'fastpath' / 'phrases' / '*.json'), 'jarvis/fastpath/phrases'),
     (str(src_path / 'jarvis' / 'scheduler' / 'phrases' / '*.json'), 'jarvis/scheduler/phrases'),
+    (str(src_path / 'jarvis' / 'tools' / 'phrases' / '*.json'), 'jarvis/tools/phrases'),
     (str(src_path / 'jarvis' / 'platform' / 'windows' / 'zone_labels' / '*.json'), 'jarvis/platform/windows/zone_labels'),
     (str(src_path / 'jarvis' / 'tools' / 'builtin' / 'windows' / 'control_words' / '*.json'), 'jarvis/tools/builtin/windows/control_words'),
     (str(src_path / 'jarvis' / 'platform' / 'windows' / '*.json'), 'jarvis/platform/windows'),
@@ -65,6 +67,21 @@ if tashkeel_data.exists():
 # system zoneinfo database). macOS/Linux read /usr/share/zoneinfo at runtime
 # and do not need the pip package.
 if sys.platform == 'win32':
+    # Derive the check from the source tree, independently of what Analysis finds.
+    modules = sorted(
+        '.'.join(path.relative_to(src_path).with_suffix('').parts).removesuffix('.__init__')
+        for area in ('autopilot', 'selection_edit', 'listening', 'platform/windows', 'tools/builtin')
+        for path in (src_path / 'jarvis' / area).rglob('*.py')
+    )
+    resources = {
+        path.relative_to(src_path).as_posix(): path.stat().st_size
+        for pattern in ('jarvis/**/*.json', 'jarvis/webchat/static/**/*', 'jarvis/remote/static/**/*',
+                        'desktop_app/desktop_assets/*.png')
+        for path in src_path.glob(pattern) if path.is_file()
+    }
+    manifest = Path(workpath) / 'bundle-check.json'
+    manifest.write_text(json.dumps({'modules': modules, 'resources': resources}), encoding='utf-8')
+    datas.append((str(manifest), '.'))
     try:
         datas += collect_data_files('tzdata')
         print("Bundling tzdata for zoneinfo support on Windows")
@@ -137,11 +154,14 @@ hiddenimports = [
     'jarvis.listening.wake_sound',
     'jarvis.listening.voiceprint',
     'jarvis.listening.enrolment',
+    'jarvis.listening.turn_end',
+    # The hand landmarker loads its native library via importlib.resources.
+    'mediapipe.tasks.c',
+    'cv2',
     # Memory modules
     'jarvis.memory',
     'jarvis.memory.conversation',
     'jarvis.memory.db',
-    'jarvis.memory.embeddings',
     # Output modules
     'jarvis.output',
     'jarvis.output.tts',
@@ -149,12 +169,10 @@ hiddenimports = [
     'jarvis.output.model_download',
     'jarvis.output.piper_voices',
     'jarvis.output.voice_preview',
-    'jarvis.output.tune_player',
     # Piper TTS (local neural TTS)
     'piper',
     'piper.voice',
     'piper.config',
-    'piper.download',
     'piper.download_voices',
     'piper.phonemize_espeak',
     'piper.phoneme_ids',
@@ -162,9 +180,6 @@ hiddenimports = [
     'onnxruntime',
     'onnxruntime.capi',
     'onnxruntime.capi._pybind_state',
-    # Profile modules
-    'jarvis.profile',
-    'jarvis.profile.profiles',
     # Reply modules
     'jarvis.reply',
     'jarvis.reply.engine',
@@ -181,7 +196,6 @@ hiddenimports = [
     'jarvis.tools.builtin.nutrition.delete_meal',
     'jarvis.tools.builtin.nutrition.fetch_meals',
     'jarvis.tools.builtin.nutrition.log_meal',
-    'jarvis.tools.builtin.recall_conversation',
     'jarvis.tools.builtin.refresh_mcp_tools',
     'jarvis.tools.builtin.screenshot',
     'jarvis.tools.builtin.web_search',
@@ -351,7 +365,7 @@ hiddenimports = [
 a = Analysis(
     ['src/desktop_app/app.py'],
     pathex=[str(src_path)],
-    binaries=[],
+    binaries=collect_dynamic_libs('mediapipe'),
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -367,8 +381,6 @@ a = Analysis(
         'transformers',  # Heavy ML library (not needed, faster_whisper uses ctranslate2)
         'safetensors',
         'accelerate',
-        'cv2',  # OpenCV - not needed for core functionality
-        'opencv-python',
         'matplotlib',  # Not needed for core app
         'notebook',
         'jupyter',
@@ -389,7 +401,6 @@ a = Analysis(
 excluded_binary_patterns = [
     'torch', 'libtorch', 'libcaffe2',  # PyTorch (~1.5GB)
     'torchaudio', 'torchvision',
-    'cv2', 'opencv', 'libopencv',  # OpenCV (~500MB)
     'sklearn', 'scikit',  # scikit-learn
     'transformers',  # Heavy ML library
     'chatterbox',

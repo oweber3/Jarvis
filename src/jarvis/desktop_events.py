@@ -18,6 +18,8 @@ class DesktopEvent(StrEnum):
     WHISPER_READY = "whisper_ready"
     PIPER_DOWNLOAD_READY = "piper_download_ready"
     PIPER_DOWNLOAD_FAILED = "piper_download_failed"
+    PIPER_RENDERING = "piper_rendering"
+    PIPER_AUDIO_READY = "piper_audio_ready"
     KOKORO_DOWNLOAD_READY = "kokoro_download_ready"
     KOKORO_DOWNLOAD_FAILED = "kokoro_download_failed"
     CHATTERBOX_PREPARING = "chatterbox_preparing"

@@ -821,6 +821,7 @@ class PiperTTS(_QueuedTTS):
         self._initialized = False
         self._init_lock = threading.Lock()
         self._init_error: Optional[str] = None
+        self._first_render = True
 
     def _ensure_initialized(self) -> bool:
         """Load the voice once. Returns True when one is ready to speak."""
@@ -934,12 +935,17 @@ class PiperTTS(_QueuedTTS):
         for text in sentences:
             if cancelled.is_set():
                 return
+            if self._first_render:
+                emit_desktop_event(DesktopEvent.PIPER_RENDERING)
             for chunk in voice.synthesize(text, config):
                 if cancelled.is_set():
                     return
                 samples = chunk.audio_int16_array
                 if not len(samples):
                     continue
+                if self._first_render:
+                    self._first_render = False
+                    emit_desktop_event(DesktopEvent.PIPER_AUDIO_READY)
                 if produced and pause:
                     yield np.zeros(pause, dtype=np.int16), rate, ""
                 yield samples, rate, text

@@ -20,7 +20,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
-      new_release_published: ${{ steps.semantic.outputs.new_release_published }}
+      release_needed: ${{ steps.semantic.outputs.release_needed }}
       new_release_version: ${{ steps.semantic.outputs.new_release_version }}
       new_release_git_tag: ${{ steps.semantic.outputs.new_release_git_tag }}
 
@@ -44,25 +44,24 @@ jobs:
             @semantic-release/github@9 \
             conventional-changelog-conventionalcommits@7
 
-      - name: 🏷️ Semantic Release
+      - name: 🏷️ Determine the next version without publishing a tag or release
         id: semantic
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          npx semantic-release --debug > release_output.log 2>&1 || true
+          set -eo pipefail
+          semantic-release --dry-run 2>&1 | tee release_output.log
 
-          if grep -q "Published release" release_output.log; then
-            echo "new_release_published=true" >> $GITHUB_OUTPUT
-            VERSION=$(grep "Published release" release_output.log | sed -n 's/.*Published release \([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p')
+          VERSION=$(sed -n 's/.*Published release \([0-9]\+\.[0-9]\+\.[0-9]\+\) on default channel.*/\1/p' release_output.log | head -1)
+          if [ -n "$VERSION" ]; then
+            echo "release_needed=true" >> $GITHUB_OUTPUT
             echo "new_release_version=$VERSION" >> $GITHUB_OUTPUT
             echo "new_release_git_tag=v$VERSION" >> $GITHUB_OUTPUT
-            echo "✅ Released version $VERSION"
+            echo "📦 Building version $VERSION"
           else
-            echo "new_release_published=false" >> $GITHUB_OUTPUT
+            echo "release_needed=false" >> $GITHUB_OUTPUT
             echo "ℹ️ No release created (no releasable changes found)"
           fi
-
-          cat release_output.log
 
   # ── Build desktop apps (develop only; main builds stable-stamped below) ─
   build-desktop:
@@ -82,7 +81,7 @@ jobs:
   # stable installs report channel "stable" and only see stable updates.
   build-stable:
     needs: [semantic-release]
-    if: always() && needs.semantic-release.result == 'success' && needs.semantic-release.outputs.new_release_published == 'true'
+    if: needs.semantic-release.outputs.release_needed == 'true'
     uses: ./.github/workflows/build-desktop.yml
     with:
       version: ${{ needs.semantic-release.outputs.new_release_version }}
@@ -93,13 +92,17 @@ jobs:
   release-main:
     needs: [semantic-release, build-stable]
     runs-on: ubuntu-latest
-    if: always() && needs.semantic-release.result == 'success' && needs.semantic-release.outputs.new_release_published == 'true'
+    if: needs.build-stable.result == 'success' && needs.semantic-release.outputs.release_needed == 'true'
 
     permissions:
       contents: write
       actions: read  # gh run download reads this run's artifacts
 
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
       - name: 📥 Download artifacts from build-stable
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -127,6 +130,20 @@ jobs:
         run: |
           echo "Available artifacts:"
           find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" \) | sort || echo "(none)"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - name: 🏷️ Publish the checked version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_VERSION: ${{ needs.semantic-release.outputs.new_release_version }}
+        run: |
+          set -eo pipefail
+          npm install -g semantic-release@22 @semantic-release/github@9 conventional-changelog-conventionalcommits@7
+          semantic-release 2>&1 | tee release_output.log
+          grep -Fq "Published release $EXPECTED_VERSION on default channel" release_output.log
 
       - name: 📎 Attach binaries to release
         uses: softprops/action-gh-release@v3
@@ -174,7 +191,7 @@ jobs:
   release-develop:
     needs: [build-desktop]
     runs-on: ubuntu-latest
-    if: always() && github.ref == 'refs/heads/develop'
+    if: needs.build-desktop.result == 'success' && github.ref == 'refs/heads/develop'
 
     permissions:
       contents: write

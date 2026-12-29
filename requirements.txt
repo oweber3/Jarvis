@@ -20,7 +20,9 @@ regex>=2024.11.6
 pynput>=1.7.6
 geoip2==4.8.0
 tzdata==2026.1; sys_platform == "win32"
-miniupnpc==2.2.8
+# The 2.2.8 Windows wheel links to miniupnpc.dll without shipping it.
+miniupnpc==2.3.3; sys_platform == "win32"
+miniupnpc==2.2.8; sys_platform != "win32"
 pytest==8.3.2
 pytest-repeat==0.9.3
 mcp==1.13.1
