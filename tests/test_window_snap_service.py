@@ -1,4 +1,5 @@
 """WindowSnapService: the camera runs only while the mode is on, and stopping always lets go of a held window."""
+import threading
 import time
 
 import pytest
@@ -87,6 +88,33 @@ def test_stopping_lets_go_of_a_held_window_and_releases_the_camera(mock_config, 
     count = len(desk.events)
     tracker.deliver(frame(time.perf_counter() + 2, hand(0.7, 0.5, gesture="fist")))  # a late frame changes nothing
     assert len(desk.events) == count and desk.of("drop") == []
+
+
+def test_a_second_stop_returns_only_once_the_first_has_released_the_camera(mock_config, desk):
+    """Crossed wrists stop the mode on their own thread; shutting down meanwhile must not outrun it."""
+    svc = service(mock_config, desk)
+    svc.start()
+    tracker = FakeTracker.instances[-1]
+    entered, release = threading.Event(), threading.Event()
+    finish = tracker.stop
+
+    def slow_stop():
+        entered.set()
+        release.wait(5)
+        finish()
+
+    tracker.stop = slow_stop
+    first = threading.Thread(target=svc.stop)
+    first.start()
+    assert entered.wait(5)
+    camera_on_at_return = []
+    second = threading.Thread(target=lambda: (svc.stop(), camera_on_at_return.append(tracker.running)))
+    second.start()
+    second.join(0.2)
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert camera_on_at_return == [False]
 
 
 def test_stopping_when_off_is_harmless(mock_config, desk):
