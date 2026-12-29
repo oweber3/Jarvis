@@ -144,6 +144,27 @@ def test_an_action_depending_on_a_wait_needs_a_fresh_look():
     assert [a.kind for a in step.actions] == ["wait"] and not step.last
 
 
+def test_split_enter_counts_towards_the_action_limit_without_partial_typing():
+    prefix = [{"a": "click", "t": "e1"}] * (planning.MAX_ACTIONS - 1)
+    step = answer(*prefix, {"a": "type", "t": "e2", "text": "A\n"}, last=True, say="Done.")
+    assert [a.kind for a in step.actions] == ["click"] * len(prefix) and not step.last
+
+
+@pytest.mark.parametrize("item", [
+    {"a": ["click"], "t": "e1"},
+    {"a": "type", "t": 2, "text": "A"},
+    {"a": "type", "clear": "true", "text": "A"},
+    {"a": "type", "t": "e2", "text": "A" * (planning.MAX_TEXT + 1)},
+    {"a": "scroll", "n": float("inf")},
+    {"a": "scroll", "n": 1.5},
+    {"a": "scroll", "n": planning.MAX_NOTCHES + 1},
+    {"a": "click", "t": 42, "x": 5, "y": 10},
+    {"a": "site", "url": "https://example.org/" + "a" * 300},
+])
+def test_a_malformed_action_cannot_turn_into_a_different_action(item):
+    assert answer(item) is None
+
+
 def test_words_are_needed_where_the_user_should_hear_some():
     assert answer(kind="done") is None and answer(kind="say") is None
     assert answer(kind="done", say="It is saved.").say == "It is saved."

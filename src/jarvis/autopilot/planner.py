@@ -208,7 +208,7 @@ def _control_schema() -> dict:
 
 def _act(item: Any, observation: Observation) -> Optional[Act]:
     """One action of the model's answer, or ``None`` when it cannot be done as written."""
-    if not isinstance(item, dict):
+    if not isinstance(item, dict) or not isinstance(item.get("a"), str):
         return None
     kind = item.get("a")
 
@@ -219,12 +219,12 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
     if kind == WAIT:
         return Act(WAIT)
     if kind in (APP, SITE):
-        name = " ".join(words("name" if kind == APP else "url").split())[:300]
-        return Act(kind, text=name) if name else None
+        name = " ".join(words("name" if kind == APP else "url").split())
+        return Act(kind, text=name) if 0 < len(name) <= 300 else None
     if kind == "key":
         return Act(kind, text=words("k").strip().lower()) if words("k").strip() else None
     target = point = None
-    if words("t"):
+    if "t" in item:
         target = observation.target(words("t").strip())
         if target is None:
             return None
@@ -237,13 +237,15 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
     if kind in CLICKS:
         return Act(kind, point, target) if point else None
     if kind == "type":
-        text = words("text")[:MAX_TEXT].replace("\r\n", "\n").replace("\r", "\n")
+        if len(words("text")) > MAX_TEXT or not isinstance(item.get("clear", False), bool):
+            return None
+        text = words("text").replace("\r\n", "\n").replace("\r", "\n")
         return Act(kind, point, target, text, clear=item.get("clear") is True) if text else None
     if kind == "scroll":
         amount = item.get("n", 3)
-        if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not int(amount):
+        if type(amount) is not int or not 0 < abs(amount) <= MAX_NOTCHES:
             return None
-        return Act(kind, point, target, notches=max(-MAX_NOTCHES, min(MAX_NOTCHES, int(amount))))
+        return Act(kind, point, target, notches=amount)
     if kind == "drag":
         end = observation.on_screen(item.get("x2"), item.get("y2"))
         return Act(kind, point, target, end=end) if point and end else None
@@ -266,11 +268,14 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
     items = raw["do"] if isinstance(raw.get("do"), list) else []
     for item in items[:MAX_ACTIONS]:
         act = _act(item, observation)
-        if act is None:
+        if act is None or len(actions) >= MAX_ACTIONS:
             whole = False
             break
         if act.kind == "type" and act.text.endswith("\n") and act.text.strip("\n"):
             # Enter after the text is an action of its own, judged where the focus is by then.
+            if len(actions) + 2 > MAX_ACTIONS:
+                whole = False
+                break
             actions += [replace(act, text=act.text.rstrip("\n")), Act("key", text="enter")]
             continue
         actions.append(act)
