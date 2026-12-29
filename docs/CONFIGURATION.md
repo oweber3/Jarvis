@@ -349,21 +349,42 @@ Spec: `src/jarvis/apple_music/apple_music.spec.md`.
 
 ### Autopilot
 
-Autopilot is a mode you start, in which Jarvis looks at the window in front of you and shows you where things are, step by step. It never clicks, types or moves the pointer. It is off by default: turn on **Allow Autopilot** in Settings → Extras → Autopilot (`autopilot_enabled`) and restart Jarvis.
+Autopilot is a mode you start, in which Jarvis works with the window in front of you. It is off by default: turn on **Allow Autopilot** in Settings → Computer control → Autopilot (`autopilot_enabled`) and restart Jarvis. It has two levels:
 
-- **Start it** by saying "start autopilot", with the hotkey if you set one, or with **Start or Stop Autopilot** in the tray. An amber frame and a small bar at the top show that it is on.
-- **Ask** without saying Jarvis's name: "where do I add a page number?", "help me connect my headphones". When a task has several steps, the next one appears once you have done the last.
-- **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked and when you switch to a cloud reply mode.
+- **Guide** shows you where things are, step by step. Say "start autopilot", then ask "where do I add a page number?". It never clicks or types.
+- **Control** does it for you. Say "take control", then "fill in this form with my name and save it". It clicks, types and opens apps, looks at the result, and tells you when it is done.
+
+An amber frame and a small bar at the top show that it is on and who sees your screen. You can also use the hotkey or **Autopilot** in the tray. **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked, and when you change its model.
+
+#### Choosing the model
+
+Autopilot has its own model, apart from the one that answers you.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `autopilot_enabled` | `false` | Makes Autopilot available |
-| `autopilot_hotkey` | empty | Starts or ends it, for example `ctrl+alt+g` |
+| `autopilot_brain` | `follow` | `follow` (whoever answers you), `local`, `codex`, `claude` or `api` |
+| `autopilot_share_with_cloud` | `false` | Lets a model that is not on this PC see your screen. Codex, Claude and API need it |
+| `autopilot_codex_model`, `autopilot_codex_effort` | `gpt-6.1-terra`, `low` | Codex model and effort |
+| `autopilot_codex_fast` | `false` | Quicker steps that use more of your ChatGPT allowance |
+| `autopilot_claude_model`, `autopilot_claude_effort` | `sonnet`, `low` | Claude model and effort |
+| `autopilot_local_model` | empty | Local model. Empty uses the chat model |
+
+In Jarvis's own test of 24 tasks, Terra and Sonnet at low effort got all of them right, in about 1.4 and 0.9 seconds per answer. Medium effort did not help. Haiku was slightly faster with one mistake, and GPT-6 Luna made six. `qwen3.5:4b` works well in Guide but makes too many mistakes for Control.
+
+#### What it may do
+
+| Setting | Default | What it does |
+|---|---|---|
+| `autopilot_input_enabled` | `false` | Lets Control use the real mouse and keyboard. Without it, Control can only press buttons and fill in fields that support it |
+| `autopilot_resume_ms` | `1500` | How long Control waits after you last used the mouse or keyboard |
 | `autopilot_excluded_apps` | `[]` | Applications it never reads, by process name, for example `["KeePassXC"]` |
+| `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | A key such as `ctrl+alt+g`, and whether it starts `guide` or `control` |
 | `autopilot_idle_minutes` | `5` | Ends it after this long without a request or a new step |
 | `autopilot_max_steps` | `25` | Looks and decisions per request |
 
-Everything stays on your PC: it starts only when your chat model runs on this PC, and neither the window nor what Jarvis says about it is saved to the log or the diary. Password fields are blacked out. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask it things while it is on. It needs a capable chat model: `qwen3.5:4b` works well, `qwen3.5:0.8b` does not.
+Control pauses when you move the mouse or press a key. It asks before sending, buying, deleting and similar things, and before clicking something Windows cannot identify. It never touches password fields, administrator windows, terminals or Jarvis's own windows.
+
+With a local model everything stays on your PC. With another, the window in front goes to that provider while Autopilot is on. What is on the screen is not saved to the log or the diary. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name, and Control needs the name.
 
 ### Gesture snapping
 

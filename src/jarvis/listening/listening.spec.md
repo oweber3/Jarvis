@@ -346,7 +346,7 @@ While TTS is playing, echo rejection and stop commands are handled with fast tex
 
 ### 4. Autopilot Session
 
-While an Autopilot session is on (`autopilot/autopilot.spec.md`), speech needs no wake word. An utterance outside the hot window is treated as engaged: it gets the early echo check, the fast commands and the intent judge, and the wake word is still recognised. It is not a hot window in two ways:
+While an Autopilot session is on (`autopilot/autopilot.spec.md`), speech needs no wake word. In its level Control, where words become actions, this holds only for speech that speaker verification accepts as the owner's; a request that says the wake word is then taken as it was heard, without waiting for the intent judge. An utterance outside the hot window is treated as engaged: it gets the early echo check, the fast commands and the intent judge, and the wake word is still recognised. It is not a hot window in two ways:
 
 - When the judge says with high confidence that the speech was not meant for Jarvis, that stands, whatever its reason. In a real hot window it is overridden.
 - It does not answer a pending confirmation. That still takes the wake word or the real hot window, so an overheard "yes" approves nothing. The request carries this to the reply engine (`may_confirm=False`), which then leaves the pending action alone.

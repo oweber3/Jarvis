@@ -92,6 +92,7 @@ class _Session:
     seen: Optional[Glance] = None           # the screen as it was when the current step was shown
     pending: Optional[Glance] = None        # a changed screen, waiting to settle
     advanced_at: float = 0.0
+    phase: str = ""                         # as the overlay shows it
 
 
 def _reply_mode() -> str:
@@ -194,7 +195,9 @@ class AutopilotService:
         return False
 
     def _phase(self, session: _Session, phase: str) -> None:
-        self._show(session, {"type": "phase", "phase": phase})
+        if session.phase != phase:
+            session.phase = phase
+            self._show(session, {"type": "phase", "phase": phase})
 
     # -- starting and ending --------------------------------------------------------------------------
 

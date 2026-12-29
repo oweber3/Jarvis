@@ -1,30 +1,39 @@
 # Autopilot
 
-A session the user starts, during which Jarvis helps with the window in front while a coloured frame shows that it is on. Its one level is **Guide**: Jarvis looks, points at things and explains, one step at a time. It never clicks, types, moves the pointer or takes the focus; the user does every step.
+A session the user starts, during which Jarvis works with the window in front while a coloured frame shows that it is on. It has two levels:
 
-Off by default (`autopilot_enabled`) and Windows only. Works only with the local reply mode and a chat model that runs on this PC.
+- **Guide**: Jarvis looks, points at things and explains, one step at a time. It never clicks, types, moves the pointer or takes the focus; the user does every step.
+- **Control**: Jarvis does what the user asks: it looks, acts, looks again and says when it is done.
+
+Off by default (`autopilot_enabled`) and Windows only. The model that decides is chosen apart from the one Jarvis replies with. A model that is not on this PC is used only with the user's consent to send it the screen (`autopilot_share_with_cloud`), and the real mouse and keyboard only with `autopilot_input_enabled`. Both are off by default.
 
 ## Parts
 
 | File | Responsibility |
 |---|---|
-| `session.py` | `AutopilotService`: starting, ending, answering a request, watching the screen and giving the next step |
+| `session.py` | `AutopilotService`: starting, ending, changing level, answering a request, watching the screen and giving the next step |
+| `loop.py` | `ControlLoop`: look, decide, act, look again; questions, pauses and the end of a request |
+| `control.py` | How safe an action is, and doing it (`Executor`); everything it needs from Windows (`Hands`) |
+| `brains.py` | The model: local, Codex, Claude or an API connection |
 | `observer.py` | One look at the window in front, and cheap glances that tell whether it changed |
-| `planner.py` | One local chat-model call per look, and the check of its answer |
+| `planner.py` | The instructions, one model call per look, and the check of its answer |
 | `protocol.py` | The messages between the session and the overlay |
 | `keys.py` | Esc twice, and the optional hotkey |
 | `platform/windows/visible_controls.py` | The window's control list in a single UI Automation call |
+| `platform/windows/pointer_input.py`, `control_actions.py` | Real input marked as Jarvis's own, the watcher of the user's input, and the control at a point or with the focus |
 | `tools/builtin/autopilot_control.py` | The `autopilotControl` tool |
+| `tools/builtin/autopilot_action.py` | The internal `autopilotAction` tool, which takes each action through central safety |
 | `desktop_app/autopilot_overlay.py` | The frame, status pill, Stop button and marks (`desktop_app/autopilot_overlay.spec.md`) |
 
 Core knows nothing of `desktop_app`: the overlay is a *presenter*, a callable registered with `session.set_presenter`. A daemon started by the desktop app sends events as `__AUTOPILOT__:` lines on stdout and gets requests as `__AUTOPILOT_REQUEST__:` lines on stdin; the bundled app registers its own signal. Each event line carries a random key the app gave the daemon at its start (`JARVIS_AUTOPILOT_KEY`, taken out of the environment at once), so text the daemon merely prints cannot pass for an event. Parts of the code are adapted from OpenSky (`THIRD_PARTY_NOTICES.md`).
 
 ## Starting
 
-- Only the user starts a session: a fixed phrase (the `autopilot` fast-path family), the hotkey or the tray item. `autopilotControl start` runs only inside `request_scope.user_commanding("autopilotControl")`, which the fast path sets round the tool the user's own words named. A model, a routine (also one started by phrase), a schedule or an extension is refused. A phone can stop a session and ask about it, not start one.
+- Only the user starts a session: a fixed phrase (the `autopilot` fast-path family), the hotkey (`autopilot_hotkey_level` says which level it starts) or a tray item. The phrase names the level: "start autopilot" is Guide, "take control" or "start autopilot control" is Control. The other level's phrase changes a running session. `autopilotControl start` runs only inside `request_scope.user_commanding("autopilotControl")`, which the fast path sets round the tool the user's own words named. A model, a routine (also one started by phrase), a schedule or an extension is refused. A phone can stop a session and ask about it, not start one.
 - The phrase counts only when it is what the user said or typed. A model's reading of other words (the intent judge turning "how do I start autopilot" into "start autopilot") reaches the engine with `own_words=False` and starts nothing.
-- The reply mode must be local, and the chat model must be served from a loopback address and not be one Ollama passes on to its cloud (`-cloud`). A proxy on this PC that forwards to a remote model cannot be recognised. No desktop app means no session.
-- **No session without its frame.** The session exists only after the overlay answers `shown`. No answer in time, or `failed`, closes the overlay and leaves nothing on. A stop, a second toggle, a `failed` or a change of reply mode while the overlay is appearing wins over its `shown`. An overlay that can no longer be told anything, or whose frame has left the screen, ends the session.
+- The session's brain must be allowed and ready (Brains). What is missing is said, and nothing is left on. No desktop app means no session.
+- Control does not start when the watcher of the user's own input cannot.
+- **No session without its frame.** The session exists only after the overlay answers `shown`. No answer in time, or `failed`, closes the overlay and leaves nothing on. The overlay also names who sees the screen. A stop, a second toggle, a `failed` or a change of reply mode while the overlay is appearing wins over its `shown`. An overlay that can no longer be told anything, or whose frame has left the screen, ends the session.
 
 ## Ending
 
@@ -33,7 +42,9 @@ Core knows nothing of `desktop_app`: the overlay is a *presenter*, a callable re
 - a bare stop phrase, with or without the wake word (`listening/listening.spec.md`), also when it answers a pending confirmation at the same time, or a phrase such as "turn off autopilot";
 - Esc twice within half a second (a held key or an injected one does not count), the Stop button, the hotkey or the tray item;
 - no request and no new step for `autopilot_idle_minutes`;
-- Windows being locked, the reply mode changing, the overlay failing, or Jarvis or the desktop app closing.
+- Windows being locked, a change of reply mode when the brain follows it, saving other Autopilot model or permission settings, the overlay failing, or Jarvis or the desktop app closing.
+
+The end of a session in Control first releases every key and button it holds, then withdraws an open question.
 
 ## Requests
 
@@ -42,6 +53,21 @@ During a session, a spoken or typed request that no fast command takes goes to `
 The answer is what to say, with any marks shown at the same moment. When the model says the request is not about the window (`other`), `instruct` returns `None` and the normal reply answers it; the step on screen stays and guiding carries on from it. When the window cannot be looked at, or the model does not answer, the reply says so.
 
 A new request replaces the previous one and cancels a step being worked out for it.
+
+In Control, a request that is finished with its first actions is answered with their result. Anything longer goes on in the background: `instruct` returns empty words (a typed request gets "On it."), and the outcome is said as an announcement.
+
+## Brains
+
+`autopilot_brain` is `follow` (the brain of the active reply mode, the default), `local`, `codex`, `claude` or `api`. A brain takes one self-contained message and gives text. It has no tools, so nothing but Jarvis can act on an answer. One that fails says so; another model or provider never stands in.
+
+- **Local**: the chat backend with `autopilot_local_model`, or the chat model. It counts as on this PC only when it is served from a loopback address and is not one Ollama passes on to its cloud (`-cloud`). A proxy on this PC that forwards to a remote model cannot be recognised. A model that gives nothing under a JSON schema is asked without one from then on.
+- **Codex** (`autopilot_codex_model`, `autopilot_codex_effort`, `autopilot_codex_fast`): ephemeral threads on an app-server child of its own, isolated as in `codex_bridge/app_server.spec.md`.
+- **Claude** (`autopilot_claude_model`, `autopilot_claude_effort`): a headless Claude Code session of its own, isolated as in `claude_bridge/claude_bridge.spec.md`, without any tool.
+- **API**: the API connection of Settings with its model and effort.
+
+Codex and Claude need their provider switched on. Every brain that is not on this PC needs `autopilot_share_with_cloud` to be exactly `true`; the refusal names the setting. A session opens while the overlay appears, so it is warm before the first request, and is replaced after ten messages by one opened in advance: each message is complete on its own, and old screens only make answers slow. The first complete JSON object is the answer, taken without waiting for the end of the turn. A cancelled request interrupts its turn.
+
+Model and effort defaults come from `evals/test_autopilot_control.py`, which measures correctness and time per answer for any brain. Terra and Sonnet at low effort answer every case, and medium effort gains nothing. Faster or smaller models (Haiku, Luna, `qwen3.5:4b`) make mistakes in Control.
 
 ## Looking
 
@@ -53,12 +79,12 @@ A new request replaces the previous one and cancels a step being worked out for 
 
 ## Deciding
 
-- One `Tier.CHAT` call per look, never a cloud model. The window's contents are redacted and fenced as untrusted data, and the user's request comes after them. The answer is a JSON object: `say`, `marks`, `kind`, `more`.
-- Kinds: `show` (marks and words), `say` (words), `look` (capture first), `wait` (the step is not finished), `done`, `other`.
+- One call of the brain per look. The window's contents are redacted and fenced as untrusted data, and the user's request comes after them. The answer is a JSON object: `say`, `marks`, `kind`, `more`.
+- Kinds in Guide: `show` (marks and words), `say` (words), `look` (capture first), `wait` (the step is not finished), `done`, `other`.
 - The answer is checked before anything is shown. A target that the look did not contain is dropped; a `show` left without marks is unusable and asked for once more. A label that is exactly the name of one other target corrects a wrong id.
 - Marks appear only if the window and the marked controls, named or not, are still where they were when it was read; otherwise only the words are said.
 - One request takes at most `autopilot_max_steps` looks, each with one model call, or two when the first answer is unusable.
-- Quality depends on the chat model. `evals/test_autopilot_guide.py` measures it; `qwen3.5:4b` is good enough, `qwen3.5:0.8b` is not.
+- Quality depends on the model. `evals/test_autopilot_guide.py` measures Guide; `qwen3.5:4b` is good enough for it, `qwen3.5:0.8b` is not.
 
 ## Following the screen
 
@@ -66,14 +92,57 @@ A new request replaces the previous one and cancels a step being worked out for 
 - When the last step said more will follow, a changed window that then stays the same for two glances is looked at again. The next step is shown and said as an announcement; `wait` keeps the marks and says nothing; `done` ends the task.
 - If the model gives nothing usable, Jarvis says once that it has lost track and stops following. The session stays on.
 
+## Control
+
+One round is: look, one model call, up to eight actions, wait for the screen to settle.
+
+- The answer is a JSON object: `do` (actions), `kind` (`act`, `look`, `done`, `say`, `other`), `last` and `say`. Actions are clicks (single, double, right), typing, keys, scrolling, dragging, opening an app or website (through `appControl` and `openWebsite`) and waiting. A target is an id of the look, or a place in the picture when there is one. The batch ends before the first action that cannot be done as written.
+- A batch is done without looking in between. `last` ends the request after it without another call, but only if every action was done and the screen changed.
+- After a batch, the next look waits until the screen has changed and then stands still, within limits. Three rounds in which nothing changes end the request, as do `autopilot_max_steps` looks.
+- The user's own mouse or keyboard input pauses the work (phase `paused`) until `autopilot_resume_ms` after the last of it. The screen is then looked at again before anything is done. Jarvis's own input is marked and does not count. If the watcher stops working, the request ends.
+- "Done so far" is fenced in the next message: it names controls, whose names come from the screen.
+- A question on the side (`other`) is answered by the normal reply, and the work goes on.
+
+### Safety
+
+Every action is one call of `autopilotAction` with a single-use token, so central safety judges it and a confirmation covers exactly that action. The tool is offered to no model, bridge, extension or routine, and does nothing without the token of the action being taken.
+
+An action is judged by the control Windows reports at the point or with the focus at that moment. What the model or the screen calls it can only make it riskier.
+
+| Judged | Actions |
+|---|---|
+| Refused | Jarvis's own windows, windows that run as administrator, sign-in and security windows, password fields; typing, keys, dragging or right-clicks in terminals and script consoles; the Run box, Win+R and Win+X |
+| Confirmed in a dialog | Controls named in `needs_dialog` (`control_words/<language>.json`): uninstalling, formatting, restarting, shutting down |
+| Confirmed by voice | Controls with an irreversible name (sending, buying, deleting), a general yes in a window that offers one, running a program file, dragging, keys that delete, close or lock, Enter where it can send something, and clicks on something that Windows cannot identify |
+| Routine | Everything else |
+
+- Enter is routine in search fields, a browser's address bar and an application's own text document.
+- One yes to clicking what Windows cannot identify covers that window until the request ends. It never covers a control that has a name.
+- If the window or control is no longer what was looked at, nothing is done and the screen is looked at again. Before typing, the focus is checked once more after the click into the field.
+- A control is used through its own UI Automation pattern first, and with the real pointer otherwise. Without `autopilot_input_enabled` only patterns are used, and an action that needs more says so.
+- A no, or no answer in time, ends the request. A new request or the end of the session withdraws the question.
+
 ## Privacy
 
-Nothing leaves the PC. `autopilotControl` is never offered to a cloud model, and switching to a cloud reply mode ends the session. Labels travel to the desktop app over the private pipe and are kept out of its log window.
+With a brain on this PC nothing leaves it. With any other, the redacted controls and texts of the window in front, its picture when one was taken, the request and what was done go to that provider while the session is on: only with `autopilot_share_with_cloud`, and never from an excluded application. The overlay and the start message name the provider. `autopilotControl` is never offered to a cloud model. Labels travel to the desktop app over the private pipe and are kept out of its log window.
 
 What a step says can quote the screen, so its turn is private (source `autopilot`, `memory/activity_log.spec.md`): withheld from the console log, never in the diary, never in the context of a later cloud request, and a follow-up answered from it is private too. The conversation keeps it in memory as usual.
 
-Speech needs no wake word during a session, so without an enrolled voice anyone in the room can direct Guide. It can only point, and speech taken this way answers no pending confirmation.
+Speech needs no wake word in Guide, so without an enrolled voice anyone in the room can direct it. It can only point. In Control, speech without the wake word counts only when it is recognised as the owner's voice. Speech taken this way answers no pending confirmation. A bare stop needs neither.
 
 ## Settings
 
-`autopilot_enabled` (false), `autopilot_hotkey` (empty), `autopilot_excluded_apps` (empty), `autopilot_idle_minutes` (5), `autopilot_max_steps` (25). All are read when Jarvis starts.
+| Key | Default | |
+|---|---|---|
+| `autopilot_enabled` | `false` | read when Jarvis starts |
+| `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | read when Jarvis starts |
+| `autopilot_excluded_apps`, `autopilot_idle_minutes`, `autopilot_max_steps` | empty, 5, 25 | read when Jarvis starts |
+| `autopilot_brain` | `follow` | |
+| `autopilot_local_model` | empty | the chat model |
+| `autopilot_codex_model`, `autopilot_codex_effort`, `autopilot_codex_fast` | `gpt-6.1-terra`, `low`, `false` | |
+| `autopilot_claude_model`, `autopilot_claude_effort` | `sonnet`, `low` | |
+| `autopilot_share_with_cloud` | `false` | only exactly `true` counts |
+| `autopilot_input_enabled` | `false` | only exactly `true` counts |
+| `autopilot_resume_ms` | 1500 | |
+
+Those from `autopilot_brain` on apply as soon as they are saved, which ends a running session.

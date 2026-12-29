@@ -81,6 +81,7 @@ class Judgement:
     tier: str
     action: str = ""             # for the question and the approval: what is done, naming the real control
     reason: str = ""
+    blind: bool = False          # Windows does not say what is there; one yes covers the window for the request
 
 
 class Hands:
@@ -229,6 +230,7 @@ class Executor:
             return Judgement(SAFE)
         if act.point is None:
             self.hands.bring_front(observation.hwnd)
+        self._judged = (None, None, 0.0)
         hit = self._look(act)
         refused = self._where(act, observation, hit)
         if refused is not None:
@@ -266,7 +268,7 @@ class Executor:
             inner = hit.chain[0]
             editor = inner.kind == "document" and inner.automation_id != _WEB_ROOT
             if inner.kind not in _HARMLESS_UNNAMED and not editor:
-                return Judgement(CONFIRM, f"{verb} something I cannot identify{where}")
+                return Judgement(CONFIRM, f"click things I cannot identify{where} for this request", blind=True)
         return Judgement(SAFE)
 
     @staticmethod

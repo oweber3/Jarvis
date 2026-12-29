@@ -47,6 +47,7 @@ class _Work:
     idle: int = 0
     refused: int = 0
     asked: Optional[str] = None  # the action that waits for the user's answer
+    blind: set = field(default_factory=set)  # windows in which the user allowed clicks on what has no name
 
 
 @dataclass
@@ -341,6 +342,10 @@ class ControlLoop:
         except Exception as exc:  # noqa: BLE001 - what cannot be identified is asked about, never assumed
             debug_log(f"control not identified ({type(exc).__name__})", "autopilot")
             pending.judgement = Judgement(CONFIRM, "do something I cannot identify")
+        with self._lock:
+            work = self._work.get(id(pending.task))
+        if pending.problem is None and pending.judgement.blind and work and pending.seen.hwnd in work.blind:
+            pending.judgement = Judgement(SAFE)
         # ``perform`` reports a problem without acting.
         return Judgement(SAFE) if pending.problem is not None else pending.judgement
 
@@ -370,13 +375,16 @@ class ControlLoop:
                 pending.problem = CannotAct("Windows did not let me do that.")
         with self._lock:
             work = self._work.get(id(task))
-        if work is not None and work.asked == token:
+        goes_on = work is not None and work.asked == token
+        if goes_on:
             self._forget(pending)
             work.asked = None
+            if pending.judgement is not None and pending.judgement.blind:
+                work.blind.add(pending.seen.hwnd)
             work.history.append(f"{told(act)}: " + (pending.done or "not done, the screen had changed"))
             self._spawn(session, task, work)
         if pending.done is not None:
-            return True, "Done."
+            return True, ON_IT if goes_on else "Done."
         return False, ("The screen has changed, so I am looking again." if isinstance(pending.problem, Changed)
                        else str(pending.problem))
 

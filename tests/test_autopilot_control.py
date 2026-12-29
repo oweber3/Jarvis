@@ -394,6 +394,25 @@ def test_what_cannot_be_undone_waits_for_a_yes_and_then_the_request_goes_on(rig)
     assert rig.hands.done == [("click", "Send")] and "It is sent." in rig.said
 
 
+def test_one_yes_covers_what_has_no_name_in_that_window_but_never_a_risky_control(rig):
+    rig.hands.at = hit(element("pane"))
+    blind = act(Act("click", (35, 20)))
+
+    def risky_now():
+        rig.hands.at = hit(element("text", "x"), element("button", "Delete"))
+        return blind
+    rig.planner.steps = [blind, blind, blind, risky_now]
+    assert "cannot identify" in rig.service.instruct("play the game")
+    store = get_confirmation_store()
+    store.handle_voice_response("yes")
+    store.schedule(store.claim_approved(), cfg=rig.cfg)
+    wait(lambda: any("Delete" in words for words in rig.said))
+    assert len(rig.hands.done) == 3
+    rig.hands.at = hit(element("pane"))
+    rig.planner.steps = [blind]
+    assert "cannot identify" in rig.service.instruct("play another"), "a new request asks again"
+
+
 def test_a_no_ends_the_request_and_nothing_is_done(rig):
     rig.planner.steps = [risky(rig)]
     rig.service.instruct("send it")
