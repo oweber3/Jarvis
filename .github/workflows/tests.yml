@@ -9,6 +9,7 @@ jobs:
   unit:
     name: Unit tests (${{ matrix.label }}, Python 3.11)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
