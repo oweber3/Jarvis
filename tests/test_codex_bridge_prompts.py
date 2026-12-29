@@ -102,7 +102,7 @@ class TestInstructionDelivery:
 
     def test_the_turn_adds_nothing_else_and_no_desktop_snapshot(self):
         _, script = capture()
-        assert set(script.model.request) == {"request_id", "utterance", "language", "remaining_sec"}
+        assert set(script.model.request) == {"request_id", "utterance", "language", "remaining_sec", "local_time"}
         assert script.model.context == {}
 
     def test_without_instructions_the_session_falls_back_to_none_of_ours(self):

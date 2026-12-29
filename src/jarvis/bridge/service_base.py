@@ -7,6 +7,7 @@ import time
 from abc import ABC, abstractmethod
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable, Generic, Mapping, TypeVar
 
 from ..debug import debug_log
@@ -307,7 +308,9 @@ class BridgeServiceBase(ABC, Generic[S, K]):
 
     def _request_text(self, req: Request, attachments: tuple) -> str:
         payload = {"request_id": req.id, "utterance": req.utterance, "language": req.language,
-                   "remaining_sec": round(self.broker.remaining_sec(req.id))}
+                   "remaining_sec": round(self.broker.remaining_sec(req.id)),
+                   # ISO 8601 with the UTC offset, so "yesterday afternoon" means the user's own times.
+                   "local_time": datetime.now().astimezone().isoformat(timespec="seconds")}
         if req.context:
             payload.update(context=list(req.context), context_note=_CONTEXT_NOTE)
         payload.update(req.desktop)

@@ -83,6 +83,7 @@ Paths, process IDs, window handles and command lines are never stored.
 - `files` returns the range, `files` (newest first, each with `last_opened`, `name`, `path` and `kind`: `file`, `folder`, `network`, or `missing` when the target is gone), `truncated`, `total_files` and `recording_since`.
 - Raw aggregates only: the reply model writes the answer. Titles are redacted again on output. Bad input (missing or unparseable times, end before start, unknown action) fails with a message and reads nothing.
 - Registered only when `activity_log_enabled` is true on Windows (`registry.configure_activity_log_tool`), so the default catalogue is unchanged. The first 120 characters of the description say what it is for (apps, windows and files the user used in the past), it names "what was I working on" and "that file I had open" questions, and a "NOT for" clause points `windowControl` (what is open now), `systemInfo` (CPU and RAM), `localFiles` (finding files by name or date saved) and memory (conversation) elsewhere.
+- Cloud modes resolve relative times from the request's `local_time` (`bridge.spec.md`); the local model from the date and time line of its prompt.
 - It is a routine, read-only action (`SAFE`).
 
 ## Recently opened files
