@@ -352,6 +352,10 @@ class AutopilotService:
         print("🧭 Autopilot is off", flush=True)
         return True
 
+    def report_refusal(self, reason: str) -> None:
+        """A user-initiated start failed. The desktop can show the same reason even with speech off."""
+        self._send({"type": "refused", "reason": reason})
+
     def toggle(self, level: str = LEVEL_GUIDE) -> None:
         """The hotkey or a tray item: end the session (or one that is appearing), or start at ``level``. Never blocks
         its caller for the start."""
@@ -366,6 +370,7 @@ class AutopilotService:
                 self._open(opening)
             except AutopilotUnavailable as exc:
                 if not opening.stopped:
+                    self.report_refusal(str(exc))
                     print(f"⚠️ Autopilot did not start: {exc}", flush=True)
                     self._deliver_text(f"Autopilot did not start: {exc}")
 

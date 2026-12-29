@@ -286,6 +286,10 @@ In subprocess mode, the daemon runs as a separate process. IPC is achieved via s
 
 ## Live settings
 
+Settings stays open during a restart. Stopping and starting are distinct from listening. Use listener events from the current daemon to show readiness or failure, even when Settings opens after the event. A stopped daemon can be started from Settings. If stopping times out, keep the existing thread and report the failure. Ignore a queued completion from a previous run.
+
+When the user tries to start Autopilot and it cannot open, the desktop receives a `refused` event with the reason over the same private route as overlay events. Show a tray warning even without a frame or speech.
+
 The desktop applies appearance, the wake effect and the gesture pointer ring immediately. Activity pause uses the activity request route. Sharing is checked at the point of use. Startup logs and startup update checks apply at the next launch without requesting a restart. For changes in `LIVE_ASSISTANT_KEYS` the bundled daemon receives a worker callback and a subprocess receives a `__REPLY_MODE__` reload containing key names only. Both read the current validated settings without writing values back. The voice listener, daemon and reply mode service share the updated selection. The restart notice tracks other settings against the saved values when the running daemon's Settings window first opened, including across reopening the window.
 
 ## Theme System

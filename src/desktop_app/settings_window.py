@@ -1309,8 +1309,10 @@ class SettingsWindow(QDialog):
         self._daemon_owner = daemon_owner
         self.setWindowTitle("Jarvis Settings")
         self.setMinimumSize(720, 480)
-        self.resize(940, 690)
+        area = self.screen().availableGeometry()
+        self.resize(min(940, area.width() - 32), min(690, area.height() - 64))
         self._running = running
+        self._daemon_state = getattr(daemon_owner, "_settings_state", "listening" if running else "stopped")
         self._writing = True
         self._widgets = {}
         self._rows = {}
@@ -1407,15 +1409,15 @@ class SettingsWindow(QDialog):
         self._sidebar.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._sidebar.setCurrentRow(0)
         main.addWidget(self._pages, 1)
-        self.notice = QWidget()
-        bar = QHBoxLayout(self.notice)
+        bar = QHBoxLayout()
         bar.setContentsMargins(24, 8, 24, 12)
-        bar.addWidget(QLabel("Restart Jarvis to apply"), 1)
+        self.save_status = self._hint("")
+        bar.addWidget(self.save_status, 1)
         self.restart = QPushButton("Restart Jarvis")
+        self.notice = self.restart
         self.restart.clicked.connect(lambda: self.restart_requested.emit())
         bar.addWidget(self.restart)
-        self.notice.hide()
-        main.addWidget(self.notice)
+        main.addLayout(bar)
         layout.addLayout(main, 1)
         self._wire_inputs()
         for button in self.findChildren(QPushButton):
@@ -1569,6 +1571,10 @@ class SettingsWindow(QDialog):
         error.hide()
         self._errors[fm.key] = error
         grid.addWidget(error, 5, 0, 1, 2)
+        if fm.key == "autopilot_brain":
+            from .autopilot_status import AutopilotStatus
+            self.autopilot_status = AutopilotStatus(widget)
+            grid.addWidget(self.autopilot_status, 6, 0, 1, 2)
         outer.addWidget(inner)
         return row
 
@@ -1782,6 +1788,8 @@ class SettingsWindow(QDialog):
                 ok = credentials.delete_secret(fm.key) if deleting else credentials.set_secret(fm.key, text)
             if ok:
                 refresh()
+                if fm.key == "api_key":
+                    self.autopilot_status.refresh()
                 self._error(fm.key, "")
                 if needs_restart(fm.key):
                     self._restart_keys.add(fm.key)
@@ -2113,6 +2121,9 @@ class SettingsWindow(QDialog):
             return True
         if fm.section == "Local" and self._current("reply_mode") != "local":
             return False
+        if fm.section == "Autopilot" and fm.shown_when:
+            # The Assistant picker can be inspecting an inactive provider.
+            return bool(fm.shown_when(self._merged.get))
         return fm.shown_when is None or bool(fm.shown_when(self._current))
 
     def is_field_shown(self, key):
@@ -2142,7 +2153,33 @@ class SettingsWindow(QDialog):
         self.use_provider.setVisible(chosen != current)
         self.use_provider.setEnabled(allowed and chosen != current)
         self._rebuild_index.setEnabled(self._merged.get("document_search_enabled") is True)
-        self.notice.setVisible(self._running and bool(self._restart_keys))
+        self._refresh_footer()
+
+    def set_daemon_state(self, state):
+        """A restart is complete only when the new listener has reported its outcome."""
+        self._daemon_state = state
+        self._running = state not in ("crashed", "stopped")
+        if state == "starting" and self._daemon_owner is not None:
+            self._startup, self._restart_keys = dict(self._merged), set()
+            self._daemon_owner._settings_baseline = self._startup, self._restart_keys
+        self._refresh_footer()
+
+    def _refresh_footer(self):
+        state = self._daemon_state
+        busy = state in ("stopping", "starting")
+        text = {
+            "stopping": "Stopping Jarvis…",
+            "stop_failed": "Jarvis could not stop. Check Logs and try again.",
+            "starting": "Starting Jarvis…",
+            "unavailable": "Listening unavailable. Check Logs and restart Jarvis.",
+            "crashed": "Jarvis stopped unexpectedly. Check Logs and start again.",
+            "stopped": "Jarvis is stopped. Changes apply at the next start.",
+        }.get(state, "Restart Jarvis to apply changes." if self._restart_keys else "Listening. No restart needed.")
+        self.save_status.setText("Changes save automatically. " + text)
+        self.restart.setText("Restart Jarvis" if self._running else "Start Jarvis")
+        self.restart.setEnabled(not busy)
+        self.restart.setVisible(busy or state in ("unavailable", "stop_failed") or
+                                (bool(self._restart_keys) if self._running else self._daemon_owner is not None))
 
     def _activate_provider(self):
         mode = self._current("reply_mode")
@@ -2198,6 +2235,7 @@ class SettingsWindow(QDialog):
             refreshed = True
         if refreshed:
             self._refresh_visibility()
+            self.autopilot_status.refresh()
 
     def _edit(self, fm, *_):
         if self._writing:
@@ -2288,6 +2326,9 @@ class SettingsWindow(QDialog):
             orb_colour().reload()
         self.setting_changed.emit(updates)
         self._refresh_visibility()
+        if any(k.startswith(("autopilot_", "api_", "codex_", "claude_", "llm_", "ollama_"))
+               or k == "reply_mode" for k in updates):
+            self.autopilot_status.refresh()
         return True
 
     def _on_reset(self):
