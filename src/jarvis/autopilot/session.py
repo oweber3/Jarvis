@@ -1,4 +1,5 @@
-"""An Autopilot session: started and ended by the user, always visible, and guiding step by step while it is on.
+"""An Autopilot session: started and ended by the user, always visible, and guiding step by step while it is on, or in
+Control doing what the user asks (``loop.py``).
 
 ``AutopilotService`` owns the one session. The overlay that shows it is a *presenter*: a callable that takes the
 events of ``protocol.py`` and answers through ``handle_request``. A session exists only while a presenter shows it.
@@ -13,9 +14,11 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from . import brains
+from .brains import BrainError
 from .observer import CannotLook, Glance, Observation
 from .planner import Mark, Step
-from .protocol import LEVEL_GUIDE
+from .protocol import LEVEL_CONTROL, LEVEL_GUIDE
 
 # What a step says can quote the screen, so its turn is private under this name: withheld from the console log, never in
 # the diary and never shared with a cloud model (``memory.activity_log``).
@@ -25,9 +28,10 @@ SHOWN_TIMEOUT_SEC = 5.0
 WATCH_SEC = 1.0
 MIN_ADVANCE_SEC = 3.0
 HISTORY_STEPS = 8
+BRAIN_TIMEOUT_SEC = 20.0
 
 NO_PLAN = "I could not work out what to show you there. Try asking in another way."
-NO_MODEL = "My local model did not answer, so I cannot show you that now. Ask me again in a moment."
+NO_MODEL = "My model did not answer, so I cannot help with that now. Ask me again in a moment."
 LOST_TRACK = "I have lost track of where we are. Tell me what you see, or ask me again."
 STEP_LIMIT = "That is as many steps as I take for one request. Ask me to carry on if you are not finished."
 
@@ -46,23 +50,11 @@ class AnyCancel:
         return any(e.is_set() for e in self._events)
 
 
-def runs_on_this_pc(cfg: Any) -> bool:
-    """Whether the chat model that would see the screen is served from this PC: a loopback address, and not one of
-    the models Ollama passes on to its own cloud."""
-    from urllib.parse import urlsplit
-    from ..llm import Tier, get_llm_backend, resolve_model
-    from ..utils.local_guard import is_loopback_host
-    try:
-        host = (urlsplit(get_llm_backend(cfg).base_url).hostname or "").lower()
-    except ValueError:
-        return False
-    return is_loopback_host(host) and not resolve_model(cfg, Tier.CHAT).lower().endswith(("-cloud", ":cloud"))
-
-
 @dataclass
 class _Opening:
     """A session whose overlay has not appeared yet."""
     number: int
+    level: str = LEVEL_GUIDE
     answered: threading.Event = field(default_factory=threading.Event)
     shown: bool = False
     failed: bool = False
@@ -82,6 +74,7 @@ class _Task:
     steps: int = 0
     following: bool = False                 # further steps come when the screen changes
     cancel: threading.Event = field(default_factory=threading.Event)
+    typed: bool = False                     # asked in the text chat, which also gets any question
 
 
 @dataclass
@@ -89,6 +82,10 @@ class _Session:
     number: int
     active_at: float
     mode: str
+    level: str = LEVEL_GUIDE
+    brain: Any = None
+    follows: bool = True                    # its brain is the one of the reply mode
+    loop: Any = None                        # what does the work in Control
     ended: threading.Event = field(default_factory=threading.Event)
     task: Optional[_Task] = None
     marks: Tuple[Mark, ...] = ()
@@ -103,10 +100,13 @@ def _reply_mode() -> str:
 
 
 class AutopilotService:
-    def __init__(self, cfg: Any, observer: Any, planner: Any, *, reply_mode: Callable[[], str] = _reply_mode,
+    def __init__(self, cfg: Any, observer: Any, planner: Any, *, executor: Any = None,
+                 make_brain: Callable[[Any, str], Any] = brains.create, run_tool: Optional[Callable[..., Any]] = None,
+                 reply_mode: Callable[[], str] = _reply_mode,
                  clock: Callable[[], float] = time.monotonic, watch: bool = True,
                  shown_timeout: float = SHOWN_TIMEOUT_SEC):
         self._cfg, self._observer, self._planner = cfg, observer, planner
+        self._executor, self._make_brain, self._run_tool = executor, make_brain, run_tool
         self._reply_mode, self._clock, self._watch_on = reply_mode, clock, watch
         self._shown_timeout = shown_timeout
         self._lock = threading.RLock()
@@ -127,12 +127,43 @@ class AutopilotService:
     def set_keys(self, keys: Any) -> None:
         self._keys = keys
 
+    def adopt(self, cfg: Any) -> None:
+        """Settings saved while Jarvis runs. A session whose model or permissions they change ends."""
+        changed = any(getattr(self._cfg, key, None) != getattr(cfg, key, None) for key in _SESSION_KEYS)
+        self._cfg = cfg
+        if self._executor is not None:
+            self._executor.use(cfg)
+        if changed:
+            self.stop("settings changed")
+
     # -- state ----------------------------------------------------------------------------------------
+
+    @property
+    def cfg(self) -> Any:
+        return self._cfg
 
     @property
     def active(self) -> bool:
         with self._lock:
             return self._session is not None
+
+    @property
+    def level(self) -> Optional[str]:
+        """The level of the session that is on, or ``None``."""
+        with self._lock:
+            return self._session.level if self._session is not None else None
+
+    @property
+    def loop(self) -> Any:
+        """What does the work of the session that is on in Control, or ``None``."""
+        with self._lock:
+            return self._session.loop if self._session is not None else None
+
+    @property
+    def brain_name(self) -> str:
+        """Who sees the screen: empty for a model on this PC."""
+        with self._lock:
+            return self._session.brain.name if self._session is not None else ""
 
     def _is_current(self, session: _Session, task: Optional[_Task] = None) -> bool:
         with self._lock:
@@ -171,51 +202,69 @@ class AutopilotService:
         """Why no session may run now, or ``None``."""
         if self._closed:
             return "Jarvis is closing"
-        mode = self._reply_mode()
-        if mode != "local":
-            debug_log(f"session refused: reply mode {mode}", "autopilot")
-            return ("it works only with the local model, so your screen is never sent to a cloud provider. "
-                    "Switch to local mode first")
-        if not runs_on_this_pc(self._cfg):
-            debug_log("session refused: the chat model does not run on this PC", "autopilot")
-            return "your chat model does not run on this PC, and your screen never leaves it"
         if _presenter is None:
             return "the Jarvis desktop app has to be running to show that it is on"
         return None
 
-    def _reserve(self) -> Optional[_Opening]:
+    def _reserve(self, level: str) -> Optional[_Opening]:
         """Claim the one session there can be, or ``None`` when one is on or appearing."""
         with self._lock:
             if self._session is not None or self._opening is not None:
                 return None
             self._count += 1
-            self._opening = _Opening(self._count)
+            self._opening = _Opening(self._count, level)
             return self._opening
 
-    def start(self) -> str:
-        """``"started"`` or ``"already"``. Only a user's own command, hotkey or tray click calls this. Raises
-        ``AutopilotUnavailable`` with nothing left on screen."""
-        opening = self._reserve()
+    def start(self, level: str = LEVEL_GUIDE) -> str:
+        """``"started"``, ``"changed"`` when the running session moves to another level, or ``"already"``. Only a
+        user's own command, hotkey or tray click calls this. Raises ``AutopilotUnavailable`` with nothing left on
+        screen, or with the running session as it was."""
+        opening = self._reserve(level)
         if opening is None:
-            return "already"
+            with self._lock:
+                session = self._session
+            if session is None or session.level == level:
+                return "already"
+            self._change_level(session, level)
+            return "changed"
         self._open(opening)
         return "started"
 
     def _open(self, opening: _Opening) -> None:
         presenter, sent, session, why = _presenter, False, None, None
+        brain = loop = None
+        cfg, mode = self._cfg, self._reply_mode()
         try:
             why = self._refusal()
             if why is None and not opening.over:
-                with self._present_lock:
-                    sent = self._send({"type": "open", "session": opening.number, "level": LEVEL_GUIDE})
-                if sent:
-                    opening.answered.wait(self._shown_timeout)
-                why = self._refusal()  # things may have changed while it appeared
+                try:
+                    brain = self._make_brain(cfg, brains.chosen(cfg, mode))
+                    loop = self._new_loop(opening.level)
+                    # Warmed and checked while the overlay appears: neither sends anything of the screen.
+                    brain.prepare(self._planner.system(opening.level))
+                    checked = _Check(brain.check)
+                    with self._present_lock:
+                        sent = self._send({"type": "open", "session": opening.number, "level": opening.level,
+                                           "brain": brain.name})
+                    if sent:
+                        opening.answered.wait(self._shown_timeout)
+                    if opening.shown and not opening.over:
+                        checked.result(lambda: opening.over)
+                    why = self._refusal()  # things may have changed while it appeared
+                except (BrainError, AutopilotUnavailable) as exc:
+                    why = str(exc)
         finally:
             with self._lock:
                 self._opening = None
-                if why is None and opening.shown and not opening.over and _presenter is presenter and not self._closed:
-                    session = self._session = _Session(opening.number, self._clock(), "local")
+                if (why is None and opening.shown and not opening.over and _presenter is presenter
+                        and not self._closed and cfg is self._cfg):
+                    session = self._session = _Session(opening.number, self._clock(), mode, opening.level, brain,
+                                                       brains.follows_reply_mode(cfg), loop=loop)
+            if session is None:
+                if loop is not None:
+                    loop.close()
+                if brain is not None:
+                    brain.close()
         if session is None:
             if sent:
                 with self._present_lock:
@@ -223,16 +272,54 @@ class AutopilotService:
             debug_log("session not started", "autopilot")
             raise AutopilotUnavailable(why or ("it was stopped before it began" if opening.stopped else
                                                "I could not show on screen that it is on, so I left it off"))
-        if self._reply_mode() != session.mode:  # switched between the check and the session
+        if session.follows and self._reply_mode() != session.mode:  # switched between the check and the session
             self._end(session, "reply mode changed")
             raise AutopilotUnavailable("the reply mode changed")
         if self._watch_on:
             threading.Thread(target=self._watch, args=(session,), daemon=True, name="autopilot-watch").start()
         self._phase(session, "listening")
-        debug_log(f"session {session.number} started (guide)", "autopilot")
-        print("🧭 Autopilot is on (Guide)\n"
-              "   👉 Ask where something is, or how to do something, without saying my name\n"
-              "   🛑 Say \"stop\", press Esc twice or click Stop to end it", flush=True)
+        debug_log(f"session {session.number} started ({session.level}, {type(session.brain).__name__})", "autopilot")
+        control = session.level == LEVEL_CONTROL
+        print(f"🧭 Autopilot is on ({'Control' if control else 'Guide'})\n"
+              + (f"   ☁️ Your screen goes to {session.brain.name} while it is on\n" if session.brain.name else "")
+              + ("   👉 Tell me what to do. Move the mouse to pause me\n" if control else
+                 "   👉 Ask where something is, or how to do something, without saying my name\n")
+              + "   🛑 Say \"stop\", press Esc twice or click Stop to end it", flush=True)
+
+    def _new_loop(self, level: str) -> Any:
+        """What does the work in Control, already watching the user's own input; ``None`` in Guide."""
+        if level != LEVEL_CONTROL:
+            return None
+        from .loop import ControlLoop
+        if self._executor is None or self._run_tool is None:
+            raise AutopilotUnavailable("I cannot control windows on this computer")
+        loop = ControlLoop(self, self._executor, self._planner, self._observer, self._run_tool, self._clock)
+        if not loop.watch():
+            loop.close()
+            raise AutopilotUnavailable("I cannot tell when you use the mouse or keyboard, so I would not know when "
+                                       "to stop for you")
+        return loop
+
+    def _change_level(self, session: _Session, level: str) -> None:
+        loop = self._new_loop(level)
+        with self._lock:
+            current = self._session is session
+            if current:
+                if session.task is not None:
+                    session.task.cancel.set()
+                before, session.loop, session.level, session.task = session.loop, loop, level, None
+                session.active_at = self._clock()
+        if not current:
+            before = loop
+        if before is not None:
+            before.close()
+        if not current:
+            raise AutopilotUnavailable("it was stopped")
+        session.brain.prepare(self._planner.system(level))
+        self._set_marks(session, None, ())
+        self._show(session, {"type": "level", "level": level})
+        self._phase(session, "listening")
+        debug_log(f"session {session.number} changed to {level}", "autopilot")
 
     def stop(self, reason: str = "asked") -> bool:
         """End the session at once: nothing more is shown or said for it. Returns whether one was on or appearing."""
@@ -251,18 +338,22 @@ class AutopilotService:
             session.ended.set()
             if session.task is not None:
                 session.task.cancel.set()
+        if session.loop is not None:
+            session.loop.close()  # lets go of every key and button first
         with self._present_lock:
             self._send({"type": "close", "session": session.number})
+        if session.brain is not None:
+            session.brain.close()
         debug_log(f"session {session.number} ended ({reason})", "autopilot")
         print("🧭 Autopilot is off", flush=True)
         return True
 
-    def toggle(self) -> None:
-        """The hotkey or the tray item: end the session (or one that is appearing), or start Guide. Never blocks
+    def toggle(self, level: str = LEVEL_GUIDE) -> None:
+        """The hotkey or a tray item: end the session (or one that is appearing), or start at ``level``. Never blocks
         its caller for the start."""
         if self.stop("toggled"):
             return
-        opening = self._reserve()
+        opening = self._reserve(level)
         if opening is None:
             return
 
@@ -282,7 +373,7 @@ class AutopilotService:
         if kind == "stop":
             self.stop("stop button")
         elif kind == "toggle":
-            self.toggle()
+            self.toggle(request["level"])
         else:
             with self._lock:
                 opening, session = self._opening, self._session
@@ -298,7 +389,7 @@ class AutopilotService:
     def on_reply_mode(self, mode: str, _enabled: Any = None) -> None:
         with self._lock:
             session = self._session
-        if session is not None and mode != session.mode:
+        if session is not None and session.follows and mode != session.mode:
             self._end(session, "reply mode changed")
 
     def close(self) -> None:
@@ -318,19 +409,23 @@ class AutopilotService:
             if self._session is not None and self._session.task is not None:
                 self._session.task.cancel.set()
 
-    def instruct(self, text: str, language: Optional[str] = None, cancel: Any = None) -> Optional[str]:
+    def instruct(self, text: str, language: Optional[str] = None, cancel: Any = None, *,
+                 typed: bool = False) -> Optional[str]:
         """What to say to a request made during a session, or ``None`` when it is not about the screen (or no
-        session is on), which the normal reply path then answers. Raises ``RequestCancelled`` when the session
-        ends, or ``cancel`` is set, while it is worked out."""
+        session is on), which the normal reply path then answers. Empty words mean that Control is at work and says
+        how it ended later. Raises ``RequestCancelled`` when the session ends, or ``cancel`` is set, while it is
+        worked out."""
         with self._lock:
             session = self._session
             if session is None:
                 return None
             self.interrupt()
             before = session.task
-            task = _Task(text, (language or "en").split("-")[0])
+            task = _Task(text, (language or "en").split("-")[0], typed=typed)
             session.task = task
             session.active_at = self._clock()
+            loop = session.loop
+
         def without_step(words: str) -> str:
             self._set_marks(session, task, ())
             self._phase(session, "listening")
@@ -338,7 +433,13 @@ class AutopilotService:
             return words
 
         try:
-            step, seen = self._work(session, task, changed=False, cancel=cancel)
+            if loop is not None:
+                words = loop.begin(session, task, cancel)
+                if words is not None:
+                    return words
+                step, seen = Step("other"), None
+            else:
+                step, seen = self._work(session, task, changed=False, cancel=cancel)
             if step is not None and step.kind == "other":
                 # A question on the side. The step on screen stays, and guiding carries on from it.
                 with self._lock:
@@ -346,6 +447,8 @@ class AutopilotService:
                         if before is not None:
                             before.cancel = threading.Event()
                         session.task = before
+                if loop is not None and before is not None:
+                    loop.go_on(session, before)
                 self._phase(session, "showing" if session.marks else "listening")
                 self._require(session)
                 return None
@@ -353,12 +456,12 @@ class AutopilotService:
                 return without_step(NO_PLAN)
             self._apply(session, task, step, seen)
             return step.say
-        except CannotLook as exc:
+        except (CannotLook, BrainError) as exc:
             return without_step(str(exc))
         except RequestCancelled:
             self._phase(session, "listening")
             raise
-        except Exception as exc:  # noqa: BLE001 - the local model did not answer
+        except Exception as exc:  # noqa: BLE001 - the model did not answer
             debug_log(f"no step ({type(exc).__name__})", "autopilot")
             return without_step(NO_MODEL)
 
@@ -390,7 +493,7 @@ class AutopilotService:
             check()
             self._phase(session, "thinking")
             task.steps += 1
-            step = self._planner.plan(task.instruction, observation, language=task.language,
+            step = self._planner.plan(session.brain, task.instruction, observation, language=task.language,
                                       history=tuple(task.history[-HISTORY_STEPS:]), changed=changed, cancel=signal)
             check()
             if step is None or step.kind != "look" or observation.captured or not self._observer.captures_allowed:
@@ -462,13 +565,16 @@ class AutopilotService:
             session = session or self._session
             if session is None or self._session is not session:
                 return
-            task, marks = session.task, session.marks
+            task, marks, loop = session.task, session.marks, session.loop
         now = self._clock()
         if self._observer.locked():
             self._end(session, "locked")
             return
         if now - session.active_at >= 60.0 * float(getattr(self._cfg, "autopilot_idle_minutes", 5)):
             self._end(session, "idle")
+            return
+        if loop is not None:
+            loop.tick(session)
             return
         following = task is not None and task.following and not task.cancel.is_set()
         if not marks and not following:
@@ -499,7 +605,7 @@ class AutopilotService:
             return
         except RequestCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001 - the local model did not answer
+        except Exception as exc:  # noqa: BLE001 - the model did not answer
             debug_log(f"no next step ({type(exc).__name__})", "autopilot")
             step = None
         if step is None or step.kind in ("other", "look"):
@@ -513,6 +619,41 @@ class AutopilotService:
             return
         self._apply(session, task, step, seen)
         self._deliver_text(step.say)
+
+
+# Settings a running session was started with.
+_SESSION_KEYS = ("autopilot_brain", "autopilot_local_model", "autopilot_codex_model", "autopilot_codex_effort",
+                 "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort",
+                 "autopilot_share_with_cloud", "autopilot_input_enabled", "codex_enabled", "claude_enabled",
+                 "api_enabled", "api_base_url")
+
+
+class _Check:
+    """A brain's readiness check on its own thread."""
+
+    def __init__(self, check: Callable[[], None]):
+        self._done, self._error = threading.Event(), None
+
+        def work() -> None:
+            try:
+                check()
+            except BaseException as exc:  # noqa: BLE001 - raised again where the answer is needed
+                self._error = exc
+            self._done.set()
+        threading.Thread(target=work, daemon=True, name="autopilot-check").start()
+
+    def result(self, given_up: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + BRAIN_TIMEOUT_SEC
+        while not self._done.wait(0.02):
+            if given_up():
+                return
+            if time.monotonic() >= deadline:
+                raise BrainError("its model took too long to get ready")
+        if isinstance(self._error, BrainError):
+            raise self._error
+        if self._error is not None:
+            debug_log(f"brain check failed ({type(self._error).__name__})", "autopilot")
+            raise BrainError("its model could not be started")
 
 
 _service: Optional[AutopilotService] = None
@@ -550,6 +691,12 @@ def active() -> bool:
     """Whether a session is on."""
     service = _service
     return service is not None and service.active
+
+
+def in_control() -> bool:
+    """Whether a session is on that may act."""
+    service = _service
+    return service is not None and service.level == LEVEL_CONTROL
 
 
 def stop(reason: str) -> bool:

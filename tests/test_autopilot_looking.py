@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from jarvis.autopilot import planner as planning
+from jarvis.autopilot.brains import ChatBrain
 from jarvis.autopilot.keys import ESC_WINDOW_SEC, DoubleEscape, KeyWatcher, hotkey_text
 from jarvis.autopilot.observer import CannotLook, Observation, Observer, Target
 from jarvis.platform.windows.visible_controls import Control, Node, VisibleControls, flatten
@@ -280,8 +281,7 @@ class Backend:
 
 
 def plan(backend, seen=SEEN, **more):
-    cfg = SimpleNamespace(llm_chat_model="m", fast_model="", llm_provider="ollama")
-    return planning.GuidePlanner(cfg, backend).plan("save", seen, **more)
+    return planning.Planner().plan(ChatBrain(backend, "m"), "save", seen, **more)
 
 
 def test_an_unusable_answer_is_asked_for_once_more():

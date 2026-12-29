@@ -1,0 +1,527 @@
+"""Control: what the model may ask for, how safe each action is, and how the loop acts, asks, pauses and ends."""
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from jarvis.autopilot import loop as loops, planner as planning, session as sessions
+from jarvis.autopilot.control import Act, CannotAct, Changed, Executor
+from jarvis.autopilot.observer import Glance, Observation, Target
+from jarvis.autopilot.planner import Step
+from jarvis.platform.windows.control_actions import Element, Hit
+from jarvis.tools.confirmation import get_confirmation_store
+from tests.test_autopilot_session import Brain, Overlay
+
+WINDOW = (0, 0, 800, 600)
+APP_WINDOW, APP_PID, OWN_PID = 7, 70, 1
+
+
+def element(kind, name="", *, password=False, web=False, ident=""):
+    return Element(kind, name, (10, 10, 60, 30), password, True, ident, web)
+
+
+def hit(*chain, process="editor.exe", pid=APP_PID, hwnd=APP_WINDOW, elevated=False):
+    return Hit(hwnd, pid, process, elevated, tuple(chain))
+
+
+def target(name, kind="button", ident="e1"):
+    return Target(ident, kind, name, (10, 10, 60, 30))
+
+
+def seen(*targets, texts=(), image_size=None):
+    return Observation(APP_WINDOW, "Editor", WINDOW, tuple(targets), tuple(texts), image_size=image_size)
+
+
+class Hands:
+    """Windows: one control at every point and with the focus, and a record of what was done to it."""
+
+    def __init__(self, *chain, **window):
+        self.at = self.focus = hit(*(chain or (element("button", "Save"),)), **window)
+        self.done, self.pattern, self.classes = [], "done", "Editor"
+        self.on_user = None
+        self.alive = self.starts = True
+        self.released = 0
+
+    def hit(self, x, y):
+        return self.at
+
+    def focused(self):
+        return self.focus
+
+    def act(self, x, y, kind, name, action, text=None):
+        if self.pattern == "done":
+            self.done.append((action, name) if text is None else (action, name, text))
+        return self.pattern
+
+    def process_of(self, hwnd):
+        return APP_PID
+
+    def bring_front(self, hwnd):
+        pass
+
+    def window_class(self, hwnd):
+        return self.classes
+
+    def own_processes(self):
+        return {OWN_PID}
+
+    def click(self, x, y, button, count):
+        self.done.append(("mouse", button, count))
+
+    def drag(self, start, end, stop):
+        self.done.append(("drag", start, end))
+
+    def scroll(self, x, y, notches):
+        self.done.append(("wheel", notches))
+
+    def type_text(self, text, stop):
+        self.done.append(("keys", text))
+        return len(text)
+
+    def press(self, chord):
+        self.done.append(("press", chord))
+
+    def release_all(self):
+        self.released += 1
+
+    def watcher(self, on_user):
+        self.on_user = on_user
+        return SimpleNamespace(start=lambda: self.starts, stop=lambda: None, alive=self.alive)
+
+
+def judge(act, *chain, on=None, targets=(), texts=(), window_class="Editor", **window):
+    hands = Hands(*chain, **window)
+    hands.classes = window_class
+    return Executor(SimpleNamespace(autopilot_input_enabled=True), hands).judge(act, on or seen(*targets, texts=texts))
+
+
+def click(name="Save", kind="button", how="click"):
+    return Act(how, (35, 20), target(name, kind))
+
+
+# -- the answer ------------------------------------------------------------------------------------------------
+
+SEEN = seen(target("Save"), target("Name", "edit", "e2"), image_size=(400, 300))
+
+
+def answer(*do, kind="act", last=False, say=""):
+    return planning.parse_control(json.dumps({"do": list(do), "kind": kind, "last": last, "say": say}), SEEN)
+
+
+def test_a_batch_of_actions_is_read_in_order():
+    step = answer({"a": "type", "t": "e2", "text": "Ada", "clear": True}, {"a": "click", "t": "e1"},
+                  {"a": "key", "k": "Ctrl+S"}, last=True, say="Saved.")
+    assert [a.kind for a in step.actions] == ["type", "click", "key"]
+    assert step.actions[0].clear and step.actions[1].point == (35, 20) and step.actions[2].text == "ctrl+s"
+    assert step.last and step.say == "Saved."
+
+
+def test_a_place_in_the_picture_becomes_one_on_the_screen_and_one_outside_it_is_refused():
+    assert answer({"a": "click", "x": 200, "y": 150}).actions[0].point == (400, 300)
+    for x, y in ((400, 10), (-1, 10), ("a", 10), (True, 10), (float("inf"), 10)):
+        assert answer({"a": "click", "x": x, "y": y}) is None
+
+
+@pytest.mark.parametrize("bad", [{"a": "click", "t": "e9"}, {"a": "run", "name": "x"}, {"a": "type", "t": "e2"},
+                                 {"a": "scroll", "n": 0}, {"a": "app", "name": " "}, None, "click"])
+def test_a_batch_ends_before_what_cannot_be_done_and_is_then_not_the_last(bad):
+    assert answer(bad) is None
+    step = answer({"a": "click", "t": "e1"}, bad, {"a": "click", "t": "e2"}, last=True, say="Done.")
+    assert len(step.actions) == 1 and not step.last
+
+
+def test_nothing_follows_the_opening_of_an_app():
+    step = answer({"a": "app", "name": "Notepad"}, {"a": "type", "text": "hi"}, last=True, say="Done.")
+    assert [a.kind for a in step.actions] == ["app"] and not step.last
+
+
+def test_words_are_needed_where_the_user_should_hear_some():
+    assert answer(kind="done") is None and answer(kind="say") is None
+    assert answer(kind="done", say="It is saved.").say == "It is saved."
+    assert answer(kind="other").kind == "other"
+
+
+# -- how safe an action is -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,tier", [("Save", "SAFE"), ("Bold", "SAFE"), ("Send", "CONFIRM_VOICE"),
+                                       ("Buy now", "CONFIRM_VOICE"), ("Uninstall", "CONFIRM_DIALOG")])
+def test_a_click_is_judged_by_the_control_windows_reports(name, tier):
+    assert judge(click(name), element("button", name)).tier == tier
+
+
+def test_what_the_model_or_the_screen_calls_a_control_does_not_make_it_safe():
+    pointed = Act("click", (35, 20))
+    assert judge(pointed, element("text", "Next"), element("button", "Delete account")).tier != "SAFE"
+    assert judge(pointed, element("pane")).tier == "CONFIRM_VOICE", "it cannot be identified"
+    assert judge(click("", "button"), element("button", "")).tier == "CONFIRM_VOICE"
+    assert judge(click("", "edit"), element("edit", "")).tier == "SAFE"
+
+
+def test_a_general_yes_is_as_risky_as_what_the_window_offers():
+    assert judge(click("OK"), element("button", "OK")).tier == "SAFE"
+    assert judge(click("OK"), element("button", "OK"), texts=("Delete 12 files permanently?",)).tier != "SAFE"
+
+
+@pytest.mark.parametrize("act", [click(), Act("type", (35, 20), target("Name", "edit"), "x"), Act("key", text="a"),
+                                 Act("scroll", (5, 5), notches=3)], ids=lambda a: a.kind)
+@pytest.mark.parametrize("window", [dict(pid=OWN_PID), dict(elevated=True), dict(process="consent.exe")],
+                         ids=["own", "elevated", "security"])
+def test_protected_windows_are_never_touched(act, window):
+    assert judge(act, element("edit", "Name"), **window).tier == "DENY"
+
+
+@pytest.mark.parametrize("act", [Act("type", text="dir\n"), Act("key", text="enter"), click(how="right"),
+                                 Act("drag", (1, 1), end=(9, 9))], ids=lambda a: a.kind)
+def test_nothing_is_typed_or_pasted_into_a_terminal(act):
+    assert judge(act, element("document", "Text"), process="WindowsTerminal.exe").tier == "DENY"
+
+
+def test_the_run_box_and_password_fields_are_refused():
+    typing = Act("type", text="calc\n")
+    assert judge(typing, element("edit", "Open:"), process="explorer.exe", window_class="#32770").tier == "DENY"
+    assert judge(Act("key", text="win+r"), element("edit", "x")).tier == "DENY"
+    assert judge(Act("type", (35, 20), target("", "edit"), "x"), element("edit", "", password=True)).tier == "DENY"
+
+
+@pytest.mark.parametrize("chain,window,tier", [
+    ((element("edit", "Address and search bar"),), dict(process="chrome.exe"), "SAFE"),
+    ((element("document", "Text editor"),), {}, "SAFE"),
+    ((element("edit", "Message", web=True), element("document", "Chat", web=True, ident="RootWebArea")),
+     dict(process="chrome.exe"), "CONFIRM_VOICE"),
+    ((element("document", "Message body", web=True), element("document", "Mail", web=True, ident="RootWebArea")),
+     dict(process="chrome.exe"), "CONFIRM_VOICE"),
+    ((element("edit", "Reply"),), dict(process="teams.exe"), "CONFIRM_VOICE")],
+    ids=["address bar", "text editor", "web chat", "web mail", "chat app"])
+def test_enter_is_asked_about_where_it_can_send_something(chain, window, tier):
+    assert judge(Act("key", text="enter"), *chain, **window).tier == tier
+    assert judge(Act("type", text="hello\n"), *chain, **window).tier == tier
+    assert judge(Act("type", text="hello"), *chain, **window).tier == "SAFE"
+
+
+@pytest.mark.parametrize("chord,tier", [("ctrl+s", "SAFE"), ("tab", "SAFE"), ("ctrl+t", "SAFE"),
+                                        ("alt+f4", "CONFIRM_VOICE"), ("delete", "CONFIRM_VOICE"),
+                                        ("shift+delete", "CONFIRM_VOICE"), ("ctrl+enter", "CONFIRM_VOICE"),
+                                        ("win+l", "CONFIRM_VOICE")])
+def test_keys_that_only_move_or_edit_are_routine(chord, tier):
+    assert judge(Act("key", text=chord), element("document", "Text")).tier == tier
+
+
+def test_enter_on_a_risky_button_is_like_clicking_it():
+    assert judge(Act("key", text="space"), element("button", "Pay now")).tier != "SAFE"
+
+
+def test_another_window_at_the_place_means_looking_again():
+    with pytest.raises(Changed):
+        judge(click(), element("button", "Save"), pid=99, hwnd=8)
+
+
+# -- doing it --------------------------------------------------------------------------------------------------
+
+def do(hands, act, allowed=True):
+    executor = Executor(SimpleNamespace(autopilot_input_enabled=allowed), hands)
+    executor.judge(act, SEEN)
+    return executor.perform(act, SEEN, threading.Event())
+
+
+def test_a_control_is_used_by_its_own_pattern_before_the_mouse():
+    hands = Hands(element("button", "Save"))
+    do(hands, click())
+    assert hands.done == [("click", "Save")]
+    hands = Hands(element("button", "Save"))
+    hands.pattern = "no pattern"
+    do(hands, click())
+    assert hands.done == [("mouse", "left", 1)]
+
+
+@pytest.mark.parametrize("act", [Act("key", text="tab"), Act("double", (35, 20), target("Save")),
+                                 Act("drag", (1, 1), end=(9, 9))], ids=lambda a: a.kind)
+def test_without_permission_no_real_input_is_sent(act):
+    hands = Hands(element("button", "Save"))
+    with pytest.raises(CannotAct, match="Settings"):
+        do(hands, act, allowed=False)
+    assert hands.done == []
+
+
+def test_text_can_still_be_set_without_real_input():
+    hands = Hands(element("edit", "Name"))
+    do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"), allowed=False)
+    assert hands.done == [("set_text", "Name", "Ada")]
+
+
+def test_nothing_is_typed_when_the_click_moved_the_focus_somewhere_unexpected():
+    hands = Hands(element("edit", "Name"))
+    hands.focus = hit(element("edit", "", password=True))
+    with pytest.raises(Changed):
+        do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"))
+    assert ("keys", "Ada") not in hands.done
+
+
+# -- the loop --------------------------------------------------------------------------------------------------
+
+class Screen:
+    def __init__(self, hands):
+        self.hands, self.version, self.captures = hands, 0, []
+        self.targets = (target("Save"), target("Name", "edit", "e2"))
+        self.is_locked, self.captures_allowed = False, True
+        self.follows = True     # every action shows
+
+    def look(self, *, capture=False, read_text=True, cancel=None):
+        self.captures.append(capture)
+        return Observation(APP_WINDOW, "Editor", WINDOW, self.targets, captured=capture, image_size=(400, 300))
+
+    def glance(self, *, picture=False):
+        shown = (len(self.hands.done) if self.follows else 0, self.version)
+        return Glance(APP_WINDOW, WINDOW, frozenset({("text", str(shown), "")}), frozenset())
+
+    def locked(self):
+        return self.is_locked
+
+
+class Planner:
+    def __init__(self):
+        self.steps, self.asked = [], []
+
+    def system(self, level):
+        return level
+
+    def act(self, brain, instruction, observation, *, language, history, can_look, cancel):
+        self.asked.append(SimpleNamespace(instruction=instruction, history=history, captured=observation.captured))
+        step = self.steps.pop(0)
+        return step() if callable(step) else step
+
+
+@pytest.fixture
+def rig(monkeypatch, mock_config):
+    from jarvis.tools.registry import run_tool_with_retries
+    for name, value in (("_POLL_SEC", 0.002), ("_FIRST_CHANGE_SEC", 0.02), ("_SETTLE_SEC", 0.05),
+                        ("_WINDOW_SEC", 0.03), ("_WAIT_SEC", 0.01), ("_GAP_SEC", 0.001)):
+        monkeypatch.setattr(loops, name, value)
+    cfg = mock_config
+    cfg.autopilot_input_enabled, cfg.autopilot_resume_ms = True, 50
+    cfg.autopilot_idle_minutes, cfg.autopilot_max_steps, cfg.autopilot_brain = 5, 25, "local"
+    r = SimpleNamespace(cfg=cfg, hands=Hands(), planner=Planner(), overlay=Overlay(), said=[], opened=[])
+    r.screen = Screen(r.hands)
+
+    def run_tool(name, args, task, ref):
+        if name != loops.ACTION_TOOL:
+            r.opened.append((name, args["target"]))
+            r.screen.version += 1
+            return SimpleNamespace(success=True, reply_text="", error_message=None)
+        return run_tool_with_retries(None, cfg, name, args, "", "", "", 1, language=task.language, quiet=task.typed,
+                                     request_ref=ref, silent=True)
+    r.service = sessions.AutopilotService(cfg, r.screen, r.planner, executor=Executor(cfg, r.hands),
+                                          make_brain=lambda _cfg, _which: Brain(), run_tool=run_tool,
+                                          reply_mode=lambda: "local", watch=False, shown_timeout=0.5)
+    r.service.set_deliver(r.said.append)
+    sessions.set_service(r.service)
+    sessions.set_presenter(r.overlay)
+    r.service.start("control")
+    yield r
+    sessions.set_service(None)
+    sessions.set_presenter(None)
+    get_confirmation_store().clear_pending()
+
+
+def act(*actions, last=False, say=""):
+    return Step("act", say, actions=tuple(actions or (click(),)), last=last)
+
+
+def wait(predicate):
+    deadline = time.monotonic() + 3
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.002)
+    assert predicate()
+
+
+def test_a_simple_request_is_done_with_one_question_to_the_model(rig):
+    rig.planner.steps = [act(last=True, say="Saved.")]
+    assert rig.service.instruct("save this") == "Saved."
+    assert rig.hands.done == [("click", "Save")] and len(rig.planner.asked) == 1
+    assert rig.overlay.last("cursor")["x"] == 35
+
+
+def test_a_longer_request_goes_on_by_itself_and_says_how_it_ended(rig):
+    rig.planner.steps = [act(), act(), Step("done", "All saved.")]
+    assert rig.service.instruct("save everything") == ""
+    wait(lambda: rig.said)
+    assert rig.said == ["All saved."] and len(rig.hands.done) == 2
+    assert len(rig.planner.asked[-1].history) == 2
+
+
+def test_the_last_step_is_checked_when_nothing_changed_on_screen(rig):
+    rig.screen.follows = False
+    rig.planner.steps = [act(last=True, say="Saved.")] * 5
+    rig.service.instruct("save this")
+    wait(lambda: rig.said)
+    assert rig.said == [loops.NO_PROGRESS] and len(rig.planner.asked) == loops.MAX_IDLE
+
+
+def test_a_question_about_something_else_is_left_to_the_normal_reply(rig):
+    rig.planner.steps = [Step("other")]
+    assert rig.service.instruct("what is the weather") is None
+    assert rig.hands.done == [] and rig.service.active
+
+
+def test_a_picture_is_taken_when_the_model_wants_one(rig):
+    rig.planner.steps = [Step("look"), act(last=True, say="Done.")]
+    assert rig.service.instruct("press the blue thing") == "Done."
+    assert rig.screen.captures == [False, True]
+
+
+def test_an_app_is_opened_by_its_tool_and_the_work_goes_on_in_it(rig):
+    rig.planner.steps = [act(Act("app", text="Notepad")), Step("done", "It is open.")]
+    rig.service.instruct("open notepad")
+    wait(lambda: rig.said)
+    assert rig.opened == [("appControl", "Notepad")] and rig.hands.done == []
+
+
+def risky(rig):
+    rig.hands.at = hit(element("button", "Send"))
+    return act(click("Send"), say="Sent.")
+
+
+def test_what_cannot_be_undone_waits_for_a_yes_and_then_the_request_goes_on(rig):
+    rig.planner.steps = [risky(rig), Step("done", "It is sent.")]
+    question = rig.service.instruct("send it")
+    assert "Send" in question and rig.hands.done == []
+    assert rig.overlay.last("phase")["phase"] == "asking"
+    store = get_confirmation_store()
+    store.handle_voice_response("yes")
+    store.schedule(store.claim_approved(), cfg=rig.cfg)
+    wait(lambda: rig.said)
+    assert rig.hands.done == [("click", "Send")] and "It is sent." in rig.said
+
+
+def test_a_no_ends_the_request_and_nothing_is_done(rig):
+    rig.planner.steps = [risky(rig)]
+    rig.service.instruct("send it")
+    get_confirmation_store().handle_voice_response("no")
+    rig.service.tick(), rig.service.tick()
+    assert rig.hands.done == [] and rig.overlay.last("phase")["phase"] == "listening"
+
+
+def test_a_new_request_or_a_stop_withdraws_the_question(rig):
+    store = get_confirmation_store()
+    rig.planner.steps = [risky(rig), Step("say", "Fine.")]
+    rig.service.instruct("send it")
+    rig.service.instruct("never mind, what is this")
+    assert not store.has_pending_voice()
+    rig.planner.steps = [risky(rig)]
+    rig.service.instruct("send it")
+    assert store.has_pending_voice()
+    rig.service.stop()
+    assert not store.has_pending_voice()
+
+
+def test_an_action_the_rules_forbid_ends_the_request_with_the_reason(rig):
+    rig.hands.at = hit(element("edit", "", password=True))
+    rig.planner.steps = [act(Act("type", (35, 20), target("Name", "edit", "e2"), "secret"))]
+    assert "password" in rig.service.instruct("type my password")
+    assert rig.hands.done == []
+
+
+def test_a_target_that_is_gone_leads_to_another_look_instead_of_a_wrong_click(rig):
+    def moved():
+        rig.hands.at = hit(element("button", "Other"), pid=99, hwnd=9)
+        return act()
+
+    def back():
+        rig.hands.at = hit(element("button", "Save"))
+        return act(last=True, say="Saved.")
+    rig.planner.steps = [moved, back]
+    rig.service.instruct("save")
+    wait(lambda: rig.said)
+    assert rig.said == ["Saved."] and rig.hands.done == [("click", "Save")]
+
+
+def test_the_users_own_input_pauses_the_work_and_the_screen_is_looked_at_again(rig):
+    def user_moves():
+        rig.hands.on_user()
+        return act()
+    rig.planner.steps = [user_moves, act(last=True, say="Saved.")]
+    rig.service.instruct("save")
+    wait(lambda: rig.said)
+    phases = [e["phase"] for e in rig.overlay.events if e["type"] == "phase"]
+    assert "paused" in phases and rig.hands.done == [("click", "Save")] and len(rig.planner.asked) == 2
+
+
+def test_a_stop_lets_go_of_everything_and_nothing_more_is_done(rig):
+    def stopped():
+        rig.service.stop()
+        return act()
+    rig.planner.steps = [stopped]
+    with pytest.raises(sessions.RequestCancelled):
+        rig.service.instruct("save")
+    assert rig.hands.done == [] and rig.hands.released and rig.said == []
+
+
+def test_a_new_request_replaces_the_one_at_work(rig):
+    entered, release = threading.Event(), threading.Event()
+
+    def slow():
+        entered.set()
+        release.wait(3)
+        return act()
+    rig.planner.steps = [act(), slow, act(last=True, say="Second done.")]
+    rig.service.instruct("first")
+    assert entered.wait(3)
+    assert rig.service.instruct("second") == "Second done."
+    release.set()
+    time.sleep(0.05)
+    assert rig.said == [] and len(rig.hands.done) == 2
+
+
+def test_the_steps_of_one_request_are_limited(rig):
+    rig.cfg.autopilot_max_steps = 3
+    rig.planner.steps = [act()] * 9
+    rig.service.instruct("go on forever")
+    wait(lambda: rig.said)
+    assert rig.said == [loops.STEP_LIMIT] and len(rig.planner.asked) == 3
+
+
+def test_control_does_not_start_when_the_users_input_cannot_be_noticed(rig):
+    rig.service.stop()
+    rig.hands.starts = False
+    with pytest.raises(sessions.AutopilotUnavailable, match="mouse or keyboard"):
+        rig.service.start("control")
+    assert not sessions.active()
+
+
+def test_the_level_changes_within_a_session(rig):
+    assert sessions.in_control()
+    assert rig.service.start("guide") == "changed"
+    assert sessions.active() and not sessions.in_control() and rig.hands.released
+    assert rig.overlay.last("level")["level"] == "guide"
+
+
+def test_the_internal_tool_does_nothing_without_the_token_of_a_running_action(rig):
+    from jarvis.tools.registry import run_tool_with_retries
+    for token in ("", "guess"):
+        result = run_tool_with_retries(None, rig.cfg, loops.ACTION_TOOL, {"token": token}, "", "", "", 1, quiet=True)
+        assert not result.success
+    assert rig.hands.done == []
+
+
+def test_the_internal_tool_is_offered_to_nobody():
+    from jarvis.routines.definitions import NEVER_STEPS
+    from jarvis.tools.registry import BRIDGE_ONLY_TOOLS, BUILTIN_TOOLS
+    assert loops.ACTION_TOOL not in BUILTIN_TOOLS and loops.ACTION_TOOL not in BRIDGE_ONLY_TOOLS
+    assert loops.ACTION_TOOL in NEVER_STEPS
+
+
+def test_nothing_logged_names_the_screen_the_request_or_the_text(rig, monkeypatch, capsys):
+    from jarvis import debug
+    from jarvis.autopilot import control
+    logged = []
+    for module in (loops, sessions, control, planning, debug):
+        monkeypatch.setattr(module, "debug_log", lambda text, *_: logged.append(text))
+    rig.hands.at = hit(element("edit", "Contoso merger"))
+    rig.planner.steps = [act(Act("type", (35, 20), target("Contoso merger", "edit", "e2"), "forty million"),
+                             last=True, say="Typed it.")]
+    rig.service.instruct("write the price")
+    text = " ".join(logged) + capsys.readouterr().out
+    assert logged
+    for private in ("Contoso", "forty", "price", "Editor"):
+        assert private not in text

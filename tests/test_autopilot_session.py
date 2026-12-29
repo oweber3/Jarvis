@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from jarvis.autopilot import session as sessions
+from jarvis.autopilot.brains import BrainError
 from jarvis.autopilot.observer import CannotLook, Glance, Observation, Target
 from jarvis.autopilot.planner import Mark, Step
 from jarvis.llm.errors import RequestCancelled
@@ -33,13 +34,13 @@ class Screen:
         self.captures = []
         self.refuse = None
 
-    def look(self, *, capture=False, cancel=None):
+    def look(self, *, capture=False, read_text=True, cancel=None):
         if self.refuse:
             raise CannotLook(self.refuse)
         self.captures.append(capture)
         return Observation(self.now.hwnd, "Editor", self.now.rect, (SAVE, OPEN), captured=capture)
 
-    def glance(self):
+    def glance(self, *, picture=False):
         return self.now
 
     def locked(self):
@@ -51,11 +52,33 @@ class Planner:
         self.steps = []
         self.asked = []
 
-    def plan(self, instruction, observation, *, language, history, changed, cancel):
+    def system(self, level):
+        return level
+
+    def plan(self, brain, instruction, observation, *, language, history, changed, cancel):
         self.asked.append(SimpleNamespace(instruction=instruction, history=history, changed=changed, cancel=cancel,
                                           language=language))
         step = self.steps.pop(0)
         return step() if callable(step) else step
+
+
+class Brain:
+    """A model that is always ready; ``name`` says who sees the screen."""
+
+    sees_images = True
+
+    def __init__(self, name="", fails=None):
+        self.name, self.fails, self.prepared, self.closed = name, fails, [], False
+
+    def check(self):
+        if self.fails:
+            raise BrainError(self.fails)
+
+    def prepare(self, system):
+        self.prepared.append(system)
+
+    def close(self):
+        self.closed = True
 
 
 class Overlay:
@@ -80,7 +103,12 @@ class Overlay:
 def rig():
     r = SimpleNamespace(screen=Screen(), planner=Planner(), overlay=Overlay(), said=[], time=100.0, mode="local",
                         cfg=SimpleNamespace(autopilot_idle_minutes=5, autopilot_max_steps=25))
-    r.service = sessions.AutopilotService(r.cfg, r.screen, r.planner, reply_mode=lambda: r.mode,
+    r.brains, r.new_brain = [], lambda which: Brain("" if which == "local" else which)
+
+    def make_brain(_cfg, which):
+        r.brains.append((which, r.new_brain(which)))
+        return r.brains[-1][1]
+    r.service = sessions.AutopilotService(r.cfg, r.screen, r.planner, make_brain=make_brain, reply_mode=lambda: r.mode,
                                           clock=lambda: r.time, watch=False, shown_timeout=0.05)
     r.service.set_deliver(r.said.append)
     sessions.set_service(r.service)
@@ -124,12 +152,55 @@ def test_no_desktop_app_means_no_session(rig):
     assert not sessions.active()
 
 
-@pytest.mark.parametrize("mode", ["codex", "claude"])
-def test_a_cloud_reply_mode_refuses_the_start(rig, mode):
-    rig.mode = mode
-    with pytest.raises(sessions.AutopilotUnavailable):
+@pytest.mark.parametrize("mode,setting,used", [
+    ("codex", "follow", "codex"), ("claude", "follow", "claude"), ("local", "follow", "local"),
+    ("codex", "local", "local"), ("local", "claude", "claude")])
+def test_the_model_is_that_of_the_reply_mode_or_the_one_chosen(rig, mode, setting, used, capsys):
+    rig.mode, rig.cfg.autopilot_brain = mode, setting
+    rig.service.start()
+    assert [which for which, _brain in rig.brains] == [used]
+    assert rig.overlay.last("open")["brain"] == rig.brains[0][1].name
+    assert ("Your screen goes to" in capsys.readouterr().out) is (used != "local")
+
+
+def test_a_model_that_may_not_be_used_means_no_session_and_no_overlay(rig):
+    def refuse(_which):
+        raise BrainError("it would send what is on your screen to Codex")
+    rig.new_brain = refuse
+    with pytest.raises(sessions.AutopilotUnavailable, match="send what is on your screen"):
         rig.service.start()
     assert rig.overlay.events == []
+
+
+def test_a_model_that_is_not_ready_says_why_and_leaves_nothing_on(rig):
+    rig.new_brain = lambda which: Brain("Claude", fails="Claude is not signed in")
+    with pytest.raises(sessions.AutopilotUnavailable, match="not signed in"):
+        rig.service.start()
+    assert not sessions.active() and rig.overlay.events[-1]["type"] == "close" and rig.brains[0][1].closed
+
+
+def test_a_model_is_warm_before_the_first_request_and_closed_with_the_session(rig):
+    rig.service.start()
+    brain = rig.brains[0][1]
+    assert brain.prepared == ["guide"] and not brain.closed
+    rig.service.stop()
+    assert brain.closed
+
+
+def test_a_chosen_model_outlives_a_change_of_reply_mode(rig):
+    rig.cfg.autopilot_brain = "claude"
+    rig.service.start()
+    rig.service.on_reply_mode("codex")
+    assert rig.service.active
+
+
+def test_saving_another_model_ends_the_session(rig):
+    rig.service.start()
+    same = SimpleNamespace(**vars(rig.cfg))
+    rig.service.adopt(same)
+    assert rig.service.active
+    rig.service.adopt(SimpleNamespace(**{**vars(rig.cfg), "autopilot_codex_model": "another"}))
+    assert not rig.service.active
 
 
 def test_a_stop_while_the_overlay_is_still_appearing_wins_over_its_answer(rig):
@@ -159,7 +230,7 @@ def _idle(rig):
 @pytest.mark.parametrize("end", [
     lambda rig: sessions.stop("stop phrase"),
     lambda rig: sessions.handle_request({"type": "stop"}),
-    lambda rig: sessions.handle_request({"type": "toggle"}),
+    lambda rig: sessions.handle_request({"type": "toggle", "level": "guide"}),
     lambda rig: sessions.handle_request({"type": "failed", "session": rig.overlay.last("open")["session"]}),
     lambda rig: rig.service.on_reply_mode("claude", ["local", "claude"]),
     lambda rig: sessions.set_service(None),
@@ -384,7 +455,7 @@ def test_an_overlay_lost_right_after_it_appeared_means_no_session(rig):
     assert not sessions.active() and rig.overlay.events[-1]["type"] == "close"
 
 
-def test_a_switch_to_a_cloud_mode_while_the_overlay_appears_means_no_session(rig):
+def test_a_switch_of_the_reply_mode_while_the_overlay_appears_means_no_session(rig):
     _answering(rig, lambda _n: setattr(rig, "mode", "codex"), "shown")
     with pytest.raises(sessions.AutopilotUnavailable):
         rig.service.start()
@@ -401,22 +472,6 @@ def test_an_overlay_that_can_no_longer_be_told_ends_the_session(rig):
     with pytest.raises(RequestCancelled):
         rig.service.instruct("how do I save")
     assert not sessions.active()
-
-
-@pytest.mark.parametrize("url,model,allowed", [
-    ("http://localhost:11434", "qwen3.5:4b", True), ("http://127.0.0.1:11434", "m", True),
-    ("https://models.example.com", "m", False), ("http://192.168.1.20:11434", "m", False),
-    ("http://localhost:11434", "gpt-oss:20b-cloud", False), ("http://localhost:11434", "glm:cloud", False)])
-@pytest.mark.parametrize("provider", ["ollama", "openai_compatible"])
-def test_a_session_needs_a_chat_model_on_this_pc(rig, provider, url, model, allowed):
-    rig.cfg.llm_provider, rig.cfg.llm_chat_model = provider, model
-    rig.cfg.llm_base_url = rig.cfg.ollama_base_url = url
-    if allowed:
-        assert rig.service.start() == "started"
-    else:
-        with pytest.raises(sessions.AutopilotUnavailable):
-            rig.service.start()
-        assert rig.overlay.events == []
 
 
 def _wait(predicate):

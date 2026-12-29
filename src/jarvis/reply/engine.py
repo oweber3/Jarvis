@@ -1197,10 +1197,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         guide = autopilot.get_service()
         # During an Autopilot session a request about the screen is answered by showing it; any other
         # (``None``) goes on below as usual.
-        guided = guide.instruct(redacted, language, current_cancel()) if guide is not None else None
+        guided = (guide.instruct(redacted, language, current_cancel(), typed=origin == "chat")
+                  if guide is not None else None)
         if guided is not None:
             check_cancelled()
             debug_log('AUTOPILOT_ROUTE', 'routing')
+            if not guided:
+                return ''  # Control is at work and says how it ended
             mark_turn_private(autopilot.PRIVATE_SOURCE)  # it can quote what is on the screen
             return _deliver_reply(guided, redacted, cfg, tts, dialogue_memory, quiet)
     from ..bridge import modes as reply_modes

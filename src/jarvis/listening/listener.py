@@ -913,8 +913,10 @@ class VoiceListener(threading.Thread):
 
         # While an Autopilot session is on, speech needs no wake word (autopilot/autopilot.spec.md, Listening). It
         # is not a hot window: the judge's "not directed" stands, and a pending confirmation is not answered by it.
+        # In Control, where words become actions, that holds only for speech known to be the owner's.
         from ..autopilot import session as _autopilot
-        autopilot_on = _autopilot.active()
+        autopilot_active, controlling = _autopilot.active(), _autopilot.in_control()
+        autopilot_on = autopilot_active and (not controlling or speaker_accepted)
 
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
@@ -1073,7 +1075,7 @@ class VoiceListener(threading.Thread):
                                   utterance_start_time, utterance_end_time))
         # A stop phrase alone ends the session whatever else it answers. The words Jarvis is saying do not: a stop
         # captured while it spoke was judged above, before the echo checks.
-        if autopilot_on and not (received_during_tts and same_tts_context) and self._is_bare_stop(
+        if autopilot_active and not (received_during_tts and same_tts_context) and self._is_bare_stop(
                 extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
                                          list(getattr(self.cfg, "wake_aliases", [])))):
             _autopilot.stop("stop phrase")
@@ -1106,14 +1108,14 @@ class VoiceListener(threading.Thread):
         from ..routines import runner as _routines
         _collecting = self.state_manager.is_collecting()
         pending = self._pending_replies
-        if (autopilot_on or pending or _collecting or _bridge_runtime.request_active()
+        if (autopilot_active or pending or _collecting or _bridge_runtime.request_active()
                 or _routines.is_running()):
             _wake_word = getattr(self.cfg, 'wake_word', 'jarvis')
             _aliases = list(getattr(self.cfg, 'wake_aliases', []))
             _addressed = (
                 self._wake_timestamp is not None
                 or hot_window_open
-                or (autopilot_on and not _autopilot.active())  # the stop that has just ended the session
+                or (autopilot_active and not _autopilot.active())  # the stop that has just ended the session
                 or is_wake_word_detected(
                     text_lower, _wake_word, list(set(_aliases) | {_wake_word}),
                     float(getattr(self.cfg, "wake_fuzzy_ratio", 0.78)))
@@ -1121,7 +1123,7 @@ class VoiceListener(threading.Thread):
             if _addressed:
                 _stop_query = extract_query_after_wake(text_lower, _wake_word, _aliases)
                 if self._is_bare_stop(_stop_query):
-                    if autopilot_on and not _autopilot.active():
+                    if autopilot_active and not _autopilot.active():
                         # The stop that ends the session also refuses what Jarvis was asking about.
                         self._handle_pending_confirmation(text_lower, utterance_start_time, utterance_end_time)
                     if _collecting:
@@ -1187,6 +1189,8 @@ class VoiceListener(threading.Thread):
             or is_speaking_now
         )
 
+        # A request to Control that says Jarvis's name needs no judging, and it is waiting to be done.
+        plain_request = controlling and self._wake_timestamp is not None and not is_speaking_now
         if not has_engagement_signal:
             debug_log("skipping intent judge for ambient speech", "voice")
 
@@ -1199,7 +1203,8 @@ class VoiceListener(threading.Thread):
             last_finish=same_context_finish, skip=skip_intent_judge_during_tts,
         )
         judge = self._intent_judge
-        if not skip_intent_judge_during_tts and has_engagement_signal and judge is not None and judge.available:
+        if (not skip_intent_judge_during_tts and has_engagement_signal and not plain_request
+                and judge is not None and judge.available):
             call = functools.partial(
                 judge.judge, segments=self._transcript_buffer.get_last_seconds(self._buffer_duration),
                 wake_timestamp=self._wake_timestamp,

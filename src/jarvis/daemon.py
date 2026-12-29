@@ -389,8 +389,12 @@ def _adopt_settings(updated) -> None:
     listener = _global_voice_listener
     if listener is not None:
         listener.cfg = updated
+    from .autopilot import session as autopilot
     from .bridge import modes
     modes.update_cfg(updated)
+    service = autopilot.get_service()
+    if service is not None:
+        service.adopt(updated)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -629,10 +633,12 @@ def start_autopilot(cfg) -> None:
     service.set_deliver(lambda text: deliver_announcement(
         text, private_sources=(session.PRIVATE_SOURCE,), emoji="🧭"))
     reply_modes.add_listener(service.on_reply_mode)
-    keys = KeyWatcher(getattr(cfg, "autopilot_hotkey", ""), service.toggle, lambda: service.stop("escape"))
+    keys = KeyWatcher(getattr(cfg, "autopilot_hotkey", ""),
+                      lambda: service.toggle(getattr(cfg, "autopilot_hotkey_level", session.LEVEL_GUIDE)),
+                      lambda: service.stop("escape"))
     if keys.start():
         service.set_keys(keys)
-    print("🧭 Autopilot is available: say \"start autopilot\"", flush=True)
+    print("🧭 Autopilot is available: say \"start autopilot\" or \"take control\"", flush=True)
 
 
 def stop_autopilot() -> None:

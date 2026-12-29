@@ -94,7 +94,8 @@ SEARCH_ALIASES = {
     "fast_commands_enabled": "fast path shortcuts", "gesture_snap_enabled": "hand camera webcam",
     "remote_access_enabled": "mobile phone pair tablet", "dictation_hotkey": "keyboard shortcut",
     "calendar_enabled": "accounts sign in outlook google microsoft", "email_enabled": "gmail imap inbox accounts",
-    "document_search_enabled": "index folders files", "activity_log_enabled": "history tracking privacy",
+    "document_search_enabled": "index folders files",
+    "autopilot_enabled": "skydive computer use agent guide control mouse keyboard screen", "activity_log_enabled": "history tracking privacy",
 }
 
 
@@ -133,6 +134,7 @@ CODEX_MODEL_CHOICES = [
     ("gpt-6-luna", "GPT-6-Luna"),
     ("gpt-6-sol", "GPT-6-Sol"),
     ("gpt-6.1-sol", "GPT-6.1-Sol"),
+    ("gpt-6.1-terra", "GPT-6.1-Terra"),
     ("gpt-6-astra", "GPT-6-Astra"),
     ("gpt-5.6-luna", "GPT-5.6-Luna"),
     ("gpt-5.6-sol", "GPT-5.6-Sol"),
@@ -147,7 +149,8 @@ CLAUDE_MODEL_CHOICES = [
 ]
 
 
-_CLOUD_MODEL_FIELDS = {"claude_model": "claude", "codex_model": "codex"}
+_CLOUD_MODEL_FIELDS = {"claude_model": "claude", "codex_model": "codex",
+                       "autopilot_claude_model": "claude", "autopilot_codex_model": "codex"}
 
 
 def _reported_model_choices(fields: List["FieldMeta"], config_dir: Path) -> List["FieldMeta"]:
@@ -814,14 +817,49 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Autopilot")
     autopilot = _on("autopilot_enabled")
     f("autopilot_enabled", "Allow Autopilot",
-      "Jarvis looks at the window in front and points at what you ask about, step by step, without you saying its "
-      "name. It never clicks or types. This only makes it available: say \"start autopilot\", use the hotkey or the "
-      "tray, and say \"stop\", press Esc twice or click Stop to end it. A coloured frame shows while it is on. It "
-      "works with the local model only, so your screen never leaves this PC. Unless you have enrolled your voice, "
-      "anyone in the room can ask it things. Takes effect after Jarvis restarts.",
+      "Jarvis looks at the window in front. In Guide it points at what you ask about, step by step. In Control it does "
+      "what you ask itself. This only makes it available: say \"start autopilot\" or \"take control\", or use the "
+      "hotkey or the tray. Say \"stop\", press Esc twice or click Stop to end it. A coloured frame shows while it is "
+      "on. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name; "
+      "Control then needs the name. Takes effect after Jarvis restarts.",
       "computer", "bool")
+    f("autopilot_brain", "Model Used", "Who looks at the screen and decides. Only the local model keeps your screen on "
+      "this PC.", "computer", "choice", shown_when=autopilot,
+      choices=[("follow", "Whoever answers me"), ("local", "Local"), *PROVIDERS.items()])
+
+    def brain_is(which):
+        return lambda get: bool(get("autopilot_enabled")) and which == (
+            get("reply_mode") if get("autopilot_brain") in (None, "", "follow") else get("autopilot_brain"))
+
+    f("autopilot_share_with_cloud", "Let a Cloud Model See Your Screen",
+      "While Autopilot is on, the controls, text and pictures of the window in front go to the chosen provider after "
+      "every step. Without this, Autopilot starts only with a model on this PC.", "computer", "bool",
+      shown_when=lambda get: bool(get("autopilot_enabled")) and not brain_is("local")(get))
+    f("autopilot_local_model", "Local Model", "An installed model for Autopilot alone, best one that can see pictures. "
+      "Empty uses the chat model.", "computer", "str", shown_when=brain_is("local"))
+    speeds = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Maximum")]
+    f("autopilot_codex_model", "Codex Model", "The model for Autopilot alone; replies keep their own.",
+      "computer", "choice", choices=CODEX_MODEL_CHOICES, shown_when=brain_is("codex"))
+    f("autopilot_codex_effort", "Codex Effort", "Lower is faster. Raise it when Control makes mistakes.",
+      "computer", "choice", choices=speeds, shown_when=brain_is("codex"))
+    f("autopilot_codex_fast", "Codex Fast Mode", "Quicker steps that use more of your ChatGPT allowance.",
+      "computer", "bool", shown_when=brain_is("codex"))
+    f("autopilot_claude_model", "Claude Model", "The model for Autopilot alone; replies keep their own.",
+      "computer", "choice", choices=CLAUDE_MODEL_CHOICES, shown_when=brain_is("claude"))
+    f("autopilot_claude_effort", "Claude Effort", "Lower is faster. Raise it when Control makes mistakes.",
+      "computer", "choice", choices=speeds + [("", "Model default")], shown_when=brain_is("claude"))
+    f("autopilot_input_enabled", "Use the Real Mouse and Keyboard",
+      "Lets Control move your mouse, type, press keys and drag where a control cannot be used directly. Move the mouse "
+      "or press a key and it pauses. Sending, buying and deleting still ask you first. Without this, Control can only "
+      "press buttons and fill in fields.", "computer", "bool", shown_when=autopilot)
+    f("autopilot_resume_ms", "Go On After Your Input",
+      "How long Control waits after you last used the mouse or keyboard.",
+      "computer", "int", min_val=300, max_val=10000, suffix="ms", advanced=True, shown_when=autopilot)
     f("autopilot_hotkey", "Hotkey", "Starts Autopilot or ends it, for example ctrl+alt+g. Empty for none.",
       "computer", "str", shown_when=autopilot)
+    f("autopilot_hotkey_level", "Hotkey Starts", "What the hotkey turns on.", "computer", "choice",
+      choices=[("guide", "Guide"), ("control", "Control")],
+      shown_when=lambda get: bool(get("autopilot_enabled")) and bool(get("autopilot_hotkey")))
     f("autopilot_excluded_apps", "Never Look At",
       "Applications Autopilot never reads, by process name (for example KeePassXC). One that covers part of another "
       "window is blacked out.", "computer", "list", shown_when=autopilot)

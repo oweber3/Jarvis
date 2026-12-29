@@ -28,6 +28,7 @@ _REMEMBERED = ('click', 'set_text', 'select', 'toggle', 'expand', 'menu', 'scrol
 _WORDS_DIR = Path(__file__).resolve().parent / 'control_words'
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
 
+_TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields')
 _TABLE_LOCK = threading.Lock()
 _TABLES: Optional[Dict[str, List[Tuple[str, ...]]]] = None
 
@@ -38,7 +39,7 @@ def _control_words() -> Dict[str, List[Tuple[str, ...]]]:
     global _TABLES
     with _TABLE_LOCK:
         if _TABLES is None:
-            tables: Dict[str, List[Tuple[str, ...]]] = {'irreversible': [], 'generic_accept': []}
+            tables: Dict[str, List[Tuple[str, ...]]] = {key: [] for key in _TABLE_NAMES}
             for path in sorted(_WORDS_DIR.glob('*.json')):
                 try:
                     data = json.loads(path.read_text(encoding='utf-8'))
@@ -64,6 +65,16 @@ def _contains_phrase(text: str, phrases: Iterable[Tuple[str, ...]]) -> bool:
 
 def is_irreversible(name: str) -> bool:
     return _contains_phrase(name, _control_words()['irreversible'])
+
+
+def needs_dialog(name: str) -> bool:
+    """A control that removes software, wipes something or ends the Windows session."""
+    return _contains_phrase(name, _control_words()['needs_dialog'])
+
+
+def is_search_field(name: str) -> bool:
+    """A field in which Enter looks something up rather than sending it."""
+    return _contains_phrase(name, _control_words()['search_fields'])
 
 
 def is_generic_accept(name: str) -> bool:

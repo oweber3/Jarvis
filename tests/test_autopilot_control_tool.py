@@ -46,6 +46,37 @@ def test_the_users_own_phrase_starts_and_stops_a_session(rig, tool, mock_config)
         assert sessions.active() is on, text
 
 
+@pytest.fixture
+def controllable(rig):
+    """The service may act: its input watcher and Windows are stood in for."""
+    from tests.test_autopilot_control import Hands
+    from jarvis.autopilot.control import Executor
+    rig.service._executor, rig.service._run_tool = Executor(rig.cfg, Hands()), lambda *_: None
+    return rig
+
+
+@pytest.mark.parametrize("text,level", [("take control", "control"), ("start autopilot control", "control"),
+                                        ("start autopilot", "guide"), ("start autopilot guide", "guide")])
+def test_the_phrase_says_which_level(controllable, tool, mock_config, text, level):
+    from jarvis.fastpath.dispatcher import dispatch, match_command
+    dispatch(match_command(text, mock_config, "en"), None, mock_config, text, "en", quiet=True)
+    assert controllable.service.level == level
+
+
+@pytest.mark.parametrize("text", ["take control of the meeting", "control my lights", "take over"])
+def test_similar_words_do_not_start_control(text):
+    from jarvis.fastpath.matcher import match
+    found = match(text, "en", targets=(), available_tools={TOOL})
+    assert found is None or found.tool != TOOL
+
+
+def test_starting_says_who_sees_the_screen(controllable, tool, mock_config):
+    from jarvis.tools.request_scope import user_commanding
+    controllable.mode = "codex"
+    with user_commanding(TOOL):
+        assert "codex sees your screen" in run(mock_config, "start").reply_text.lower()
+
+
 def test_a_routine_the_user_starts_by_phrase_cannot_start_a_session(rig, tool, mock_config):
     from jarvis.tools.request_scope import user_commanding
     with user_commanding("routineControl"):
@@ -104,6 +135,22 @@ def test_settings_are_off_by_default_and_kept_within_bounds(tmp_path, monkeypatc
     assert isinstance(cfg.autopilot_excluded_apps, list)
 
 
+def test_what_control_may_do_is_off_unless_it_is_exactly_on(tmp_path, monkeypatch):
+    from jarvis.config import get_default_config, load_settings
+    defaults = get_default_config()
+    assert defaults["autopilot_share_with_cloud"] is False and defaults["autopilot_input_enabled"] is False
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"autopilot_share_with_cloud": "true", "autopilot_input_enabled": 1,
+                                "autopilot_brain": "someone", "autopilot_codex_effort": "warp",
+                                "autopilot_codex_model": "", "autopilot_resume_ms": 1}), encoding="utf-8")
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+    cfg = load_settings()
+    assert cfg.autopilot_share_with_cloud is False and cfg.autopilot_input_enabled is False
+    for key in ("autopilot_brain", "autopilot_codex_effort", "autopilot_codex_model"):
+        assert getattr(cfg, key) == defaults[key]
+    assert cfg.autopilot_resume_ms >= 300
+
+
 # -- requests during a session ---------------------------------------------------------------------------------
 
 def test_a_typed_request_during_a_session_is_answered_by_showing(rig, mock_config, monkeypatch):
@@ -132,11 +179,11 @@ def test_a_request_from_a_phone_is_not_about_the_pcs_screen(rig, mock_config, mo
 
 # -- speech during a session -----------------------------------------------------------------------------------
 
-def hear(listener, text):
+def hear(listener, text, **speaker):
     now = time.time()
     listener._transcript_buffer.add(text, now - 0.6, now - 0.1, 0.01, False)
     listener._process_transcript(text, 0.01, now - 0.6, now - 0.1, captured_during_tts=False,
-                                 captured_tts_start_time=listener.echo_detector._tts_start_time)
+                                 captured_tts_start_time=listener.echo_detector._tts_start_time, **speaker)
     settle_judge(listener)
 
 
@@ -156,6 +203,29 @@ def test_speech_needs_no_wake_word_during_a_session(rig, listener):
     rig.service.start()
     hear(listener, "where is the export button")
     assert _accepted_query(listener) == "where is the export button"
+
+
+def test_control_needs_the_name_unless_the_voice_is_the_owners(controllable, listener):
+    _install_intent_judge(listener, _make_judgment(query="close this window"))
+    controllable.service.start("control")
+    hear(listener, "close this window")
+    assert _accepted_query(listener) == ""
+    hear(listener, "close this window", speaker_accepted=True)
+    assert _accepted_query(listener) == "close this window"
+
+
+def test_a_request_by_name_in_control_does_not_wait_for_the_judge(controllable, listener):
+    judge = _install_intent_judge(listener, _make_judgment(query="something else"))
+    controllable.service.start("control")
+    listener._wake_timestamp = time.time()
+    hear(listener, "jarvis close this window")
+    assert _accepted_query(listener) == "close this window"
+
+
+def test_a_bare_stop_ends_control_without_the_name(controllable, listener):
+    controllable.service.start("control")
+    hear(listener, "stop")
+    assert not sessions.active()
 
 
 def test_speech_the_judge_says_is_for_someone_else_is_left_alone(rig, listener):
@@ -388,3 +458,21 @@ def test_the_real_overlay_and_a_session_work_together(rig):
     finally:
         worker.join(5)
         overlay.shutdown()
+
+
+def test_work_that_goes_on_answers_a_spoken_request_with_silence(rig, mock_config, monkeypatch):
+    from jarvis.reply import engine
+    rig.service.start()
+    monkeypatch.setattr(rig.service, "instruct", lambda *a, **k: "")
+    assert engine.run_reply_engine(None, mock_config, None, "tidy this up", MagicMock(), quiet=True) == ""
+
+
+def test_settings_saved_while_jarvis_runs_reach_a_session(rig, mock_config):
+    from types import SimpleNamespace
+    rig.service.start()
+    before = rig.service.cfg
+    updated = SimpleNamespace(**{**vars(before), "autopilot_share_with_cloud": True})
+    rig.service.adopt(updated)
+    assert rig.service.cfg is updated and not sessions.active()
+    from jarvis.config import LIVE_ASSISTANT_KEYS
+    assert {"autopilot_share_with_cloud", "autopilot_input_enabled", "autopilot_codex_model"} <= set(LIVE_ASSISTANT_KEYS)

@@ -2283,10 +2283,10 @@ class JarvisSystemTray:
         except Exception as exc:
             debug_log(f"autopilot request failed: {type(exc).__name__}", "desktop")
 
-    def toggle_autopilot(self) -> None:
-        """Start an Autopilot session or end the one that is on (tray)."""
+    def toggle_autopilot(self, level: str) -> None:
+        """Start an Autopilot session at ``level`` or end the one that is on (tray)."""
         if self.is_listening:
-            self._send_autopilot_request({"type": "toggle"})
+            self._send_autopilot_request({"type": "toggle", "level": level})
 
     def toggle_jarvis(self) -> None:
         """Wake Jarvis as if the wake word were spoken alone, or deactivate him if already woken (orb click)."""
@@ -2399,9 +2399,11 @@ class JarvisSystemTray:
         self.face_window.visibility_changed.connect(self._label_face_action)
         self._label_face_action(self.face_window.isVisible())
 
-        # Autopilot: starts a session or ends the one that is on; shown only when Settings allow it
-        self.autopilot_action = add_action(self.menu, "Start or Stop Autopilot", "eye", self.toggle_autopilot)
-        self.autopilot_action.setVisible(False)
+        # Autopilot: each starts a session or ends the one that is on; shown only when Settings allow it
+        self.autopilot_menu = add_submenu("Autopilot", "eye")
+        add_action(self.autopilot_menu, "Guide On or Off", "eye", lambda: self.toggle_autopilot("guide"))
+        add_action(self.autopilot_menu, "Control On or Off", "orb", lambda: self.toggle_autopilot("control"))
+        self.autopilot_menu.menuAction().setVisible(False)
         self._autopilot_allowed = False
         self.reply_mode_menu = ReplyModeMenu()
         self.reply_mode_menu.mode_requested.connect(self.request_reply_mode)
@@ -2431,9 +2433,9 @@ class JarvisSystemTray:
     def _show_listening_state(self, listening: bool) -> None:
         """Label the listening toggle and the status line, with a status dot in the status colour, and offer
         Autopilot while Jarvis runs with it allowed."""
-        action = getattr(self, "autopilot_action", None)
-        if action is not None:
-            action.setVisible(listening and self._autopilot_allowed)
+        menu = getattr(self, "autopilot_menu", None)
+        if menu is not None:
+            menu.menuAction().setVisible(listening and self._autopilot_allowed)
         if listening:
             self.toggle_action.setText("Stop Listening")
             set_menu_icon(self.toggle_action, "stop")

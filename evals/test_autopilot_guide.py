@@ -8,12 +8,14 @@ The windows are written out here; nothing on the real screen is read and nothing
 EVAL_OLLAMA_URL selects a server other than the default http://127.0.0.1:11434.
 """
 import os
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
+from jarvis.autopilot.brains import ChatBrain
 from jarvis.autopilot.observer import Observation, Target
-from jarvis.autopilot.planner import GuidePlanner
+from jarvis.autopilot.planner import Planner
 
 
 def window(application, *names, texts=()):
@@ -56,7 +58,7 @@ def guide():
     model = os.environ.get("EVAL_CHAT_MODEL", "qwen3.5:9b")
     if model not in backend.list_models():
         pytest.skip(f"{model} is not installed")
-    return GuidePlanner(SimpleNamespace(llm_chat_model=model, fast_model=model, llm_provider="ollama"), backend)
+    return SimpleNamespace(plan=partial(Planner().plan, ChatBrain(backend, model, structured=True)))
 
 
 class Never:

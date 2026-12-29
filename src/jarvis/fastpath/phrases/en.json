@@ -1575,6 +1575,61 @@
       ]
     },
     {
+      "id": "autopilot.control",
+      "family": "autopilot",
+      "tool": "autopilotControl",
+      "args": {
+        "action": "start",
+        "level": "control"
+      },
+      "reply": null,
+      "phrases": [
+        "start autopilot control",
+        "start auto pilot control",
+        "start autopilot in control",
+        "turn on autopilot control",
+        "turn on auto pilot control",
+        "autopilot control",
+        "auto pilot control",
+        "autopilot take control",
+        "auto pilot take control",
+        "take control",
+        "take control of my computer",
+        "take control of my pc",
+        "take control of the computer",
+        "take control of the pc",
+        "take over my computer",
+        "take over my pc",
+        "start control mode",
+        "turn on control mode",
+        "control my computer",
+        "control my pc",
+        "use my computer"
+      ]
+    },
+    {
+      "id": "autopilot.guide",
+      "family": "autopilot",
+      "tool": "autopilotControl",
+      "args": {
+        "action": "start",
+        "level": "guide"
+      },
+      "reply": null,
+      "phrases": [
+        "start autopilot guide",
+        "start auto pilot guide",
+        "turn on autopilot guide",
+        "autopilot guide",
+        "auto pilot guide",
+        "switch to guide",
+        "switch to guide mode",
+        "go back to guide",
+        "just guide me",
+        "just show me"
+      ]
+    },
+    {
       "id": "autopilot.stop",
       "family": "autopilot",
       "tool": "autopilotControl",

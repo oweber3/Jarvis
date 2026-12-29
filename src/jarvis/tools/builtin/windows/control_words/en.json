@@ -10,5 +10,11 @@
   ],
   "generic_accept": [
     "yes", "yes to all", "ok", "okay", "continue", "proceed", "allow", "accept", "agree", "i agree", "go ahead"
+  ],
+  "needs_dialog": [
+    "uninstall", "factory reset", "format disk", "format drive", "restart", "shut down", "shutdown"
+  ],
+  "search_fields": [
+    "search", "find", "look up", "filter", "address bar"
   ]
 }

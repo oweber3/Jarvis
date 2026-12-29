@@ -50,9 +50,20 @@ class Observation:
     texts: Tuple[str, ...] = ()
     image: Optional[str] = None      # base64 JPEG, only when the window was captured
     captured: bool = False
+    image_size: Optional[Tuple[int, int]] = None   # of ``image`` in pixels, which is ``rect`` scaled down
 
     def target(self, ident: str) -> Optional[Target]:
         return next((t for t in self.targets if t.id == ident), None)
+
+    def on_screen(self, x: Any, y: Any) -> Optional[Tuple[int, int]]:
+        """The physical screen pixel of a point in ``image``, or ``None`` outside it or without one."""
+        if self.image_size is None or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (x, y)):
+            return None
+        width, height = self.image_size
+        if not (0 <= x < width and 0 <= y < height):
+            return None
+        left, top, right, bottom = self.rect
+        return left + int(x * (right - left) / width), top + int(y * (bottom - top) / height)
 
 
 @dataclass(frozen=True)
@@ -204,9 +215,10 @@ class Observer:
             debug_log(f"{len(hidden)} region(s) blacked out", "autopilot")
         return image
 
-    def look(self, *, capture: bool = False, cancel: Any = None) -> Observation:
-        """The window in front. ``capture`` asks for the picture even when its controls look sufficient. Raises
-        ``RequestCancelled`` instead of going on once ``cancel`` is set."""
+    def look(self, *, capture: bool = False, read_text: bool = True, cancel: Any = None) -> Observation:
+        """The window in front. ``capture`` asks for the picture even when its controls look sufficient;
+        ``read_text`` off leaves OCR out, for a model that reads the picture itself. Raises ``RequestCancelled``
+        instead of going on once ``cancel`` is set."""
         def check() -> None:
             if cancel is not None and cancel.is_set():
                 raise RequestCancelled()
@@ -231,15 +243,18 @@ class Observer:
                 state = " ".join(filter(None, (control.state, "" if control.enabled else "disabled")))
                 targets.append(Target(f"e{len(targets) + 1}", control.kind, control.name, place, state))
         texts = found.texts if found else ()
-        image, captured = None, False
+        image, captured, size = None, False, None
         named = sum(1 for t in targets if t.name)
         if self.captures_allowed and (capture or named < MIN_NAMED_CONTROLS):
             check()
             try:
                 picture = self._capture(hwnd, rect, found)
                 check()
-                targets.extend(self._text_targets(picture, rect, targets))
+                if read_text:
+                    targets.extend(self._text_targets(picture, rect, targets))
                 image, captured = self._screen.encode(picture), True
+                scale = min(1.0, MAX_IMAGE_EDGE / max(picture.size))
+                size = (round(picture.width * scale), round(picture.height * scale))
             except RequestCancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 - the controls still answer without the picture
@@ -248,7 +263,7 @@ class Observer:
             raise CannotLook("I could not read anything in that window.")
         debug_log(f"looked: targets={len(targets)} texts={len(texts)} captured={captured}", "autopilot")
         return Observation(hwnd, str(front.get("application") or front.get("process") or ""), rect, tuple(targets),
-                           texts, image, captured)
+                           texts, image, captured, size)
 
     def _text_targets(self, picture: Any, rect: Rect, known: List[Target]) -> List[Target]:
         """The lines OCR read, as things to point at; a line that is a control's own name is left out."""
@@ -267,8 +282,9 @@ class Observer:
                 break
         return found
 
-    def glance(self) -> Optional[Glance]:
-        """The window in front now, or ``None`` when there is none to look at (or it is excluded)."""
+    def glance(self, *, picture: bool = False) -> Optional[Glance]:
+        """The window in front now, or ``None`` when there is none to look at (or it is excluded). ``picture`` asks
+        for the small picture even of a window that lists its controls."""
         try:
             front = self._front()
             hwnd = int(front["hwnd"])
@@ -286,7 +302,7 @@ class Observer:
         controls = found.controls if found else ()
         named = [c for c in controls if c.name]
         thumb = None
-        if self.captures_allowed and len(named) < MIN_NAMED_CONTROLS:
+        if self.captures_allowed and (picture or len(named) < MIN_NAMED_CONTROLS):
             try:
                 thumb = self._capture(hwnd, rect, found).convert("L")
                 thumb.thumbnail((_THUMB_EDGE, _THUMB_EDGE))

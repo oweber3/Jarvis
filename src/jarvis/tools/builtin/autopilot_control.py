@@ -12,6 +12,7 @@ from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
 
 _ACTIONS = ["start", "stop", "status"]
+_LEVELS = ["guide", "control"]
 
 
 def _fail(message: str) -> ToolExecutionResult:
@@ -27,7 +28,7 @@ class AutopilotControlTool(Tool):
     def description(self) -> str:
         # The router reads only the first 120 characters.
         return ("Autopilot (on-screen guide mode): stop it, or check whether it is on. Only the user can start it, by "
-                "saying \"start autopilot\". NOT for clicking a control (uiControl) or for looking at the screen "
+                "saying \"start autopilot\" to be shown things or \"take control\" to have them done. NOT for clicking a control (uiControl) or for looking at the screen "
                 "once (screenshot).")
 
     @property
@@ -38,6 +39,7 @@ class AutopilotControlTool(Tool):
                 "action": {"type": "string", "enum": _ACTIONS,
                            "description": "stop ends Autopilot; status says whether it is on; start works only when "
                                           "the user says the start phrase themselves."},
+                "level": {"type": "string", "enum": _LEVELS, "description": "For start: guide shows, control acts."},
             },
             "required": ["action"],
         }
@@ -48,12 +50,16 @@ class AutopilotControlTool(Tool):
         action = str((args or {}).get("action") or "").strip().lower()
         if action not in _ACTIONS:
             return _fail(f"Unknown action '{action}'. Use one of: {', '.join(_ACTIONS)}.")
+        level = str((args or {}).get("level") or _LEVELS[0]).strip().lower()
+        if level not in _LEVELS:
+            return _fail(f"Unknown level '{level}'. Use one of: {', '.join(_LEVELS)}.")
         service = session.get_service()
         if service is None:
-            return _fail("Autopilot is turned off in Settings (Extras, Autopilot).")
+            return _fail("Autopilot is turned off in Settings (Computer control, Autopilot).")
         debug_log(f"autopilotControl action={action}", "autopilot")
         if action == "status":
-            return ToolExecutionResult(True, "Autopilot is on, in Guide." if service.active else "Autopilot is off.")
+            on = service.level
+            return ToolExecutionResult(True, f"Autopilot is on, in {on.capitalize()}." if on else "Autopilot is off.")
         if action == "stop":
             return ToolExecutionResult(True, "Autopilot is off." if service.stop("asked")
                                        else "Autopilot was not on.")
@@ -64,10 +70,14 @@ class AutopilotControlTool(Tool):
             debug_log("autopilotControl start refused: not the user's own command", "autopilot")
             return _fail("Only the user can start Autopilot. Tell them to say \"start autopilot\".")
         try:
-            outcome = service.start()
+            outcome = service.start(level)
         except session.AutopilotUnavailable as exc:
             return _fail(f"Autopilot did not start: {exc}")
         if outcome == "already":
             return ToolExecutionResult(True, "Autopilot is already on.")
+        name = service.brain_name
+        shared = f" {name[0].upper() + name[1:]} sees your screen while it is on." if name else ""
+        if level == "control":
+            return ToolExecutionResult(True, f"I have control. Tell me what to do, and say stop to end it.{shared}")
         return ToolExecutionResult(True, "Autopilot is on. Ask me where something is or how to do something, and I "
-                                         "will show you. Say stop when you are done.")
+                                         f"will show you. Say stop when you are done.{shared}")
