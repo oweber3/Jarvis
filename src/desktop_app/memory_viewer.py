@@ -2294,9 +2294,9 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 
         // Shared utilities
         function escapeHtml(str) {
-            if (!str) return '';
-            return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                      .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+            if (str === null || str === undefined) return '';
+            return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                              .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
         }
 
         // API calls
@@ -2351,7 +2351,7 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                 <button class="topic-tag ${selectedTopics.has(topic.name) ? 'active' : ''}"
                         data-topic="${escapeHtml(topic.name)}">
                     ${escapeHtml(topic.name)}
-                    <span class="topic-count">${topic.count}</span>
+                    <span class="topic-count">${escapeHtml(topic.count)}</span>
                 </button>
             `).join('');
 
@@ -2402,11 +2402,11 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             }
 
             memoriesContent.innerHTML = memories.map(memory => `
-                <article class="memory-card" data-id="${memory.id}">
+                <article class="memory-card" data-id="${escapeHtml(memory.id)}">
                     <div class="memory-header">
                         <div class="memory-date">
                             <svg class="icon"><use href="#i-calendar"/></svg>
-                            ${formatDate(memory.date_utc)}
+                            ${escapeHtml(formatDate(memory.date_utc))}
                         </div>
                         <div class="memory-actions">
                             <button class="action-btn delete" title="Delete memory"><svg class="icon"><use href="#i-trash"/></svg></button>
@@ -2454,13 +2454,13 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
             }
 
             mealsContent.innerHTML = meals.map(meal => `
-                <div class="meal-card" data-id="${meal.id}">
+                <div class="meal-card" data-id="${escapeHtml(meal.id)}">
                     <div class="meal-info">
                         <div class="meal-header">
-                            <h3>${meal.description}</h3>
+                            <h3>${escapeHtml(meal.description)}</h3>
                             <button class="action-btn delete meal-delete" title="Delete meal"><svg class="icon"><use href="#i-trash"/></svg></button>
                         </div>
-                        <div class="meal-time">${new Date(meal.ts_utc).toLocaleString()}</div>
+                        <div class="meal-time">${escapeHtml(new Date(meal.ts_utc).toLocaleString())}</div>
                     </div>
                     <div class="meal-macros">
                         ${meal.calories_kcal ? `
@@ -2513,11 +2513,14 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 
         function showToast(message, type = 'success') {
             const toast = document.createElement('div');
-            toast.className = `toast ${type}`;
-            toast.innerHTML = `
-                ${type === 'success' ? '<svg class="icon"><use href="#i-check"/></svg>' : '<svg class="icon"><use href="#i-cross"/></svg>'}
-                <span>${message}</span>
-            `;
+            const kind = type === 'success' ? 'success' : 'error';
+            toast.className = `toast ${kind}`;
+            toast.innerHTML = kind === 'success'
+                ? '<svg class="icon"><use href="#i-check"/></svg>'
+                : '<svg class="icon"><use href="#i-cross"/></svg>';
+            const text = document.createElement('span');
+            text.textContent = message;
+            toast.appendChild(text);
             document.body.appendChild(toast);
 
             setTimeout(() => toast.remove(), 3000);
@@ -3158,16 +3161,16 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
 
             const breadcrumb = ancestors.map((a, i) => {
                 const isLast = i === ancestors.length - 1;
-                return `<span onclick="selectNode('${a.id}')">${escapeHtml(a.name)}</span>` +
+                return `<span class="detail-crumb" data-node-id="${escapeHtml(a.id)}">${escapeHtml(a.name)}</span>` +
                        (isLast ? '' : '<span class="sep"> › </span>');
             }).join('');
 
             const childrenHtml = children.length > 0
                 ? children.map(c => `
-                    <div class="detail-child" onclick="selectNode('${c.id}')">
+                    <div class="detail-child" data-node-id="${escapeHtml(c.id)}">
                         ${c.has_children || c.data_token_count > 0 ? '<svg class="icon"><use href="#i-folder"/></svg>' : '<svg class="icon"><use href="#i-document"/></svg>'}
                         <span class="detail-child-name">${escapeHtml(c.name)}</span>
-                        <span class="tree-node-count">${c.data_token_count}t</span>
+                        <span class="tree-node-count">${escapeHtml(c.data_token_count)}t</span>
                     </div>
                 `).join('')
                 : '<div style="color: var(--text-muted); font-size: 0.85rem;">No children</div>';
@@ -3188,19 +3191,19 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                 <div class="detail-meta">
                     <div class="detail-meta-item">
                         <div class="detail-meta-label">Accesses</div>
-                        <div class="detail-meta-value">${node.access_count}</div>
+                        <div class="detail-meta-value">${escapeHtml(node.access_count)}</div>
                     </div>
                     <div class="detail-meta-item">
                         <div class="detail-meta-label">Tokens</div>
-                        <div class="detail-meta-value">${node.data_token_count}</div>
+                        <div class="detail-meta-value">${escapeHtml(node.data_token_count)}</div>
                     </div>
                     <div class="detail-meta-item">
                         <div class="detail-meta-label">Last seen</div>
-                        <div class="detail-meta-value">${lastAccessed}</div>
+                        <div class="detail-meta-value">${escapeHtml(lastAccessed)}</div>
                     </div>
                     <div class="detail-meta-item">
                         <div class="detail-meta-label">Children</div>
-                        <div class="detail-meta-value">${children.length}</div>
+                        <div class="detail-meta-value">${escapeHtml(children.length)}</div>
                     </div>
                 </div>
 
@@ -3215,11 +3218,21 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                 </div>
 
                 <div class="detail-actions">
-                    <button class="detail-action-btn" onclick="editNode('${node.id}')"><svg class="icon"><use href="#i-edit"/></svg> Edit</button>
-                    <button class="detail-action-btn" onclick="showCreateNodeModal('${node.id}')"><svg class="icon"><use href="#i-plus"/></svg> Add child</button>
-                    ${!PRESET_NODE_IDS.has(node.id) ? `<button class="detail-action-btn delete" onclick="deleteNode('${node.id}')"><svg class="icon"><use href="#i-trash"/></svg> Delete</button>` : ''}
+                    <button class="detail-action-btn" data-action="edit"><svg class="icon"><use href="#i-edit"/></svg> Edit</button>
+                    <button class="detail-action-btn" data-action="add-child"><svg class="icon"><use href="#i-plus"/></svg> Add child</button>
+                    ${!PRESET_NODE_IDS.has(node.id) ? `<button class="detail-action-btn delete" data-action="delete"><svg class="icon"><use href="#i-trash"/></svg> Delete</button>` : ''}
                 </div>
             `;
+
+            sidebar.querySelectorAll('.detail-crumb, .detail-child').forEach(el => {
+                el.addEventListener('click', () => selectNode(el.dataset.nodeId));
+            });
+            const editBtn = sidebar.querySelector('[data-action="edit"]');
+            if (editBtn) editBtn.addEventListener('click', () => editNode(node.id));
+            const addBtn = sidebar.querySelector('[data-action="add-child"]');
+            if (addBtn) addBtn.addEventListener('click', () => showCreateNodeModal(node.id));
+            const deleteBtn = sidebar.querySelector('[data-action="delete"]');
+            if (deleteBtn) deleteBtn.addEventListener('click', () => deleteNode(node.id));
         }
 
         async function editNode(nodeId) {
@@ -3242,10 +3255,14 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                     <textarea class="detail-edit-field" id="edit-data" rows="8">${escapeHtml(node.data)}</textarea>
                 </div>
                 <div class="detail-actions">
-                    <button class="detail-action-btn" onclick="saveNodeEdit('${nodeId}')" style="background: var(--accent-glow); border-color: var(--accent-primary); color: var(--accent-secondary);">Save</button>
-                    <button class="detail-action-btn" onclick="selectNode('${nodeId}')">Cancel</button>
+                    <button class="detail-action-btn" id="btn-save-node-edit" style="background: var(--accent-glow); border-color: var(--accent-primary); color: var(--accent-secondary);">Save</button>
+                    <button class="detail-action-btn" id="btn-cancel-node-edit">Cancel</button>
                 </div>
             `;
+            const saveBtn = sidebar.querySelector('#btn-save-node-edit');
+            if (saveBtn) saveBtn.addEventListener('click', () => saveNodeEdit(nodeId));
+            const cancelBtn = sidebar.querySelector('#btn-cancel-node-edit');
+            if (cancelBtn) cancelBtn.addEventListener('click', () => selectNode(nodeId));
         }
 
         async function saveNodeEdit(nodeId) {
@@ -3428,7 +3445,9 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                                     document.getElementById('import-status').textContent = `Processing ${msg.date}…`;
                                     const log = document.getElementById('import-log');
                                     const detail = msg.error ? `error: ${msg.error}` : `${msg.facts} fact${msg.facts !== 1 ? 's' : ''}`;
-                                    log.innerHTML += `<div>${msg.date}: ${detail}</div>`;
+                                    const entry = document.createElement('div');
+                                    entry.textContent = `${msg.date}: ${detail}`;
+                                    log.appendChild(entry);
                                     log.scrollTop = log.scrollHeight;
                                 } else if (msg.type === 'complete') {
                                     document.getElementById('import-status').textContent = msg.message;
@@ -3537,7 +3556,9 @@ _PAGE_TEMPLATE = """<!DOCTYPE html>
                                     document.getElementById('consolidate-count').textContent = countLabel;
                                     document.getElementById('consolidate-status').textContent = `Consolidating ${msg.node}…`;
                                     const log = document.getElementById('consolidate-log');
-                                    log.innerHTML += `<div>${msg.node}: ${msg.before} → ${msg.after} lines (Δ${msg.delta})</div>`;
+                                    const entry = document.createElement('div');
+                                    entry.textContent = `${msg.node}: ${msg.before} → ${msg.after} lines (Δ${msg.delta})`;
+                                    log.appendChild(entry);
                                     log.scrollTop = log.scrollHeight;
                                     // Real progress when the total is known; fall back to indeterminate pulse otherwise.
                                     const pct = totalNodes

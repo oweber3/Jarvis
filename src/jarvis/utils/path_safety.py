@@ -27,5 +27,5 @@ def is_network_or_device_path(raw: Any) -> bool:
         return False
     if text.startswith("\\\\?\\"):
         rest = text[4:]
-        return not (len(rest) >= 2 and rest[1] == ":")
+        return not (len(rest) >= 3 and rest[0].isalpha() and rest[1] == ":" and rest[2] == "\\")
     return True

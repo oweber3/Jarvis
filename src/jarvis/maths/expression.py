@@ -18,6 +18,7 @@ MAX_NODES = 120
 # Below Python's 4300-digit limit for turning an integer into text.
 MAX_INT_BITS = 13000
 MAX_FACTORIAL = 1000
+MAX_ROUND_DIGITS = 1000
 SIGNIFICANT = 12
 
 # A percent sign with no operand after it is a percentage ("15% * 80"); followed by an operand it is the
@@ -50,6 +51,8 @@ def _log(value, base=10):
 
 def _round(value, digits=0):
     digits = _integral(digits, 'round')
+    if not -MAX_ROUND_DIGITS <= digits <= MAX_ROUND_DIGITS:
+        raise MathsError(f'round digits must be between -{MAX_ROUND_DIGITS} and {MAX_ROUND_DIGITS}.')
     return round(value) if digits == 0 else round(value, digits)
 
 

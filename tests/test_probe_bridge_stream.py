@@ -30,7 +30,7 @@ def providers(monkeypatch):
     monkeypatch.setattr(cli, "resolve_executable", lambda *a: "fake")
     monkeypatch.setattr(cli, "read_auth_status", lambda *a: claude.SIGNED_IN)
     monkeypatch.setattr(config, "_save_json", lambda *a: pytest.fail("unexpected configuration write"))
-    monkeypatch.setattr("jarvis.debug.load_settings", lambda: pytest.fail("unexpected settings load"))
+    monkeypatch.setattr(config, "load_settings", lambda: pytest.fail("unexpected settings load"))
     return server, factory
 
 

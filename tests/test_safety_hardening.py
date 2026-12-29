@@ -290,7 +290,8 @@ def test_overwrite_of_existing_sensitive_file_needs_dialog(mock_home, monkeypatc
 @pytest.mark.parametrize("location", ["ssh", "config", "startup", "system"])
 def test_reading_and_listing_sensitive_locations_stay_safe(mock_home, monkeypatch, location):
     path = _sensitive_paths(mock_home, monkeypatch)[location]
-    assert _file_tier("read", path) == SafetyTier.SAFE
+    expected_read = SafetyTier.CONFIRM_DIALOG if location == "ssh" else SafetyTier.SAFE
+    assert _file_tier("read", path) == expected_read
     assert _file_tier("list", path) == SafetyTier.SAFE
 
 
