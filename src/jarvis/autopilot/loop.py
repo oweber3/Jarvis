@@ -80,10 +80,24 @@ class _ActionStop:
 def _seems_changed(before: Optional[Glance], after: Optional[Glance]) -> bool:
     if before is None or after is None:
         return before is not after
-    if not before.same_place(after) or before.controls != after.controls or before.places != after.places:
+    if not before.same_place(after) or before.controls != after.controls or before.texts != after.texts:
         return True
     return (before.thumb is not None and after.thumb is not None
             and changed_share(before.thumb, after.thumb) > _VISIBLE_SHARE)
+
+
+def _verified(step: Step, before: Glance, after: Optional[Glance]) -> bool:
+    """Finish locally only for a single visible state change on the intended control."""
+    if after is None or not before.same_place(after) or before.texts != after.texts or len(step.actions) != 1:
+        return False
+    act = step.actions[0]
+    target = act.target
+    if act.kind != "click" or target is None or not target.id.startswith("e"):
+        return False
+    old, new = before.state_of(target), after.state_of(target)
+    return (len(before.controls ^ after.controls) == 2 and (old, new) in {
+        ("off", "on"), ("on", "off"), ("collapsed", "expanded"), ("expanded", "collapsed"), ("", "selected"),
+    })
 
 
 class ControlLoop:
@@ -241,8 +255,12 @@ class ControlLoop:
         if step.kind != "act" or seen is None:
             return step.say or LOST
         before = self._observer.glance(picture=True)
-        if before is None or before.hwnd != seen.hwnd:
-            work.history.append("another window came to the front before anything was done")
+        if before is None or before.hwnd != seen.hwnd or before.rect != seen.rect:
+            work.history.append("the window changed before anything was done")
+            return self._stuck(work)
+        if any(a.target and a.target.id.startswith("e") and a.target.state
+               and before.state_of(a.target) != a.target.state for a in step.actions):
+            work.history.append("a target changed state before anything was done")
             return self._stuck(work)
         complete = True
         for act in step.actions:
@@ -274,11 +292,15 @@ class ControlLoop:
             self._closed.wait(_GAP_SEC)
         check()
         self._service._phase(session, "looking")
-        changed = self._settle(before, check, _WINDOW_SEC if step.actions[-1].kind in (APP, SITE) else
-                               _FIRST_CHANGE_SEC)
+        changed, after = self._settle(before, check, _WINDOW_SEC if step.actions[-1].kind in (APP, SITE) else
+                                      _FIRST_CHANGE_SEC)
         if changed:
             work.idle = 0
-            return step.say if step.last and complete and self._user_at < looked else None
+            if step.last and complete and self._user_at < looked:
+                if _verified(step, before, after):
+                    return step.say
+                debug_log("checking the outcome of the last action", "autopilot")
+            return None
         if complete and step.actions[-1].kind != WAIT:
             work.history.append("nothing changed on the screen after that")
         return self._stuck(work)
@@ -288,9 +310,9 @@ class ControlLoop:
         work.idle += 1
         return NO_PROGRESS if work.idle >= MAX_IDLE else None
 
-    def _settle(self, before: Glance, check: Callable[[], None], first_change: float) -> bool:
-        """Wait until the screen has changed and then stands still. Returns whether it changed. Looking too early
-        costs a whole round, waiting a moment does not."""
+    def _settle(self, before: Glance, check: Callable[[], None], first_change: float
+                ) -> Tuple[bool, Optional[Glance]]:
+        """Report progress and the settled screen. An animation at the deadline proves no outcome."""
         began = time.monotonic()
         last, changed = before, False
         while True:
@@ -303,9 +325,9 @@ class ControlLoop:
                 changed = changed or _seems_changed(before, now)
                 last = now
                 if changed and steady:
-                    return _seems_changed(before, now)
+                    return _seems_changed(before, now), now
             if waited >= first_change and not changed or waited >= max(_SETTLE_SEC, first_change):
-                return changed
+                return changed, None
 
     # -- one action -----------------------------------------------------------------------------------------------
 

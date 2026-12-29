@@ -72,15 +72,21 @@ class Glance:
     """What the window in front looks like, just enough to tell whether it has changed."""
     hwnd: int
     rect: Optional[Rect]
-    controls: FrozenSet[Tuple[str, str, str]] = frozenset()   # kind, name, state
-    places: FrozenSet[Tuple[str, str, Rect]] = frozenset()    # kind, name, rect
-    thumb: Any = field(default=None, compare=False)           # a small grey picture
+    controls: FrozenSet[Tuple[str, str, Rect, str]] = frozenset()  # kind, name, rect, state
+    texts: Tuple[str, ...] = ()
+    thumb: Any = field(default=None, compare=False)                # a small grey picture
+
+    def state_of(self, target: Target) -> Optional[str]:
+        """The state at this exact place, or None when the target is missing or ambiguous."""
+        states = [state for kind, name, rect, state in self.controls
+                  if (kind, name, rect) == (target.kind, target.name, target.rect)]
+        return states[0] if len(states) == 1 else None
 
     def same_place(self, other: "Glance") -> bool:
         return self.hwnd == other.hwnd and self.rect == other.rect
 
     def same_content(self, other: "Glance") -> bool:
-        if not self.same_place(other) or self.controls != other.controls:
+        if not self.same_place(other) or self.controls != other.controls or self.texts != other.texts:
             return False
         return self.thumb is None or other.thumb is None or changed_share(self.thumb, other.thumb) < _CHANGED
 
@@ -155,6 +161,10 @@ def _bounded(fn, timeout: float):
 def _app_key(name: str) -> str:
     name = str(name or "").strip().casefold()
     return name[:-4] if name.endswith(".exe") else name
+
+
+def _state(control: Any) -> str:
+    return " ".join(filter(None, (control.state, "" if control.enabled else "disabled")))
 
 
 class Observer:
@@ -241,8 +251,7 @@ class Observer:
         for control in found.controls if found else ():
             place = overlaps(control.rect, rect)
             if place:
-                state = " ".join(filter(None, (control.state, "" if control.enabled else "disabled")))
-                targets.append(Target(f"e{len(targets) + 1}", control.kind, control.name, place, state))
+                targets.append(Target(f"e{len(targets) + 1}", control.kind, control.name, place, _state(control)))
         texts = found.texts if found else ()
         image, captured, size = None, False, None
         named = sum(1 for t in targets if t.name)
@@ -311,9 +320,8 @@ class Observer:
                 debug_log(f"glance capture unavailable ({type(exc).__name__})", "autopilot")
         return Glance(
             hwnd, rect,
-            frozenset((c.kind, c.name, c.state) for c in named),
-            frozenset((c.kind, c.name, place) for c in controls
-                      if (place := overlaps(c.rect, rect))), thumb)
+            frozenset((c.kind, c.name, place, _state(c)) for c in controls
+                      if (place := overlaps(c.rect, rect))), found.texts if found else (), thumb)
 
     def locked(self) -> bool:
         try:

@@ -16,8 +16,7 @@ WINDOW = (0, 0, 800, 600)
 
 
 def glance(*targets, rect=WINDOW, hwnd=7):
-    return Glance(hwnd, rect, frozenset((t.kind, t.name, t.state) for t in targets),
-                  frozenset((t.kind, t.name, t.rect) for t in targets))
+    return Glance(hwnd, rect, frozenset((t.kind, t.name, t.rect, t.state) for t in targets))
 
 
 def show(target=SAVE, say="Press this.", more=False):

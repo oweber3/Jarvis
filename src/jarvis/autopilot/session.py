@@ -508,7 +508,7 @@ class AutopilotService:
     def _in_place(mark: Mark, glance: Glance) -> bool:
         """A marked control is where it was. Text read by OCR is held to its window only."""
         target = mark.target
-        return not target.id.startswith("e") or (target.kind, target.name, target.rect) in glance.places
+        return not target.id.startswith("e") or glance.state_of(target) is not None
 
     def _apply(self, session: _Session, task: _Task, step: Step, observation: Optional[Observation]) -> None:
         """Show ``step``. Its marks appear only if everything is still where it was when it was read."""

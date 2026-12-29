@@ -379,8 +379,11 @@ class Screen:
         return Observation(self.hwnd, "Editor", WINDOW, self.targets, captured=capture, image_size=(400, 300))
 
     def glance(self, *, picture=False):
-        shown = (len(self.hands.done) if self.follows else 0, self.version)
-        return Glance(self.hwnd, WINDOW, frozenset({("text", str(shown), "")}), frozenset())
+        # The test editor has a latching Save button. Each successful click visibly changes its state.
+        state = "on" if self.follows and len(self.hands.done) % 2 else "off"
+        button = self.targets[0]
+        return Glance(self.hwnd, WINDOW, frozenset({(button.kind, button.name, button.rect, state)}),
+                      (str(self.version),))
 
     def locked(self):
         return self.is_locked
@@ -467,13 +470,19 @@ class TestTransitions:
         rig.screen.captures_allowed = False
         return surface
 
-    @pytest.mark.parametrize("outcome", ["dialog", "inline", "replaced"])
+    @pytest.mark.parametrize("outcome", ["dialog", "inline", "replaced", "unrelated"])
     def test_failure_on_last_action_is_not_success(self, rig, surface, outcome):
+        if outcome == "unrelated":
+            surface.controls_now += (Control("checkbox", "Sync", (70, 10, 140, 30), state="off"),)
+
         def failed():
             if outcome == "dialog":
                 surface.hwnd += 1
             if outcome == "replaced":
                 surface.controls_now = (Control("button", "Retry", (10, 10, 60, 30)),)
+            if outcome == "unrelated":
+                surface.controls_now = (surface.controls_now[0], replace(surface.controls_now[1], state="on"))
+                return
             surface.texts = ("Document is read only",)
 
         rig.hands.during = failed
@@ -481,6 +490,32 @@ class TestTransitions:
         assert rig.service.instruct("Save this") == ""
         wait(lambda: rig.said)
         assert rig.said == ["The document is read only."] and rig.hands.done == [("click", "Save")]
+
+    def test_a_visible_toggle_is_verified_without_an_extra_model_round(self, rig, surface):
+        surface.controls_now = (Control("checkbox", "Wrap", (10, 10, 60, 30), state="off"),)
+        rig.hands.at = hit(element("checkbox", "Wrap"))
+
+        def enabled():
+            surface.controls_now = (replace(surface.controls_now[0], state="on"),)
+
+        rig.hands.during = enabled
+        rig.planner.steps = [act(click("Wrap", "checkbox"), last=True, say="Wrap is on.")]
+        assert rig.service.instruct("Turn on Wrap") == "Wrap is on."
+        assert rig.hands.done == [("click", "Wrap")]
+
+    def test_a_switch_that_changed_during_planning_is_not_toggled_back(self, rig, surface):
+        surface.controls_now = (Control("checkbox", "Wrap", (10, 10, 60, 30), state="off"),)
+        rig.hands.at = hit(element("checkbox", "Wrap"))
+
+        def changed():
+            surface.controls_now = (replace(surface.controls_now[0], state="on"),)
+            button = replace(target("Wrap", "checkbox"), state="off")
+            return act(Act("click", (35, 20), button))
+
+        rig.planner.steps = [changed, Step("done", "Already on.")]
+        rig.service.instruct("Turn on Wrap")
+        wait(lambda: rig.said)
+        assert not rig.hands.done and rig.said == ["Already on."]
 
     @pytest.mark.parametrize("change", ["status", "enabled"])
     def test_a_slow_window_is_making_progress_without_pictures(self, rig, surface, change):

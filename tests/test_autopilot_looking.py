@@ -212,6 +212,17 @@ def test_glances_tell_a_changed_window_from_an_unchanged_one():
     assert after.same_place(before) and not after.same_content(before)
 
 
+def test_guide_sees_a_status_or_availability_change_even_without_capture():
+    screen = Screen(buttons(1))
+    watcher = observer(screen, screen_awareness_enabled=False)
+    before = watcher.glance()
+    screen.found = VisibleControls(screen.found.controls, ("Processing",))
+    progress = watcher.glance()
+    assert not progress.same_content(before)
+    screen.found = VisibleControls((Control("button", "B0", (0, 0, 10, 10), enabled=False),), screen.found.texts)
+    assert not watcher.glance().same_content(progress)
+
+
 def test_an_unknown_lock_state_does_not_end_a_session():
     assert observer(Screen()).locked() is False
 

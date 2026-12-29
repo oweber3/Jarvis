@@ -63,7 +63,7 @@ class Step:
     marks: Tuple[Mark, ...] = ()
     more: bool = False
     actions: Tuple[Act, ...] = ()
-    last: bool = False       # the actions finish the request, so the screen is not looked at again to decide
+    last: bool = False       # proposed finish, subject to verification on the settled screen
 
 
 CONTROL_PROMPT = """You are Jarvis, operating the user's Windows PC for them. Each message is complete on its own: it shows the window in front now and gives the user's request, which comes last. Do the request in as few messages as you can.
