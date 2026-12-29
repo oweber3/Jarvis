@@ -35,6 +35,7 @@ def tool_snapshot(cfg: Any, mode: str) -> Tools:
     settings = bridge_settings(cfg, mode)
     return build_tool_snapshot(cfg, share_long_term_memory=settings.share_long_term_memory,
                                share_lists_reminders=settings.share_lists_reminders,
+                               share_selected_text=settings.share_selected_text,
                                shared_private_sources=settings.shared_private_sources, log_tag=mode)
 
 

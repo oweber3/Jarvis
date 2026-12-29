@@ -61,7 +61,10 @@ class FakeConfirmationStore:
     def has_pending_voice(self):
         return True
 
-    def handle_voice_response(self, answer, language="en"):
+    def selection_stop_event(self):
+        return None
+
+    def handle_voice_response(self, answer, language="en", *, started_at=None):
         from jarvis.tools.confirmation import VoiceResponseStatus
         self.answers.append(answer)
         return VoiceResponseStatus.NEGATIVE

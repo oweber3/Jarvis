@@ -444,20 +444,20 @@ def resolve_hwnd(window: str = '') -> int:
     return hwnd
 
 
-def _process_elevated(pid: int) -> bool:
-    """Whether the process runs elevated; ``False`` when its token cannot be read."""
+def _process_elevated(pid: int, *, unknown: bool = False) -> bool:
+    """Whether the process runs elevated. Callers about to edit fail closed on unreadable tokens."""
     kernel, advapi = ctypes.windll.kernel32, ctypes.windll.advapi32
     process = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not process:
-        return False
+        return unknown
     token = wintypes.HANDLE()
     try:
         if not advapi.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
-            return False
+            return unknown
         try:
             elevated, size = wintypes.DWORD(), wintypes.DWORD()
             ok = advapi.GetTokenInformation(token, 20, ctypes.byref(elevated), 4, ctypes.byref(size))  # TokenElevation
-            return bool(ok and elevated.value)
+            return bool(elevated.value) if ok else unknown
         finally:
             kernel.CloseHandle(token)
     finally:

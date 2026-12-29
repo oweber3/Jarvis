@@ -106,10 +106,12 @@ def execute_tool_description(tools: Dict[str, Dict[str, Any]]) -> str:
 
 def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_reminders: bool,
                         shared_private_sources: FrozenSet[str] = frozenset(),
+                        share_selected_text: bool = False,
                         log_tag: str = "bridge") -> Dict[str, Dict[str, Any]]:
     """Tools a bridge may use for one request: name -> description and input schema."""
     from ..tools.registry import BRIDGE_ONLY_TOOLS, BUILTIN_TOOLS, get_cached_mcp_tools
     from ..tools.request_policy import current_policy
+    from ..tools.request_scope import request_origin
 
     snapshot: Dict[str, Dict[str, Any]] = {}
     for name, tool in (BUILTIN_TOOLS | BRIDGE_ONLY_TOOLS).items():
@@ -120,6 +122,8 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
             continue
         if name in CLOUD_GATED_TOOLS and name not in shared_private_sources:
             continue
+        if name == "editSelection" and (share_selected_text is not True or request_origin() not in (None, "voice")):
+            continue
         snapshot[name] = {
             "description": (tool.description or "")[:_DESCRIPTION_CHARS],
             "inputSchema": tool.inputSchema,
@@ -127,7 +131,7 @@ def build_tool_snapshot(cfg: Any, *, share_long_term_memory: bool, share_lists_r
     if getattr(cfg, "mcps", None):
         try:
             for name, spec in get_cached_mcp_tools().items():
-                if name in BRIDGE_ONLY_TOOLS or name in CLOUD_GATED_TOOLS:
+                if name in BRIDGE_ONLY_TOOLS or name in CLOUD_GATED_TOOLS or name == "editSelection":
                     continue
                 snapshot[name] = {
                     "description": (spec.description or "")[:_DESCRIPTION_CHARS],

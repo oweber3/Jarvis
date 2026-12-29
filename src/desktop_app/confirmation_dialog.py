@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -147,14 +148,14 @@ class DialogHandle:
     user answer reaches ``resolve`` exactly once.
     """
 
-    def __init__(self, request: Any, resolve: Callable[[bool], Any], bridge: _DialogBridge):
+    def __init__(self, request: Any, resolve: Callable[[bool | str], Any], bridge: _DialogBridge):
         self._request = request
         self._resolve = resolve
         self._bridge = bridge
         self._lock = threading.Lock()
         self._closed = False
         self._answered = False
-        self.dialog: Optional[ActionConfirmationDialog] = None
+        self.dialog: Optional[QDialog] = None
 
     # -- any thread ----------------------------------------------------------
 
@@ -174,17 +175,25 @@ class DialogHandle:
         with self._lock:
             if self._closed:
                 return
-        dlg = ActionConfirmationDialog(
-            action=self._request.action,
-            target=self._request.target,
-            consequence=self._request.consequence,
-        )
+        preview = getattr(self._request, "preview", None)
+        if preview is not None:
+            from .selection_preview import SelectionPreview
+            dlg = SelectionPreview(**preview)
+        else:
+            dlg = ActionConfirmationDialog(
+                action=self._request.action,
+                target=self._request.target,
+                consequence=self._request.consequence,
+            )
         dlg.finished.connect(self._on_finished)
         self.dialog = dlg
         _ACTIVE.add(self)
         dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+        if preview is None:
+            dlg.raise_()
+            dlg.activateWindow()
+        elif dlg.isVisible():
+            self._resolve("shown")
 
     def _close_on_gui_thread(self) -> None:
         dlg = self.dialog
@@ -201,10 +210,15 @@ class DialogHandle:
             self._closed = True
         _ACTIVE.discard(self)
         # Cancel, Escape and the window close button all arrive as a rejection.
+        if getattr(self._request, "preview", None) is not None:
+            from .selection_preview import SelectionPreview
+            if result in (SelectionPreview.COPY, SelectionPreview.RETRY):
+                self._resolve("copy" if result == SelectionPreview.COPY else "retry")
+                return
         self._resolve(result == QDialog.DialogCode.Accepted.value)
 
 
-def show_desktop_confirmation_dialog(request: Any, resolve: Callable[[bool], Any]) -> Optional[DialogHandle]:
+def show_desktop_confirmation_dialog(request: Any, resolve: Callable[[bool | str], Any]) -> Optional[DialogHandle]:
     """Open the confirmation dialog without blocking and return its handle.
 
     Safe from any thread: the dialog is created and shown on the GUI thread.
@@ -231,6 +245,20 @@ class PipedConfirmationRequest:
     action: str
     target: str
     consequence: Optional[str] = None
+    preview: Optional[dict] = field(default=None, repr=False)
+
+
+def _decode_preview(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid preview")
+    data = json.loads(base64.b64decode(value, validate=True))
+    if (not isinstance(data, dict) or set(data) != {"original", "result", "reason", "hwnd"}
+            or not isinstance(data["hwnd"], int)
+            or not all(isinstance(data[k], str) for k in ("original", "result", "reason"))):
+        raise ValueError("Invalid preview")
+    return data
 
 
 def _optional_text(value: Any) -> Optional[str]:
@@ -250,7 +278,7 @@ class SubprocessConfirmationRelay:
     """
 
     def __init__(self, write_line: Callable[[str], Any],
-                 presenter: Optional[Callable[[Any, Callable[[bool], Any]], Any]] = None,
+                 presenter: Optional[Callable[[Any, Callable[[bool | str], Any]], Any]] = None,
                  timeout_sec: Optional[float] = None) -> None:
         from jarvis.tools.confirmation import DIALOG_TIMEOUT_SEC
         self._write_line = write_line
@@ -278,6 +306,7 @@ class SubprocessConfirmationRelay:
                     action=_optional_text(data.get("action")) or "",
                     target=_optional_text(data.get("target")) or "",
                     consequence=_optional_text(data.get("consequence")),
+                    preview=_decode_preview(data.get("preview")),
                 )
         except (ValueError, AttributeError):
             debug_log("desktop confirmation: malformed event ignored", "desktop")
@@ -302,10 +331,13 @@ class SubprocessConfirmationRelay:
             debug_log(f"desktop confirmation: closed {len(entries)} dialog(s), the daemon went away", "desktop")
 
     def _open_dialog(self, request: PipedConfirmationRequest) -> None:
-        def resolve(approved: bool) -> None:
+        def resolve(approved: bool | str) -> None:
+            if request.preview is not None and approved == "shown":
+                self._answer(request.id, approved)
+                return
             if self._take(request.id) is None:
                 return  # closed, timed out or already answered
-            self._answer(request.id, bool(approved))
+            self._answer(request.id, approved)
 
         timer = threading.Timer(self._timeout_sec, self._expire, args=(request.id,))
         timer.daemon = True
@@ -357,7 +389,7 @@ class SubprocessConfirmationRelay:
         except Exception as exc:
             debug_log(f"desktop confirmation: closing the dialog failed: {type(exc).__name__}", "desktop")
 
-    def _answer(self, request_id: str, approved: bool) -> None:
+    def _answer(self, request_id: str, approved: bool | str) -> None:
         from jarvis.tools.confirmation_pipe import CONFIRM_ANSWER_IPC_PREFIX
         try:
             self._write_line(CONFIRM_ANSWER_IPC_PREFIX + json.dumps({"id": request_id, "approved": approved}))

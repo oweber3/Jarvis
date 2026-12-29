@@ -83,6 +83,8 @@ One tool for settings that sit behind the Windows Settings app and a few OS cont
 
 ## inputControl
 
+The separate [selected text editor](../../selection_edit/selection_edit.spec.md) reuses the clipboard opener and sequence counter for a targeted WM_COPY fallback and the clipboard writer for an explicit Copy. It sends no hotkeys and stores no clipboard referent.
+
 | Action | Behaviour |
 |--------|-----------|
 | `hotkey` | Presses `keys` (modifiers plus one other key joined with `+`, for example `ctrl+shift+esc`) on whichever window already has keyboard focus, using `SendInput` |

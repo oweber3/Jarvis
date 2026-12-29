@@ -46,6 +46,8 @@ class ToolCallRunner:
             return {"status": "refused", "reason": "invalid_arguments", "error": problem}, None, ()
         if tool in CLOUD_GATED_TOOLS and tool not in bridge_settings(self.cfg, self.mode).shared_private_sources:
             return {"status": "refused", "reason": "not_allowed"}, None, ()
+        if tool == "editSelection" and not bridge_settings(self.cfg, self.mode).share_selected_text:
+            return {"status": "refused", "reason": "not_allowed"}, None, ()
         decision = self.broker.begin_execute(rid, call_id, tool, arguments, thread_id, turn_id)
         if decision.kind == "refused":
             refused = {"status": "refused", "reason": decision.reason}

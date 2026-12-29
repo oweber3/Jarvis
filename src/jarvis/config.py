@@ -434,6 +434,7 @@ class Settings:
     codex_recent_dialogue_messages: int = 6
     codex_share_desktop_referents: bool = True
     codex_share_foreground_window: bool = True
+    codex_share_selected_text: bool = False
     codex_share_long_term_memory: bool = False
     codex_share_calendar: bool = False
     codex_share_email: bool = False
@@ -452,6 +453,7 @@ class Settings:
     claude_recent_dialogue_messages: int = 6
     claude_share_desktop_referents: bool = True
     claude_share_foreground_window: bool = True
+    claude_share_selected_text: bool = False
     claude_share_long_term_memory: bool = False
     claude_share_calendar: bool = False
     claude_share_email: bool = False
@@ -471,6 +473,7 @@ class Settings:
     api_recent_dialogue_messages: int = 6
     api_share_desktop_referents: bool = True
     api_share_foreground_window: bool = True
+    api_share_selected_text: bool = False
     api_share_long_term_memory: bool = False
     api_share_calendar: bool = False
     api_share_email: bool = False
@@ -1192,6 +1195,7 @@ def get_default_config() -> Dict[str, Any]:
         "codex_recent_dialogue_messages": 6,
         "codex_share_desktop_referents": True,
         "codex_share_foreground_window": True,
+        "codex_share_selected_text": False,
         "codex_share_long_term_memory": False,
         "codex_share_calendar": False,
         "codex_share_email": False,
@@ -1209,6 +1213,7 @@ def get_default_config() -> Dict[str, Any]:
         "claude_recent_dialogue_messages": 6,
         "claude_share_desktop_referents": True,
         "claude_share_foreground_window": True,
+        "claude_share_selected_text": False,
         "claude_share_long_term_memory": False,
         "claude_share_calendar": False,
         "claude_share_email": False,
@@ -1228,6 +1233,7 @@ def get_default_config() -> Dict[str, Any]:
         "api_recent_dialogue_messages": 6,
         "api_share_desktop_referents": True,
         "api_share_foreground_window": True,
+        "api_share_selected_text": False,
         "api_share_long_term_memory": False,
         "api_share_calendar": False,
         "api_share_email": False,
@@ -1778,6 +1784,7 @@ def load_settings() -> Settings:
         claude_recent_dialogue_messages=_bounded_number(merged.get("claude_recent_dialogue_messages", 6), 6, 0, int),
         claude_share_desktop_referents=bool(merged.get("claude_share_desktop_referents", True)),
         claude_share_foreground_window=bool(merged.get("claude_share_foreground_window", True)),
+        claude_share_selected_text=merged.get("claude_share_selected_text") is True,
         claude_share_long_term_memory=merged.get("claude_share_long_term_memory", False) is True,
         claude_share_calendar=merged.get("claude_share_calendar", False) is True,
         claude_share_email=merged.get("claude_share_email", False) is True,
@@ -1797,6 +1804,7 @@ def load_settings() -> Settings:
         api_recent_dialogue_messages=_bounded_number(merged.get("api_recent_dialogue_messages", 6), 6, 0, int),
         api_share_desktop_referents=merged.get("api_share_desktop_referents", True) is True,
         api_share_foreground_window=merged.get("api_share_foreground_window", True) is True,
+        api_share_selected_text=merged.get("api_share_selected_text") is True,
         api_share_long_term_memory=merged.get("api_share_long_term_memory", False) is True,
         api_share_calendar=merged.get("api_share_calendar", False) is True,
         api_share_email=merged.get("api_share_email", False) is True,
@@ -1819,6 +1827,7 @@ def load_settings() -> Settings:
         codex_recent_dialogue_messages=_bounded_number(merged.get("codex_recent_dialogue_messages", 6), 6, 0, int),
         codex_share_desktop_referents=bool(merged.get("codex_share_desktop_referents", True)),
         codex_share_foreground_window=bool(merged.get("codex_share_foreground_window", True)),
+        codex_share_selected_text=merged.get("codex_share_selected_text") is True,
         codex_share_long_term_memory=merged.get("codex_share_long_term_memory", False) is True,
         codex_share_calendar=merged.get("codex_share_calendar", False) is True,
         codex_share_email=merged.get("codex_share_email", False) is True,

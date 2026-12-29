@@ -52,7 +52,8 @@ class DaemonBackend:
         """The pending desktop-dialog confirmation, described for the phone, or ``None``."""
         from ..tools.confirmation import SafetyTier
         pending = self._confirmations().get_pending()
-        if pending is None or pending.request.tier != SafetyTier.CONFIRM_DIALOG:
+        if (pending is None or pending.request.preview is not None
+                or pending.request.tier != SafetyTier.CONFIRM_DIALOG):
             return None
         request = pending.request
         return {

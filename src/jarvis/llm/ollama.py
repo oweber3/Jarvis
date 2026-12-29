@@ -403,6 +403,14 @@ class OllamaBackend(LLMBackend):
             return None
         return None
 
+    def has_local_weights(self, model: str, cancel: threading.Event) -> bool:
+        """A local alias can point to a remote model. Check before sending private text."""
+        try:
+            data = self._post_json(f"{self._base_url}/api/show", {"model": model}, 5, cancel=cancel)
+            return bool(data.get("model_info") and not data.get("remote_host") and not data.get("remote_model"))
+        except Exception:
+            return False
+
     def supports_images(self, chat_model: str) -> bool:
         """Read once per model from ``POST /api/show`` (its ``capabilities`` list)."""
         key = (self._base_url, chat_model)

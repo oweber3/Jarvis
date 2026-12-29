@@ -194,6 +194,7 @@ On Windows, Jarvis can control the system volume, media playback and report syst
 | `systemVolume` | Get or set volume percentage, step up/down, mute/unmute | `src/jarvis/tools/builtin/windows/system_volume.py` |
 | `systemSettings` | Open a Windows Settings page (Bluetooth, display, sound, Wi-Fi, power, updates and more), get or set brightness (DDC/CI for external monitors), switch the power plan or the default audio output | `src/jarvis/tools/builtin/windows/system_settings.py` |
 | `inputControl` | Press a keyboard shortcut in the active window (shortcuts that close or delete ask for confirmation), read or replace the clipboard text | `src/jarvis/tools/builtin/windows/input_control.py` |
+| `editSelection` | Preview a local rewrite of highlighted text by voice and replace it after approval | `src/jarvis/tools/builtin/windows/edit_selection.py` |
 | `mediaControl` | Play, true pause (SMTC), next/previous, now playing | `src/jarvis/tools/builtin/windows/media_control.py` |
 | `systemInfo` | CPU, RAM, disk, GPU load/VRAM, top memory/CPU processes | `src/jarvis/tools/builtin/windows/system_info.py` |
 
@@ -209,6 +210,16 @@ The underlying OS interactions live cleanly in `src/jarvis/platform/windows/` (`
 ```
 
 `windows_tools_enabled` (default `true`) toggles all Windows tools. Both it and `fast_commands_enabled` can be adjusted in **Settings → General → Windows control**.
+
+### Edit selected text
+
+In the Windows desktop app with Windows controls enabled, highlight a single passage, say “Jarvis, fix the grammar” and keep the selection in place. You can also ask for a different tone, a shorter version or a translation. The selection must fit in 2,000 UTF-16 units (some characters count twice) and the model's context. The editor must expose the selection to Windows. Administrator windows and password fields are refused.
+
+Check both versions. Say “yes” to replace the text or “no” to cancel when offered. Alternatively, switch to the preview and use Tab and Space, Ctrl+Enter to accept or Escape to cancel. **Try again** rewrites the same original. **Copy** puts the result on the clipboard without changing the document. The preview expires after a minute. A changed selection or a window that loses focus can prevent acceptance.
+
+* Replacement uses plain text. Standard Windows edit controls support a single undoable replacement. Word needs an accessible, writable document range. Some browser inputs allow replacement when the whole field is selected. Other editors, including some browser and VS Code controls, may only offer Copy or expose no selection at all. Formatting and undo depend on the editor.
+* Jarvis prefers Windows accessibility APIs. If a native editor lacks a text pattern, a temporary copy can enter Windows clipboard history, sync or a clipboard manager. Jarvis saves supported clipboard formats up to 16 MiB and restores them only if the copy still belongs to that editor. Windows cannot guarantee restoration for simultaneous copies, delayed or private formats, a locked clipboard or a hung application.
+* Editing requires a local model in Ollama on this PC. It uses the chat model in local mode and the fast model in a cloud reply mode. **Settings → Privacy → Edit selected text** is separate for each provider (`codex_share_selected_text`, `claude_share_selected_text` and `api_share_selected_text`, all `false`). Turning it on lets the provider request a local preview. It receives the spoken request and status only. Both versions stay out of Jarvis logs and conversation history. You can only start and approve edits at the PC. Chat, paired phones and shared speakers cannot answer the preview. Say “Jarvis, stop” to dismiss it or cancel a rewrite. An action already sent to the editor may still finish.
 
 ### System Controls
 
@@ -841,7 +852,7 @@ Jarvis answers with the local model unless you allow a cloud mode. `codex_enable
 
 With this setting off, in local mode or when the API uses the same host and port as the intent judge, voice judgement leaves chat and phone requests free to run. An early cloud request can keep them busy until it finishes or is cancelled.
 
-Switch at runtime by saying "use Claude", "use ChatGPT", "use API mode" or "go local", or from the tray's **Reply Mode** menu; the choice is written back to `reply_mode`. Each mode has its own sharing switches and bounds (`codex_*`, `claude_*`, `api_*`: recent conversation, Jarvis's records of what it acted on (`_share_desktop_referents`), the window you're looking at (`_share_foreground_window`, never sent for phone requests), personal-data tools (`_share_long_term_memory`, off by default), timers, reminders, lists and notes (`_share_lists_reminders`, on by default), deadline, queue and tool calls), in **Settings → Privacy** and **Assistant**. Each CLI provider picks the mode's model (`codex_model`, `claude_model`) and effort from a dropdown; a model ID set by hand in `config.json` is shown there and kept. See the README for what each mode sends and how it signs in.
+Switch at runtime by saying "use Claude", "use ChatGPT", "use API mode" or "go local", or from the tray's **Reply Mode** menu; the choice is written back to `reply_mode`. Each mode has its own sharing switches and bounds (`codex_*`, `claude_*`, `api_*`: recent conversation, Jarvis's records of what it acted on (`_share_desktop_referents`), the window you're looking at (`_share_foreground_window`, never sent for phone requests), personal-data tools (`_share_long_term_memory`, off by default), local edit previews (`_share_selected_text`, off by default), timers, reminders, lists and notes (`_share_lists_reminders`, on by default), deadline, queue and tool calls), in **Settings → Privacy** and **Assistant**. Each CLI provider picks the mode's model (`codex_model`, `claude_model`) and effort from a dropdown; a model ID set by hand in `config.json` is shown there and kept. See the README for what each mode sends and how it signs in.
 
 **Diary, Remembered Facts and Meal Log** is off by default in each mode. In **Settings → Privacy**, `codex_share_long_term_memory` allows OpenAI through Codex and `claude_share_long_term_memory` allows Anthropic through Claude Code. In the Custom API column, `api_share_long_term_memory` allows your configured API provider. Each switch takes effect from the next request.
 

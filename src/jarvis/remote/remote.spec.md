@@ -153,7 +153,7 @@ A missing or unknown token gets `401`. The page then forgets its token and retur
 ```
 
 - `state` is the assistant state, except that it reads `thinking` while a request from the web chat or a phone is in flight, since text queries do not change the voice state.
-- `confirmation` is present only while a `CONFIRM_DIALOG` request is pending and `remote_access_allow_confirm` is on, otherwise `null`. It names the tool, action, target and consequence so the user knows what they approve.
+- `confirmation` is present only while a `CONFIRM_DIALOG` request is pending and `remote_access_allow_confirm` is on, otherwise `null`. It names the tool, action, target and consequence so the user knows what they approve. [Selection previews](../selection_edit/selection_edit.spec.md) are always excluded, even when only the desktop buttons can answer them.
 - `orb_colour` is a validated choice of blue, grey, violet or emerald. A change wakes the long poll. No other orb settings are sent.
 - `pc` is CPU and memory use in percent, or absent when `psutil` is unavailable.
 - `voice.available` and `voice.reason` say whether a spoken request can work now: reasons `no_https` (the server is plain HTTP), `disabled` (dictation is off in Settings, which the speech model is shared with), `unavailable` (no dictation engine) and `not_ready` (the speech model is still loading).

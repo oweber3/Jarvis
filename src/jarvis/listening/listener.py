@@ -668,7 +668,10 @@ class VoiceListener(threading.Thread):
     def stop(self) -> None:
         """Stop the voice listener."""
         from ..reply.cancellation import stop_request
+        from ..tools.confirmation import get_confirmation_store
         with self._reply_lock:
+            if edit := get_confirmation_store().selection_stop_event():
+                stop_request(edit)
             self._should_stop = True
             for cancelled in self._pending_replies:
                 stop_request(cancelled)
@@ -1075,7 +1078,9 @@ class VoiceListener(threading.Thread):
         from ..routines import runner as _routines
         _collecting = self.state_manager.is_collecting()
         pending = self._pending_replies
-        if pending or _collecting or _bridge_runtime.request_active() or _routines.is_running():
+        from ..tools.confirmation import get_confirmation_store
+        if (pending or _collecting or _bridge_runtime.request_active() or _routines.is_running()
+                or get_confirmation_store().selection_stop_event()):
             _wake_word = getattr(self.cfg, 'wake_word', 'jarvis')
             _aliases = list(getattr(self.cfg, 'wake_aliases', []))
             _addressed = (
@@ -1322,7 +1327,7 @@ class VoiceListener(threading.Thread):
 
         # The answer is read in the language Whisper detected for it, as the typed and queued paths do.
         detected_lang = self._last_detected_language or "en"
-        voice_status = store.handle_voice_response(answer, language=detected_lang)
+        voice_status = store.handle_voice_response(answer, language=detected_lang, started_at=utterance_start_time)
         if voice_status == VoiceResponseStatus.AFFIRMATIVE:
             debug_log("Voice confirmation approved by user", "safety")
             # The approved tool runs on a worker thread; the result arrives
@@ -1333,13 +1338,11 @@ class VoiceListener(threading.Thread):
             return True
         if voice_status == VoiceResponseStatus.NEGATIVE:
             debug_log("Voice confirmation rejected by user", "safety")
-            store.clear_pending()
             self._deliver_confirmed_result("Action cancelled.", False)
             return True
         # Unrelated or expired: the store has dropped the request; the speech
         # continues through normal processing.
         debug_log(f"Voice confirmation {voice_status.value.lower()}", "safety")
-        store.clear_pending()
         return False
 
     def _deliver_confirmed_result(self, reply: str, success: Optional[bool], private_sources=frozenset()) -> None:
@@ -1411,8 +1414,18 @@ class VoiceListener(threading.Thread):
     def _submit_reply(self, query: str, cancelled: threading.Event, addressed: bool) -> None:
         if self._reply_executor is None:
             self._reply_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-reply")
+        selection_request = None
+        if sys.platform == "win32" and getattr(self.cfg, "windows_tools_enabled", False) is True:
+            from ..tools.confirmation import get_dialog_callback
+            if get_dialog_callback() is not None:
+                from ..platform.windows.selection import pin_for_voice
+                if isinstance(cancelled, EarlyReply):
+                    # The bridge may prepare a reply, but the target belongs to the final dispatch.
+                    selection_request = cancelled.selection_request = Future()
+                else:
+                    selection_request = pin_for_voice(cancelled)
         self._reply_executor.submit(self._generate_reply, query, self._last_detected_language, self._turn,
-                                    cancelled, addressed)
+                                    cancelled, addressed, selection_request)
 
     def _dispatch_query(self, query: str) -> None:
         """
@@ -1436,6 +1449,9 @@ class VoiceListener(threading.Thread):
                 if candidate == query and signal.mode == reply_modes.active_mode() and not signal.is_set():
                     self._early_reply = None
                     self._pending_replies += (signal,)
+                    if signal.selection_request is not None:
+                        from ..platform.windows.selection import pin_for_voice
+                        pin_for_voice(signal, signal.selection_request)
                     signal.approved.set()
                     debug_log("prepared voice reply approved", "voice")
                     return
@@ -1445,7 +1461,7 @@ class VoiceListener(threading.Thread):
             self._submit_reply(query, cancelled, self._request_addressed)
 
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
-                        cancelled: threading.Event, addressed: bool = True) -> None:
+                        cancelled: threading.Event, addressed: bool = True, selection_request=None) -> None:
         """Run the reply engine for one query on the reply worker and speak it."""
         voice = None
         if getattr(self.tts, "speaks_sentences", None) is True and self.tts.enabled:
@@ -1471,6 +1487,7 @@ class VoiceListener(threading.Thread):
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
                         language=language, addressed=addressed, voice=voice,
+                        selection_request=selection_request,
                     )
                     wait_for_approval()  # A provider can finish without a deliverable reply.
                     if turn is not None:
@@ -1932,6 +1949,7 @@ class VoiceListener(threading.Thread):
         from ..daemon import query_handoff
         from ..reply.cancellation import stop_request
         from ..routines import runner as routines
+        from ..tools.confirmation import get_confirmation_store
         with self._reply_lock, query_handoff:
             if pending is not None and any(flag not in pending for flag in self._pending_replies):
                 # A dispatch raced with stop detection. Only the original jobs may be cancelled.
@@ -1944,9 +1962,12 @@ class VoiceListener(threading.Thread):
             bridge_active = bridge_runtime.request_active()
             routine_active = routines.is_running()
             judging = self._judging is not None and not self._judging.cancel.is_set()
-            if not (judging or collected or self._pending_replies or speaking or bridge_active or routine_active):
+            edit = get_confirmation_store().selection_stop_event()
+            if not (judging or collected or self._pending_replies or speaking or bridge_active or routine_active or edit):
                 return False
             self._cancel_judge()
+            if edit is not None:
+                stop_request(edit)
             for cancelled in self._pending_replies:
                 stop_request(cancelled)
             if speaking:

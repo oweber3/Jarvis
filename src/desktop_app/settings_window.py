@@ -77,6 +77,7 @@ SHARING = {
     "share_recent_dialogue": ("Recent conversation", "Send the last few redacted messages."),
     "share_foreground_window": ("Current window", "Send the app, display, window identifier and state. Never its title."),
     "share_desktop_referents": ("Recent desktop actions", "Send window and device details, media app and clipboard type."),
+    "share_selected_text": ("Edit selected text", "Allow a local preview by voice. Both versions stay on this PC."),
     "share_long_term_memory": ("Diary, facts and meals", "Off by default. Search diary summaries and remembered facts. Read or change your meal log and saved file and folder names."),
     "share_lists_reminders": ("Reminders, lists and notes", "Read or change timers, alarms, reminders, lists and notes."),
     "share_calendar": ("Calendar", "Read events, times and locations."),
@@ -104,7 +105,7 @@ def fields_for_platform(fields, platform):
     result = []
     for fm in fields:
         if platform != "win32" and (fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
-                                    or fm.key.endswith(("_share_activity_log", "_share_foreground_window"))):
+                                    or fm.key.endswith(("_share_activity_log", "_share_foreground_window", "_share_selected_text"))):
             continue
         description = fm.description.replace("Windows Credential Manager", store).replace("PC", "computer")
         result.append(replace(fm, description=description))

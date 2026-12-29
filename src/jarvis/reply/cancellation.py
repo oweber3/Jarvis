@@ -30,6 +30,7 @@ class EarlyReply(threading.Event):
         super().__init__()
         self.mode = mode
         self.approved = threading.Event()
+        self.selection_request = None
 
 
 def wait_for_approval(still_active: Optional[Callable[[], bool]] = None) -> bool:
