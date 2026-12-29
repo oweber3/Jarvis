@@ -105,6 +105,8 @@ One round is: look, one model call, up to eight actions, wait for the screen to 
 
 ### Safety
 
+The Control prompt asks the model to hand protected work back to the user in words, including input into a terminal. The checks below apply regardless of its answer.
+
 Every action is one call of `autopilotAction` with a single-use token, so central safety judges it and a confirmation covers exactly that action. The tool is offered to no model, bridge, extension or routine, and does nothing without the token of the action being taken.
 
 An action is judged by the control Windows reports at the point or with the focus at that moment. What the model or the look called it can only make it riskier. It is judged once more right before it is done, and nothing is done if the control or the verdict is another one by then.
