@@ -72,6 +72,8 @@ Pinning a chat is not activity: it never changes `updated_at`, so the chat keeps
 
 ## Chats and the shared memory
 
+The mirror advances only after a message is saved or deliberately skipped. If SQLite is busy, the next pass retries the same message with its original source, attachment markers and steps. The completion callback runs once the reply is stored.
+
 For a turn with private source `autopilot`, store only a placeholder with its original timestamp, role and privacy metadata. The desktop poll may fill in the text from the matching live turn in memory. A phone poll and a later restore get only the placeholder. Desktop Stop ends any active Autopilot session and withdraws its question.
 
 Jarvis has one dialogue memory, so exactly one chat is *open*: the one whose turns the memory holds. **Voice joins this chat** defaults to on for each chat, including when the window is closed. A first run opens a chat called "Voice and quick questions".

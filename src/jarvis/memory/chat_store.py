@@ -336,9 +336,8 @@ class ChatStore:
             return cur.rowcount > 0
 
     def set_last_model(self, chat_id: str, mode: str, model: str) -> None:
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute("UPDATE chats SET last_mode = ?, last_model = ? WHERE id = ?", (mode, model, chat_id))
-            self.conn.commit()
 
     def delete_chat(self, chat_id: str) -> bool:
         with self._lock:
@@ -370,7 +369,7 @@ class ChatStore:
         if source not in SOURCES:
             raise ValueError("unknown source")
         markers = _attachment_markers(attachments)
-        with self._lock:
+        with self._lock, self.conn:
             chat = self.get_chat(chat_id)
             if chat is None:
                 raise ValueError("unknown chat")
@@ -384,7 +383,6 @@ class ChatStore:
             title = chat.title or (_title_from(content) if role == "user" else "")
             self.conn.execute("UPDATE chats SET updated_at = ?, title = ? WHERE id = ?",
                               (max(ts, time.time()), title, chat_id))
-            self.conn.commit()
             return Message(int(cur.lastrowid), chat_id, role, content, ts, source, private, sources, kept,
                            _parse_markers(markers))
 
