@@ -63,7 +63,9 @@ In Control, a request that is finished with its first actions is answered with t
 - **Local**: the chat backend with `autopilot_local_model`, or the chat model. It counts as on this PC only when it is served from a loopback address and is not one Ollama passes on to its cloud (`-cloud`). A proxy on this PC that forwards to a remote model cannot be recognised. A model that gives nothing under a JSON schema is asked without one from then on.
 - **Codex** (`autopilot_codex_model`, `autopilot_codex_effort`, `autopilot_codex_fast`) uses ephemeral threads on an app-server child of its own, isolated as in `codex_bridge/app_server.spec.md`. Closing during construction or startup discards and closes the client, even if the child only appeared after Stop.
 - **Claude** (`autopilot_claude_model`, `autopilot_claude_effort`): a headless Claude Code session of its own, isolated as in `claude_bridge/claude_bridge.spec.md`, without any tool.
-- **API**: the API connection of Settings with its model and effort.
+- **API**: the enabled API connection in Settings, its model, effort and a key for that exact address. Refuse an incomplete connection before looking. Include permitted pictures as JPEG data URLs in Chat Completions image content parts.
+
+If a user command, hotkey or tray request cannot start a session, also send the desktop a `refused` event with the reason. This requires no active overlay and changes no permissions or providers.
 
 Codex and Claude need their provider switched on. Every brain that is not on this PC needs `autopilot_share_with_cloud` to be exactly `true`; the refusal names the setting. A session opens while the overlay appears, so it is warm before the first request, and is replaced after ten messages by one opened in advance: each message is complete on its own, and old screens only make answers slow. The first complete JSON object is the answer, taken without waiting for the end of the turn. A cancelled request interrupts its turn.
 
@@ -93,6 +95,8 @@ Model and effort defaults come from the original `evals/test_autopilot_control.p
 - If the model gives nothing usable, Jarvis says once that it has lost track and stops following. The session stays on.
 
 ## Control
+
+Use the same clipped name or non-numeric automation ID for an unnamed target in the list and the subsequent hit test. Keep the original control properties for safety checks. Typing without a clear instruction may use a whole-field value pattern only when the field is verifiably empty. An explicit replacement may overwrite the value.
 
 One round is: look, one model call, up to eight actions, wait for the screen to settle.
 

@@ -102,6 +102,37 @@ def test_patterns(target):
     assert c.act(1, 2, c.hit_test(1, 2), 'tabitem', 'Save', 'set_text', 'x') == 'unsupported'
 
 
+@pytest.mark.parametrize("name,ident,original,clear,expected", [
+    ("", "searchBox", "", False, ["suffix"]),
+    ("Name", "", "Ada", False, []),
+    ("Name", "", "Ada", True, ["suffix"]),
+])
+def test_control_resolves_the_listed_field_and_preserves_existing_text(
+        target, monkeypatch, name, ident, original, clear, expected):
+    from jarvis.autopilot.control import Act, CannotAct, Executor, Hands
+    from jarvis.autopilot.observer import Observation, Target
+    from jarvis.platform.windows.visible_controls import Node as VisibleNode, flatten
+    window, field = (-100, 0, 100, 100), (-10, 10, 50, 80)
+    target.props.update({30003: 50004, 30005: name, 30011: ident})
+    writes = []
+    target.patterns["value"] = SimpleNamespace(CurrentIsReadOnly=False, CurrentValue=original, SetValue=writes.append)
+    listed, = flatten(VisibleNode("window", "Editor", window, children=[
+        VisibleNode("edit", name, field, automation_id=ident)]), window).controls
+    chosen = Target("e1", listed.kind, listed.name, listed.rect)
+    seen = Observation(42, "Editor", window, (chosen,))
+    hands = Hands()
+    monkeypatch.setattr(hands, "own_processes", lambda: set())
+    executor = Executor(SimpleNamespace(autopilot_input_enabled=False), hands)
+    action = Act("type", (20, 45), chosen, "suffix", clear=clear)
+    judged = executor.judge(action, seen)
+    if expected:
+        executor.perform(action, seen, judged, threading.Event())
+    else:
+        with pytest.raises(CannotAct):
+            executor.perform(action, seen, judged, threading.Event())
+    assert writes == expected
+
+
 def test_a_stop_during_the_lookup_means_nothing_is_done(target):
     done, stop = [], threading.Event()
     target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: done.append(1))

@@ -371,7 +371,9 @@ If several buttons have the same name, try "the Edit button on the right in the 
 
 #### Choosing the model
 
-Autopilot has its own model, apart from the one that answers you.
+Autopilot has its own model, apart from the one that answers you. Changes save automatically. Use **Restart Jarvis** at the bottom of Settings when prompted and wait for **Listening**. Closing Settings leaves a pending restart for later.
+
+Check **Model Used** before starting. If you use ChatGPT for replies, selecting **Custom API** still requires a separate API connection and a key for its address. Use the suggested model button to switch Autopilot, or set up the connection under **Assistant → Custom API** and select **Check again**. Cloud models also need **Let a Cloud Model See Your Screen**. Switching models grants no permissions.
 
 | Setting | Default | What it does |
 |---|---|---|

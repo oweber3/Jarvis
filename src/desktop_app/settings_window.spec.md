@@ -36,7 +36,11 @@ The desktop and daemon use a common interprocess lock and atomic replacement. Wr
 
 A UTF-8 byte order mark is accepted. Only a missing file starts empty. If the file cannot be read as a JSON object, saving fails visibly and leaves its bytes intact. At runtime a malformed number uses the setting's default and warns with its name only.
 
-Appearance applies immediately. The application handles live changes and displays one quiet restart notice for changes requiring the running daemon to restart. Reverting the pending change clears its notice. A stopped daemon reads settings on its next start.
+On Windows a reader can briefly prevent atomic replacement. Retry the same swap up to three times over 35 ms for access denied or a sharing violation. A persistent error leaves the previous settings intact and appears beside the field.
+
+Appearance applies immediately. Keep a footer in the available work area, outside the scrolling pages. It explains automatic saving and whether a restart is needed. Reverting the last pending change clears the restart request. Closing Settings keeps the saved edits and does not restart Jarvis. Offer Start Jarvis when stopped, and Restart Jarvis for a pending change or an unavailable listener. Show progress in place, disable repeated requests during a restart and report the listener's actual result.
+
+Under Autopilot's Model Used, check the saved selection, provider permission, screen sharing and Custom API configuration, including the address-bound key. Whoever answers me follows the saved reply mode even while the user inspects another provider. Check Codex and Claude sign-in off the GUI thread. Allow a recheck without opening a session or sending a model request. Distinguish a configured connection from a tested one. Where possible, offer one click to switch Autopilot to the permitted reply provider or local model. Never change permissions or the reply mode for this.
 
 Reset to defaults requires confirmation. It resets the displayed configuration and clears MCP servers, retaining unknown and platform-hidden settings, connected accounts, stored credentials, files and history.
 

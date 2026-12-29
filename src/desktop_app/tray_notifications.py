@@ -51,6 +51,9 @@ class TrayNotifications(QObject):
             if not self._logs_visible():
                 self._show(_PROBLEMS[event], "Open Logs for details.", QSystemTrayIcon.MessageIcon.Warning)
 
+    def autopilot_refused(self, reason: str):
+        self._show("Autopilot did not start", reason, QSystemTrayIcon.MessageIcon.Warning)
+
     def milestone(self, event):
         if event == DesktopEvent.WHISPER_PREPARING:
             self._whisper_preparing = True

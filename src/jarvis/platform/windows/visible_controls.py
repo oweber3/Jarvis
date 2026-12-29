@@ -71,6 +71,11 @@ def _clip(value: object, limit: int) -> str:
     return ' '.join(str(value or '').split())[:limit]
 
 
+def listed_name(name: str, automation_id: str) -> str:
+    """The label shown to the planner, including the fallback for unnamed controls."""
+    return _clip(name, MAX_NAME) or ('' if automation_id.isdigit() else _clip(automation_id, MAX_NAME))
+
+
 def flatten(root: Node, window: Rect) -> VisibleControls:
     """The controls worth listing and the static texts, in reading order: with a size, their centre inside
     ``window``, and never a password field's name or anything inside one: only where it is."""
@@ -103,7 +108,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
             continue
         if node.kind not in uia.INTERACTIVE_TYPES or len(controls) >= MAX_CONTROLS:
             continue
-        name = _clip(node.name, MAX_NAME) or ('' if node.automation_id.isdigit() else _clip(node.automation_id, MAX_NAME))
+        name = listed_name(node.name, node.automation_id)
         if name or node.kind in _FIELDS:
             controls.append(Control(node.kind, name, node.rect, node.enabled, node.state))
     names = {control.name for control in controls}

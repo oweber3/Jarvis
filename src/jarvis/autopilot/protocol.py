@@ -15,6 +15,7 @@ Session to overlay (``EVENT_PREFIX``)::
     {"type": "cursor", "session": 3, "x": 640, "y": 360, "action": "click"}
     {"type": "marks",  "session": 3, "marks": [{"shape": "circle", "rect": [l, t, r, b], "label": "Mute"}]}
     {"type": "close",  "session": 3}
+    {"type": "refused", "reason": "the API connection is not set up in Settings"}
 
 ``brain`` names who sees the screen: empty for a model on this PC, otherwise the cloud provider. ``cursor`` says where
 Jarvis is acting; it is decoration and nothing waits for it. ``rect``, ``x`` and ``y`` are in physical screen pixels of
@@ -75,6 +76,8 @@ def valid_event(raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     kind, session = raw.get("type"), _session(raw.get("session"))
+    if kind == "refused" and isinstance(raw.get("reason"), str) and raw["reason"].strip():
+        return {"type": kind, "reason": raw["reason"][:400]}
     if session is None:
         return None
     if kind == "open" and raw.get("level") in LEVELS and isinstance(raw.get("brain", ""), str):

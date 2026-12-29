@@ -72,6 +72,7 @@ class AutopilotControlTool(Tool):
         try:
             outcome = service.start(level)
         except session.AutopilotUnavailable as exc:
+            service.report_refusal(str(exc))
             return _fail(f"Autopilot did not start: {exc}")
         if outcome == "already":
             return ToolExecutionResult(True, "Autopilot is already on.")

@@ -4,6 +4,7 @@ import sys
 import json
 import math
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -654,7 +655,16 @@ def _write_json(path: Path, data: Dict[str, Any]) -> bool:
                 tmp_path.chmod(0o600)
             except OSError:
                 pass
-            os.replace(tmp_path, path)
+            # A Windows reader (including the daemon reloading the last edit)
+            # can briefly deny the rename. Retry only that same atomic swap.
+            for attempt in range(4):
+                try:
+                    os.replace(tmp_path, path)
+                    break
+                except PermissionError as exc:
+                    if attempt == 3 or getattr(exc, "winerror", None) not in (5, 32):
+                        raise
+                    time.sleep(0.005 * 2**attempt)
         except Exception:
             try:
                 tmp_path.unlink()

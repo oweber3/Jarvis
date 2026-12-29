@@ -142,11 +142,14 @@ def _perform(client, hit, nodes, expected, kind, name, action, text, send):
             if pattern == 'selectionitem':
                 return send(obj.Select)
             return send(obj.Collapse if obj.CurrentExpandCollapseState in (1, 2) else obj.Expand)
-    elif action == 'set_text':
+    elif action in ('set_text', 'fill_empty'):
         if not isinstance(text, str):
             raise ValueError('Text is required.')
         value = client.pattern(node, 'value')
         if value and not value.CurrentIsReadOnly:
+            # ValuePattern replaces the whole field. An insertion cannot discard existing text.
+            if action == 'fill_empty' and value.CurrentValue != '':
+                return 'unsupported'
             return send(value.SetValue, text)
     elif action in ('scroll_down', 'scroll_up'):
         for ancestor in nodes[index:]:

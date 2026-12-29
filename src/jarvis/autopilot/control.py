@@ -267,7 +267,9 @@ class Executor:
         """The control the look named, which must still be there. ``None`` for a place or for text read by OCR."""
         if act.target is None or not act.target.id.startswith("e"):
             return None
-        found = next((e for e in hit.chain if e.kind == act.target.kind and _same(e.name, act.target.name)), None)
+        from ..platform.windows.visible_controls import listed_name
+        found = next((e for e in hit.chain if e.kind == act.target.kind
+                      and _same(listed_name(e.name, e.automation_id), act.target.name)), None)
         if found is None:
             raise Changed()
         return found
@@ -424,7 +426,7 @@ class Executor:
     def _pattern(self, act: Act, hit: Any, action: str, stop: Any, text: Optional[str] = None) -> bool:
         """Try the control's own pattern. ``False`` when it has none."""
         element = self._element(act, hit) or (
-            _field(hit) if action == "set_text" else
+            _field(hit) if action in ("set_text", "fill_empty") else
             next((e for e in hit.chain if e.kind in _PRESSABLE | _FIELDS), None))
         if element is None:
             return False
@@ -460,7 +462,7 @@ class Executor:
     def _do_type(self, act: Act, hit: Any, stop: Any) -> str:
         by_value = bool(set(act.text) & {"\n", "\t"}) and not _native_document(hit)
         if by_value or not self.input_allowed:
-            if self._pattern(act, hit, "set_text", stop, act.text):
+            if self._pattern(act, hit, "set_text" if act.clear else "fill_empty", stop, act.text):
                 return "the field now holds the text"
             if by_value:
                 raise CannotAct("That field takes one line at a time.")

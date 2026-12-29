@@ -45,6 +45,12 @@ def emit(tray, *lines):
     QApplication.processEvents()
 
 
+def test_autopilot_refusal_shows_the_reason_without_an_overlay(tray):
+    reason = "The API connection is not set up in Settings."
+    tray._on_autopilot_event({"type": "refused", "reason": reason})
+    assert tray.tray_icon.messages == [("Autopilot did not start", reason)]
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_logs_visibility_setting_and_startup_history(tray, enabled):
     from jarvis.config import update_config_values

@@ -80,7 +80,12 @@ class ChatBrain:
             schema: Optional[dict] = None, unusable: Optional[str] = None, again: str = "") -> str:
         user: dict = {"role": "user", "content": text}
         if image and self.sees_images:
-            user["images"] = [image]
+            from ..llm.openai_compatible import OpenAICompatibleBackend
+            if isinstance(self._backend, OpenAICompatibleBackend):
+                user["content"] = [{"type": "text", "text": text},
+                                   {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}}]
+            else:
+                user["images"] = [image]
         messages = [{"role": "system", "content": system}, user]
         if unusable is not None:
             messages += [{"role": "assistant", "content": unusable}, {"role": "user", "content": again}]
@@ -649,7 +654,10 @@ def create(cfg: Any, which: str) -> Any:
         address, model = base_address(getattr(cfg, "api_base_url", "")), getattr(cfg, "api_model", "")
         if getattr(cfg, "api_enabled", False) is not True or not address or not model:
             raise BrainError("the API connection is not set up in Settings")
-        brain = ChatBrain(OpenAICompatibleBackend(address, read_key(address)), model,
+        key = read_key(address)
+        if not key:
+            raise BrainError("save a key for this address in Settings under Assistant, Custom API")
+        brain = ChatBrain(OpenAICompatibleBackend(address, key), model,
                           name=getattr(cfg, "api_display_name", "") or "API", sees_images=True,
                           effort=getattr(cfg, "api_reasoning_effort", ""))
     else:

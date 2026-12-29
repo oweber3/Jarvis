@@ -32,6 +32,7 @@ import signal
 import psutil
 import threading
 import traceback
+import weakref
 import atexit
 import webbrowser
 from dataclasses import dataclass
@@ -2324,6 +2325,8 @@ class JarvisSystemTray:
         """Show an Autopilot event (GUI thread). ``None`` or a daemon that is not running closes the overlay."""
         if event is None or not self.is_listening:
             self._close_autopilot_overlay()
+        elif isinstance(event, dict) and event.get("type") == "refused":
+            self._notifications.autopilot_refused(event["reason"])
         else:
             self.autopilot_overlay.handle(event)
 
@@ -2550,10 +2553,12 @@ class JarvisSystemTray:
             return
         if event == DesktopEvent.LISTENER_READY:
             self._show_listening_state(True)
+            self._settings_status("listening")
         elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
                        DesktopEvent.LISTENER_EXITED):
             self.status_action.setText("Listening unavailable")
             set_menu_icon(self.status_action, "dot", "warning_light")
+            self._settings_status("unavailable")
         self._notifications.milestone(event)
 
     def _maybe_add_cuda_recovery_action(self, help_menu: QMenu) -> None:
@@ -2648,6 +2653,12 @@ class JarvisSystemTray:
         if result == QWizard.DialogCode.Accepted:
             self.start_daemon()
 
+    def _settings_status(self, state: str) -> None:
+        self._settings_state = state
+        window = getattr(self, "_settings_window", None)
+        if window is not None:
+            window.set_daemon_state(state)
+
     def show_settings(self) -> None:
         """Keep live edits and restart decisions in the Settings window."""
         from desktop_app.settings_window import SettingsWindow
@@ -2656,13 +2667,22 @@ class JarvisSystemTray:
         dialog.setting_changed.connect(self._apply_settings_now)
 
         def restart():
-            dialog.accept()
+            if getattr(self, "_stop_in_progress", False):
+                return
+            debug_log("Settings requested a daemon start or restart", "desktop")
             if self.is_listening:
-                self.stop_daemon()
-                self.start_daemon()
+                self._settings_status("stopping")
+                if self.stop_daemon() is False:
+                    return
+            self._settings_status("starting")
+            self.start_daemon()
 
         dialog.restart_requested.connect(restart)
-        dialog.exec()
+        self._settings_window = dialog
+        try:
+            dialog.exec()
+        finally:
+            self._settings_window = None
 
     def _apply_settings_now(self, changed: dict) -> None:
         """Send only key names. No credentials or uncommitted values travel over IPC."""
@@ -2914,6 +2934,8 @@ class JarvisSystemTray:
 
     def _set_chat_daemon_status(self, status: str) -> None:
         """Keep the desktop orb and any open chats in sync with the daemon."""
+        if status != "running":  # the listener reports readiness separately
+            self._settings_status(status)
         face = getattr(self, "face_window", None)
         if face is not None:
             face.daemon_status(status)
@@ -3112,8 +3134,9 @@ class JarvisSystemTray:
                 # slot runs on the main thread (the finished signal is emitted
                 # from the worker's OS thread) and the KeepAliveWorker registry
                 # keeps the object alive until that thread has fully exited.
+                source = weakref.ref(self.daemon_thread)
                 self.daemon_thread.finished.connect(
-                    self._on_daemon_finished,
+                    lambda: self._on_daemon_finished(source()) if source() is not None else None,
                     Qt.ConnectionType.QueuedConnection,
                 )
                 self.daemon_thread.start()
@@ -3196,8 +3219,10 @@ class JarvisSystemTray:
             self.log_signals.new_log.emit(f"❌ Failed to start: {str(e)}\n{traceback.format_exc()}\n")
             self._notifications.problem("start_failed")
 
-    def _on_daemon_finished(self) -> None:
+    def _on_daemon_finished(self, source=None) -> None:
         """Called when daemon thread finishes."""
+        if source is not None and source is not self.daemon_thread:
+            return  # a queued completion from the previous run
         try:
             from jarvis.tools.confirmation import set_dialog_callback
             set_dialog_callback(None)
@@ -3308,7 +3333,7 @@ class JarvisSystemTray:
     def stop_daemon(
         self,
         show_diary_dialog: bool = True,
-    ) -> None:
+    ) -> bool:
         """Stop the Jarvis daemon.
 
         Args:
@@ -3328,7 +3353,7 @@ class JarvisSystemTray:
         # The wait below pumps Qt events, so a second Stop or Quit can arrive while it runs.
         if getattr(self, "_stop_in_progress", False):
             debug_log("stop_daemon ignored: a stop is already in progress", "desktop")
-            return
+            return False
         self._stop_in_progress = True
 
         # The daemon being stopped. Slots run by the event pump may clear the attributes meanwhile.
@@ -3420,6 +3445,11 @@ class JarvisSystemTray:
                         # Wait up to 3x timeout total before giving up
                         thread.wait(shutdown_wait_timeout_sec * 2000)
 
+                if not thread.isFinished():
+                    # Keep ownership until finished arrives. Starting a second
+                    # daemon would share the same stop flag and listener.
+                    self._settings_status("stop_failed")
+                    return False
                 self.daemon_thread = None
             elif proc:
                 # For subprocess mode, show diary dialog with IPC-based updates
@@ -3550,11 +3580,14 @@ class JarvisSystemTray:
 
             self.log_signals.new_log.emit("⏸️ Jarvis daemon stopped\n")
             debug_log("daemon stopped from desktop app", "desktop")
+            return True
 
         except Exception as e:
             self._daemon_stop_expected = False
+            self._settings_status("stop_failed")
             debug_log(f"failed to stop daemon: {e}", "desktop")
             self.log_signals.new_log.emit(f"❌ Failed to stop: {str(e)}\n")
+            return False
         finally:
             self._stop_in_progress = False
             # Ensure dialog is closed

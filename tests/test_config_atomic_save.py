@@ -16,6 +16,30 @@ import pytest
 from jarvis.config import _save_json
 
 
+@pytest.mark.parametrize("busy", [1, 100])
+def test_windows_reader_blocks_settings_replace_only_temporarily(tmp_path, monkeypatch, busy):
+    path = tmp_path / "config.json"
+    path.write_text("{}")
+    real_replace = os.replace
+    attempts = []
+
+    def reader_busy(src, dst):
+        attempts.append(src)
+        assert path.read_text() == "{}"
+        if len(attempts) <= busy:
+            error = PermissionError("access denied")
+            error.winerror = 5
+            raise error
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", reader_busy)
+    saved = _save_json(path, {"autopilot_enabled": True})
+    assert saved == (busy == 1)
+    assert 1 < len(attempts) <= 4
+    assert json.loads(path.read_text()) == ({"autopilot_enabled": True} if saved else {})
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_save_json_writes_new_contents_via_replace(tmp_path, monkeypatch):
     """The temp file holds the old contents at the moment of the atomic swap."""
     cfg_path = tmp_path / "config.json"

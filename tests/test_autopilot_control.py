@@ -377,7 +377,7 @@ def test_without_permission_no_real_input_is_sent(act):
 
 def test_text_can_still_be_set_without_real_input():
     hands = Hands(element("edit", "Name"))
-    do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"), allowed=False)
+    do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada", clear=True), allowed=False)
     assert hands.done == [("set_text", "Name", "Ada")]
 
 
