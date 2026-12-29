@@ -1006,14 +1006,16 @@ class ProviderChoicePage(ScrollableWizardPage):
         )
 
     def validatePage(self) -> bool:
-        """Change the chat provider independently of credentials and embeddings."""
+        """Change the provider, keeping credentials and the other connection."""
         try:
             from jarvis.config import default_config_path
             with _edit_config(default_config_path()) as config:
                 if self._selected == "openai_compatible":
                     config["llm_provider"] = self._selected
-                else:
-                    config.pop("llm_provider", None)
+                elif config.pop("llm_provider", None) == "openai_compatible":
+                    # Memory text must not keep going to a separate server after choosing Ollama.
+                    config.pop("embedding_provider", None)
+                    config.pop("embedding_base_url", None)
         except Exception:
             return _save_failed(self)
         return True

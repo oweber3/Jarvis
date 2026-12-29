@@ -526,6 +526,29 @@ class TestProviderChoicePage:
         for key in ("llm_api_key", "embedding_api_key"):
             assert credentials.get_secret(key) == "saved"
 
+    @pytest.mark.parametrize("route", [
+        {"embedding_provider": "openai_compatible", "embedding_base_url": "https://embed.example/v1"},
+        {"embedding_provider": "openai_compatible"},
+        {"embedding_base_url": "https://embed.example/v1"},
+    ])
+    def test_switch_to_ollama_stops_embedding_on_the_former_server(self, qapp, tmp_path, monkeypatch, route):
+        from jarvis.config import load_settings
+        from jarvis.llm import get_embedding_backend
+        from jarvis.llm.ollama import OllamaBackend
+
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"_config_version": 7, "llm_provider": "openai_compatible",
+                                    "llm_base_url": "https://chat.example/v1", **route}))
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        monkeypatch.setattr("jarvis.config.default_config_path", lambda: path)
+        page = ProviderChoicePage()
+        page._selected = "ollama"
+        assert page.validatePage()
+        settings = load_settings()
+        backend = get_embedding_backend(settings)
+        assert isinstance(backend, OllamaBackend)
+        assert backend._base_url == settings.ollama_base_url
+
     def test_nextid_routes_openai_to_config_page(self):
         """OpenAI-compatible selection jumps to the connection-config page."""
         page = ProviderChoicePage.__new__(ProviderChoicePage)
