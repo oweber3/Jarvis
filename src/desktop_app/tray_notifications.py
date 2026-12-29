@@ -6,10 +6,12 @@ from PyQt6.QtWidgets import QSystemTrayIcon
 
 from desktop_app.log_output import clean_log, parse_progress
 from jarvis.debug import debug_log
-from jarvis.desktop_events import DesktopEvent
+from jarvis.desktop_events import DesktopEvent, VOICE_MESSAGES
 
 
 _PROBLEMS = {
+    DesktopEvent.DETECTOR_FALLBACK: "Silero could not load. Jarvis is using WebRTC for speech detection.",
+    DesktopEvent.SPEAKER_UNAVAILABLE: "Jarvis could not play the reply. Check your speakers.",
     DesktopEvent.MICROPHONE_UNAVAILABLE: "Jarvis needs a microphone",
     DesktopEvent.SPEECH_UNAVAILABLE: "Speech recognition is unavailable",
     DesktopEvent.LISTENER_EXITED: "Jarvis stopped listening unexpectedly",
@@ -55,6 +57,8 @@ class TrayNotifications(QObject):
         self._show("Autopilot did not start", reason, QSystemTrayIcon.MessageIcon.Warning)
 
     def milestone(self, event):
+        if event in VOICE_MESSAGES and not self._logs_visible():
+            self._show("Jarvis", VOICE_MESSAGES[event], QSystemTrayIcon.MessageIcon.Information)
         if event == DesktopEvent.WHISPER_PREPARING:
             self._whisper_preparing = True
         elif event in (DesktopEvent.WHISPER_READY, DesktopEvent.SPEECH_UNAVAILABLE):

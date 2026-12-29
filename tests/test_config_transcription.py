@@ -16,10 +16,10 @@ def load(tmp_path, monkeypatch, values):
 
 
 @pytest.mark.parametrize("values, expected", [
-    ({}, "webrtc"), ({"speech_detector": " SILERO "}, "silero"),
-    ({"speech_detector": "unknown"}, "webrtc"), ({"speech_detector": None}, "webrtc"),
+    ({}, "auto"), ({"speech_detector": "webrtc"}, "webrtc"), ({"speech_detector": " SILERO "}, "silero"),
+    ({"speech_detector": "unknown"}, "auto"), ({"speech_detector": None}, "auto"),
 ])
-def test_silero_requires_an_explicit_choice(tmp_path, monkeypatch, values, expected):
+def test_auto_detection_respects_explicit_choices(tmp_path, monkeypatch, values, expected):
     assert load(tmp_path, monkeypatch, values).speech_detector == expected
 
 

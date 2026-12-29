@@ -278,3 +278,9 @@ def test_the_quiet_launch_restores_a_hidden_orb(tray):
     tray.face_window.launch_visible = False
     tray.show_launch_windows()
     assert not tray.face_window.isVisible()
+
+
+def test_voice_wait_is_visible_without_opening_logs(tray):
+    emit(tray, "__DESKTOP_EVENT__:waiting_codex")
+    assert "Codex" in str(tray.tray_icon.messages)
+    assert not tray.log_viewer.isVisible()

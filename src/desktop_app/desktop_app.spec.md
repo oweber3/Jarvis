@@ -373,6 +373,12 @@ A Flask-based web interface for browsing conversation history:
 
 ## Error Handling
 
+When Logs is hidden, the tray shows the current stage of a slow voice reply
+and reports a reply timeout. Each message uses a fixed daemon event code,
+without a transcript or provider output. Failure to play a reply and fallback
+to WebRTC each produce a single problem notice per run. The desktop build
+requires the Silero model from the pinned faster-whisper package.
+
 ### Crash Detection
 
 The Windows crash report recognises both `Windows fatal exception:` and `Fatal Python error:` and keeps the header and faulting stack when shortening a report. The bundled daemon flushes fixed milestones around Piper's first synthesis to the crash file without the sentence. An unclean exit during that call is reported even when the native library ended the process without producing a traceback.

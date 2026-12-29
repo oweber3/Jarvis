@@ -1,6 +1,8 @@
 # Local speech and turn detection
 
-The listener uses WebRTC by default and optionally Silero (`speech_detector`).
+The default `speech_detector` is `auto`. It checks the Silero file in
+`faster_whisper/assets` without a download. Desktop packaging requires
+this file. Explicit `webrtc` and `silero` choices keep their own behaviour.
 Smart Turn is standalone and has no effect on listener timing.
 All inference uses ONNX Runtime on the CPU with telemetry disabled. Audio stays
 in memory. Debug messages contain availability and error types only.
@@ -15,6 +17,7 @@ with the expected size and SHA-256 reach a session. Setup failure returns
 
 | Model | File | Bytes | SHA-256 |
 |---|---|---:|---|
+| Bundled Silero (MIT) | silero_vad.onnx | 2313101 | 6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396 |
 | [Silero v6.3](https://github.com/snakers4/silero-vad/releases/tag/v6.3), MIT | silero_vad.onnx | 2204103 | f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31 |
 | [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3/tree/f766f81d3cfdf7737ac64aad813d91bbfd56bf93), BSD-2-Clause | smart-turn-v3.2-cpu.onnx | 8679182 | 2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f |
 
@@ -36,6 +39,25 @@ history and returns None until a fresh window succeeds. A successful window
 clears the miss count. Three consecutive misses or a model error disable
 the instance. `reset()` forgets stream history including partial frames
 and does not revive a failed model or clear the miss count.
+
+## Continuous background speech
+
+In Automatic, a detector still reporting speech 4 s after onset can
+trigger a check once loudness stays below 45% of peak RMS for 350 ms.
+The serial Whisper worker takes a snapshot only when free, with at least
+400 ms of available pre-roll before foreground speech. Two identical
+word sequences beginning with a literal wake name and request must span at
+least the collection pause or 1.25 s, whichever is longer. Renewed foreground
+speech clears the match. A snapshot without a reliable addressed request
+ends checking for that utterance.
+
+Checks skip pending confirmations, replies, possible playback overlap,
+Autopilot, busy transcription and capture backlog. Another speaker or
+low confidence cannot end a turn this way. Matching speech goes through
+normal judgement and dispatch. The last foreground frame anchors the pause.
+Up to one second of continuing quieter background is treated as silence,
+ending immediately if foreground speech resumes. A changed utterance,
+stream reset or late snapshot cannot complete a newer request.
 
 ## Turn decisions
 

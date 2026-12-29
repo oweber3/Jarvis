@@ -43,7 +43,13 @@ def collect(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.chdir(ROOT)
 
-    def run(with_data):
+    def run(with_data, with_detector=True):
+        def data_files(name, includes=None):
+            asset = "assets/silero_vad.onnx"
+            if name == "faster_whisper" and with_detector and (not includes or asset in includes):
+                return [(str(tmp_path / asset), "faster_whisper/assets")]
+            return []
+        hooks.collect_data_files = data_files
         package = tmp_path / "piper"
         package.mkdir()
         if with_data:
@@ -153,3 +159,13 @@ def test_windows_installs_avoid_the_upnp_wheel_without_its_native_library():
     windows = [pkg for pkg in packages if not pkg.marker or pkg.marker.evaluate({"sys_platform": "win32"})]
     assert len(windows) == 1
     assert not windows[0].specifier.contains("2.2.8")
+
+
+def test_bundle_keeps_silero_in_its_own_package(collect, tmp_path):
+    options, _ = collect(with_data=True)
+    assert (str(tmp_path / "assets/silero_vad.onnx"), "faster_whisper/assets") in options["datas"]
+
+
+def test_build_refuses_to_omit_silero(collect):
+    with pytest.raises(SystemExit, match="Silero"):
+        collect(with_data=True, with_detector=False)

@@ -970,9 +970,9 @@ def _build_field_metadata() -> List[FieldMeta]:
         "value. Lower drops more.",
         "float", min_val=0.0, max_val=1.0, step=0.05)
     adv("speech_detector", "Speech Detector",
-        "Silero can help Jarvis hear when you finish speaking in background noise. It downloads a verified "
-        "2.2 MB model once and runs locally. WebRTC takes over if Silero is unavailable. Restart to apply.",
-        "choice", choices=[("webrtc", "WebRTC"), ("silero", "Silero")], shown_when=_on("vad_enabled"))
+        "Automatic uses the included Silero model offline. Silero downloads a verified 2.2 MB model once. "
+        "WebRTC takes over if either model is unavailable. Restart to apply.",
+        "choice", choices=[("auto", "Automatic"), ("webrtc", "WebRTC"), ("silero", "Silero")], shown_when=_on("vad_enabled"))
     heading("When Jarvis stops listening")
     adv("vad_enabled", "Speech Detection",
         "Separate speech from silence and background noise before recognising it.",

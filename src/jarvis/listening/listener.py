@@ -36,7 +36,7 @@ from .intent_judge import (
     warm_up_chat_model,
 )
 from ..assistant_state import AssistantState, set_state, replace_state
-from ..desktop_events import DesktopEvent, emit as emit_desktop_event
+from ..desktop_events import DesktopEvent, VOICE_MESSAGES, emit as emit_desktop_event
 from .. import voice_levels
 from ..bridge import modes as reply_modes
 from ..debug import debug_log
@@ -85,6 +85,7 @@ class _TranscriptionJob:
     # When the VAD heard voice (start_time is backdated by the pre-roll); 0 when unknown.
     voice_onset_time: float = 0.0
     live: Any = None
+    probe: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ class _TranscriptionResult:
     speaker_verdict: Verdict = Verdict.UNKNOWN
     voice_onset_time: float = 0.0
     live: Any = None
+    probe: bool = False
 
 
 @dataclass
@@ -111,6 +113,34 @@ class _Judging:
     started: float
     decide: Callable[[Optional[IntentJudgment]], None]
     engaged_here: bool
+    deadline: float
+
+
+REPLY_LIMIT = 90.0
+
+
+@dataclass
+class _ReplyWait:
+    started: float
+    deadline: float
+    stage: DesktopEvent = DesktopEvent.WAITING_QUEUE
+    shown: bool = False
+    announced: bool = False
+
+
+def whisper_threads() -> int:
+    """Leave logical siblings available for capture, speech detection and synthesis."""
+    import psutil
+
+    logical = os.cpu_count() or 4
+    return min(8, logical, psutil.cpu_count(logical=False) or logical)
+
+
+def _leading_request(text: str, names: list[str]) -> str:
+    for name in sorted(names, key=len, reverse=True):
+        if name.strip() and (match := re.match(rf"\s*{re.escape(name)}(?!\w)", text, re.I)):
+            return text[match.end():].lstrip(" ,.!?;:").strip()
+    return ""
 
 
 def _judge(call, cancel: threading.Event) -> Optional[IntentJudgment]:
@@ -524,6 +554,10 @@ class VoiceListener(threading.Thread):
     _whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
     _whisper_device: Optional[str] = None  # "cpu" or "cuda" (resolved from CTranslate2)
     _whisper_compute: Optional[str] = None  # CTranslate2 compute type that loaded
+    _waits = None
+    _waiting_shown = False
+    _stability = None
+    _background_until = 0.0
     _last_voice_frame_time: float = 0.0  # Wall time of the latest voiced VAD frame
     _utterance_onset_time: float = 0.0  # Wall time the VAD heard the current utterance start
     _turn: Optional[TurnLatency] = None  # Latency marks for the turn being processed
@@ -540,7 +574,7 @@ class VoiceListener(threading.Thread):
     _barge_in_passes = 0  # consecutive windows that scored as the owner
     _BARGE_IN_CONFIRMATIONS = 2  # windows in a row, so one lucky mixture cannot duck Jarvis
 
-    _judge_executor: Optional[ThreadPoolExecutor] = None
+    _judge_pending: Optional[Future] = None
     _judging: Optional[_Judging] = None
     _held_transcripts: tuple[_TranscriptionResult, ...] = ()
     _MAX_HELD_TRANSCRIPTS = 8
@@ -575,12 +609,14 @@ class VoiceListener(threading.Thread):
         """
         super().__init__(daemon=True)
         self._init_startup_signals()
+        self._waits: dict[threading.Event, _ReplyWait] = {}
 
         self.db = db
         self.cfg = cfg
         self.tts = tts
         self.dialogue_memory = dialogue_memory
         self.on_low_confidence = on_low_confidence
+        self._last_model_use = time.monotonic()
         self._first_utterance = True  # Suppress turn separator before the very first transcription
         # The listener loop applies each worker result's detected language
         # before processing its transcript, so dispatched queries keep their
@@ -804,7 +840,7 @@ class VoiceListener(threading.Thread):
             return "generating"
         return None
 
-    def activate_hot_window(self, spoken: Optional[threading.Event] = None) -> None:
+    def activate_hot_window(self, spoken: Optional[threading.Event] = None, *, played: bool = True) -> None:
         """Activate hot window after TTS completion.
 
         ``spoken`` identifies the reply that finished. When another reply
@@ -829,8 +865,8 @@ class VoiceListener(threading.Thread):
                 set_state(AssistantState.THINKING)
             return
 
-        if not self.cfg.hot_window_enabled:
-            debug_log("hot window disabled in config, back to wake word mode", "voice")
+        if not played or not self.cfg.hot_window_enabled:
+            debug_log("no follow-up window, back to wake word mode", "voice")
             if not self.state_manager.is_collecting():  # a request heard over the reply keeps LISTENING
                 set_state(AssistantState.IDLE)
             return
@@ -1259,15 +1295,28 @@ class VoiceListener(threading.Thread):
             with self._reply_lock:
                 if self._should_stop or self._dictation_active:
                     return
-                if self._judge_executor is None:
-                    self._judge_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-judge")
+                if self._judge_pending is not None and not self._judge_pending.done():
+                    # A transport ignoring cancellation still owns the single slot.
+                    debug_log("intent judge still busy, using fallback", "voice")
+                    decide(None, judged=False)
+                    return
                 cancel = threading.Event()
                 started = time.perf_counter()
                 ready = (getattr(self.cfg, "early_cloud_requests", False) is True
                          and self._wake_timestamp is not None and self._turn is not None
                          and not could_be_hot_window and not received_during_tts and not self._speech_pending())
-                self._judging = _Judging(self._judge_executor.submit(_judge, call, cancel),
-                                         cancel, started, decide, engaged_here)
+                limit = float(getattr(self.cfg, "intent_judge_timeout_sec", 6.0))
+                leading = _leading_request(text, bare_aliases)
+                if (leading and self._wake_timestamp is not None and not holds_stop_phrase
+                        and not received_during_tts and not could_be_hot_window and not autopilot_active):
+                    limit = min(limit, .35)
+                future = Future()
+                # A stuck native transport must not hold interpreter shutdown open.
+                worker = threading.Thread(target=lambda: future.set_result(_judge(call, cancel)),
+                                          name="jarvis-judge", daemon=True)
+                worker.start()
+                self._judge_pending = future
+                self._judging = _Judging(future, cancel, started, decide, engaged_here, started + limit)
                 if (ready and engaged_here
                         and not holds_stop_phrase and not _collecting and not self._reply_active()
                         and (speaker_accepted or (self._speaker_verifier is None
@@ -1279,11 +1328,11 @@ class VoiceListener(threading.Thread):
 
     def _apply_intent(self, intent_judgment, *, text_lower, could_be_hot_window, hot_window_open, echo_reference,
                       engaged_here, received_during_tts, active_tts_overlapped, captured_tts_start_time,
-                      spoken, utterance_start_time, last_finish, skip, judged=True):
+                      spoken, utterance_start_time, last_finish, skip, judged=True, expired=False):
         """Apply a verdict or the unavailable-judge fallback on the listener thread. ``could_be_hot_window`` is also
         true during an Autopilot session; only in a real hot window (``hot_window_open``) is a "not directed"
         overridden."""
-        if self._early_reply is not None and (
+        if self._early_reply is not None and not expired and (
             not intent_judgment or not intent_judgment.directed or intent_judgment.stop
             or intent_judgment.query != self._early_reply[0]
         ):
@@ -1292,6 +1341,8 @@ class VoiceListener(threading.Thread):
             if judged or (not skip and could_be_hot_window):
                 judge = self._intent_judge
                 reason = "not configured" if judge is None else getattr(judge, "last_failure_reason", "")
+                if expired:
+                    reason = "time limit reached, using the words heard"
                 if not reason:
                     reason = "no segments or unavailable" if judged else "backing off after an error"
                 print(f"  🧠 Intent judge: unavailable ({reason})", flush=True)
@@ -1365,6 +1416,9 @@ class VoiceListener(threading.Thread):
         if wake_detected:
             # Cancel any pending hot window activation when new query starts
             query_fragment = extract_query_after_wake(text_lower, wake_word, list(aliases))
+            if expired and self._early_reply and self._early_reply[0].lower() == query_fragment:
+                # Keep the original case of the literal request we already sent.
+                query_fragment = self._early_reply[0]
             self._begin_collection(query_fragment, text_lower)
             return
 
@@ -1468,11 +1522,7 @@ class VoiceListener(threading.Thread):
         if mode not in reply_modes.CLOUD_MODES or self._early_reply is not None or is_query_running():
             return
         # Require a literal leading name and preserve the request's case and punctuation.
-        query = ""
-        for name in sorted(names, key=len, reverse=True):
-            if name.strip() and (match := re.match(rf"\s*{re.escape(name)}(?!\w)", text, re.I)):
-                query = text[match.end():].lstrip(" ,.!?;:").strip()
-                break
+        query = _leading_request(text, names)
         if not query:
             return
         if mode == reply_modes.API:
@@ -1520,6 +1570,84 @@ class VoiceListener(threading.Thread):
                                     cancelled, addressed, may_confirm, own_words, selection_request,
                                     addressed or self._request_may_control)
 
+    def _watch_reply(self, flag: threading.Event) -> None:
+        if self._waits is None:
+            return
+        now = time.monotonic()
+        age = max(0., self._turn.elapsed_ms() / 1000) if self._turn is not None else 0.
+        mode = reply_modes.active_mode()
+        limit = REPLY_LIMIT
+        if mode in reply_modes.CLOUD_MODES:
+            limit = float(getattr(self.cfg, f"{mode}_timeout_sec", REPLY_LIMIT)) + 2.
+        wait = self._waits[flag] = _ReplyWait(now - age, now + limit)
+        if isinstance(flag, EarlyReply):
+            wait.stage = DesktopEvent(f"waiting_{mode}")
+
+    def _stop_waiting(self, flag: threading.Event) -> None:
+        with self._reply_lock:
+            if self._waits:
+                self._waits.pop(flag, None)
+
+    def _report_wait(self) -> None:
+        """Poll from the capture loop. No timer survives the request it describes."""
+        if not self._waits:
+            if (not self._waiting_shown and self._turn and self._is_engaged()
+                    and self._turn.elapsed_ms() >= 2500):
+                if self._judging is not None:
+                    event = DesktopEvent.WAITING_INTENT
+                elif self.state_manager.is_collecting() and self._speech_pending():
+                    event = DesktopEvent.WAITING_SPEECH
+                else:
+                    return
+                self._waiting_shown = True
+                print(f"  ⏳ {VOICE_MESSAGES[event]}", flush=True)
+                emit_desktop_event(event)
+            return
+        with self._reply_lock:
+            if self._should_stop or not self._waits:
+                return
+            flag, wait = next(iter(self._waits.items()))
+            if flag.is_set():
+                self._stop_waiting(flag)
+                return
+            now = time.monotonic()
+            if now >= wait.deadline:
+                from ..reply.cancellation import stop_request
+                self._stop_waiting(flag)
+                stop_request(flag)
+                debug_log(f"voice deadline reached at {wait.stage.value}", "voice")
+                if wait.stage == DesktopEvent.WAITING_VOICE:
+                    cancel = getattr(self.tts, "cancel_request", None)
+                    if cancel:
+                        cancel(flag)
+                    self._playback_failed(flag)
+                    return
+                print(f"  ⚠️  {VOICE_MESSAGES[DesktopEvent.REPLY_TIMEOUT]}", flush=True)
+                emit_desktop_event(DesktopEvent.REPLY_TIMEOUT)
+                if not self._waits:
+                    self._speak_reply(VOICE_MESSAGES[DesktopEvent.REPLY_TIMEOUT])
+                return
+            elapsed = now - wait.started
+            if elapsed >= 2.5 and not wait.shown:
+                wait.shown = True
+                debug_log(f"voice waiting: {wait.stage.value}", "voice")
+                print(f"  ⏳ {VOICE_MESSAGES[wait.stage]}", flush=True)
+                emit_desktop_event(wait.stage)
+            if (elapsed >= 7 and not wait.announced and wait.stage != DesktopEvent.WAITING_VOICE
+                    and self.tts and self.tts.ready is True and not self.tts.is_speaking()
+                    and not self.is_speech_active and not self._latest_spoken_reply):
+                wait.announced = True
+                text = VOICE_MESSAGES[wait.stage]
+                self.track_tts_start(text)
+
+                def finished():
+                    with self._reply_lock:
+                        if self._waits and flag in self._waits and not flag.is_set() and not self._latest_spoken_reply:
+                            self.echo_detector.track_tts_finish()
+                            set_state(AssistantState.THINKING)
+
+                self.tts.speak(text, cancel=flag, completion_callback=finished)
+
     def _dispatch_query(self, query: str) -> None:
         """
         Hand a complete query to the serial reply worker.
@@ -1536,6 +1664,7 @@ class VoiceListener(threading.Thread):
                 return
             debug_log("dispatching voice query", "voice")
             self._mark_turn("dispatch")
+            self._last_model_use = time.monotonic()
             set_state(AssistantState.THINKING)
             if self._early_reply is not None:
                 candidate, signal = self._early_reply
@@ -1545,12 +1674,14 @@ class VoiceListener(threading.Thread):
                     if signal.selection_request is not None:
                         from ..platform.windows.selection import pin_for_voice
                         pin_for_voice(signal, signal.selection_request)
+                    self._watch_reply(signal)
                     signal.approved.set()
                     debug_log("prepared voice reply approved", "voice")
                     return
                 self._cancel_early()
             cancelled = threading.Event()
             self._pending_replies += (cancelled,)
+            self._watch_reply(cancelled)
             self._submit_reply(query, cancelled, self._request_addressed, not self._request_session_only,
                                self._request_own_words)
 
@@ -1589,6 +1720,8 @@ class VoiceListener(threading.Thread):
                 with query_lock(), cancel_scope(cancelled):
                     if cancelled.is_set():
                         return
+                    if self._waits and (wait := self._waits.get(cancelled)):
+                        wait.stage = DesktopEvent(f"waiting_{reply_modes.active_mode()}")
                     engine_started = time.perf_counter()
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
@@ -1646,6 +1779,8 @@ class VoiceListener(threading.Thread):
         captured while TTS is playing is discarded as likely echo.
         ``addressed`` defaults to whether this utterance carried the wake word.
         """
+        if not query:
+            self._warm_after_idle()
         self._request_addressed = self._wake_timestamp is not None if addressed is None else addressed
         self._request_may_control = self._request_addressed or self._speaker_accepted
         self._request_session_only = self._session_only and not self._request_addressed
@@ -1710,6 +1845,14 @@ class VoiceListener(threading.Thread):
         if self._turn is not None:
             self._turn.mark(stage, duration_ms)
 
+    def _playback_failed(self, spoken: threading.Event) -> None:
+        from ..tools.confirmation import get_confirmation_store
+        get_confirmation_store().voice_question_finished(spoken, False)
+        self._stop_waiting(spoken)
+        self.activate_hot_window(spoken, played=False)
+        print("  ⚠️  I couldn't play the reply. Check your speakers and voice settings.", flush=True)
+        emit_desktop_event(DesktopEvent.SPEAKER_UNAVAILABLE)
+
     def _begin_speech(self, text: str, turn: Optional[TurnLatency], spoken: threading.Event,
                       private_sources=()) -> Optional[dict]:
         """Prepare the listener for a reply that is about to be spoken, starting with ``text``.
@@ -1719,9 +1862,16 @@ class VoiceListener(threading.Thread):
         # End the engagement when TTS starts
         self._end_engagement()
 
+        from ..tools.confirmation import get_confirmation_store
+
         def _on_tts_complete():
             debug_log("TTS completion callback triggered", "voice")
+            get_confirmation_store().voice_question_finished(spoken, True)
+            self._stop_waiting(spoken)
             self.activate_hot_window(spoken)
+
+        def _on_tts_failure():
+            self._playback_failed(spoken)
 
         def _on_duration_known(duration: float):
             # Exact timing for the echo detector
@@ -1729,6 +1879,7 @@ class VoiceListener(threading.Thread):
             self.echo_detector._tts_exact_duration = duration
 
         def _on_first_audio():
+            self._stop_waiting(spoken)
             if turn is not None:
                 turn.mark("first TTS audio")
 
@@ -1738,6 +1889,9 @@ class VoiceListener(threading.Thread):
             if spoken.is_set():
                 return None
             self._latest_spoken_reply = spoken
+            if self._waits and (wait := self._waits.get(spoken)):
+                wait.stage = DesktopEvent.WAITING_VOICE
+                wait.deadline = time.monotonic() + 15
             if private_sources:
                 self.track_tts_start(text, private_sources)
             else:
@@ -1745,8 +1899,11 @@ class VoiceListener(threading.Thread):
             debug_log(f"starting TTS for reply ({len(text)} chars)", "voice")
             if turn is not None:
                 turn.mark("TTS requested")
-        return dict(completion_callback=_on_tts_complete, duration_callback=_on_duration_known,
-                    first_audio_callback=_on_first_audio)
+        callbacks = dict(completion_callback=_on_tts_complete, duration_callback=_on_duration_known,
+                         first_audio_callback=_on_first_audio)
+        if getattr(self.tts, "reports_playback_failure", False) is True:
+            callbacks["failure_callback"] = _on_tts_failure
+        return callbacks
 
     def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event) -> Optional[Any]:
         """Open the utterance of a reply spoken sentence by sentence, or None when it was stopped first."""
@@ -1781,6 +1938,9 @@ class VoiceListener(threading.Thread):
             if callbacks is not None:
                 self.tts.speak(reply, cancel=spoken, **callbacks)
         else:
+            from ..tools.confirmation import get_confirmation_store
+            get_confirmation_store().voice_question_finished(spoken, False)
+            self._stop_waiting(spoken)
             debug_log(f"no TTS output: reply={bool(reply)}, tts={bool(self.tts)}, enabled={getattr(self.tts, 'enabled', False) if self.tts else False}", "voice")
             # Another reply still to come (generating, or queued and playing in
             # TTS) sets the face itself; a reply handed to TTS that is no longer
@@ -1817,6 +1977,8 @@ class VoiceListener(threading.Thread):
             self._rolling.voice.cancel.set()
             self._rolling = None
         self._utterance_frames = []
+        self._stability = None
+        self._background_until = 0.0
         self._pre_roll.clear()
         self._pending_audio = None
         self.is_speech_active = False
@@ -2192,6 +2354,7 @@ class VoiceListener(threading.Thread):
         if self._early_reply is not None and self.is_speech_active:
             self._cancel_early()
         self._poll_judge()
+        self._report_wait()
         if self._manual_wake_toggle:
             self._manual_wake_toggle = False
             self._apply_manual_wake_toggle()
@@ -2217,19 +2380,25 @@ class VoiceListener(threading.Thread):
 
     def _start_speech_detector(self) -> Optional[threading.Thread]:
         """Start optional model setup without delaying capture or waiting for a download."""
-        if getattr(self.cfg, "speech_detector", "webrtc") != "silero" or self._vad is None:
+        mode = getattr(self.cfg, "speech_detector", "webrtc")
+        if mode not in ("auto", "silero") or self._vad is None:
             return None
 
         def load():
             from ..utils.model_files import models_dir
-            from .speech_detector import load_silero
+            from .speech_detector import bundled_detector, load_silero
 
-            print("  📥 Preparing Silero (first use may download 2.2 MB). Using WebRTC meanwhile.", flush=True)
-            detector = load_silero(models_dir(), download=True)
+            if mode == "auto":
+                detector = bundled_detector()
+            else:
+                print("  📥 Preparing Silero (first use may download 2.2 MB). Using WebRTC meanwhile.", flush=True)
+                detector = load_silero(models_dir(), download=True)
             if self._should_stop:
                 return
             if detector is None:
-                print("  ⚠️  Silero unavailable. Using WebRTC.", flush=True)
+                reason = "Included Silero model missing, unverified or unable to load" if mode == "auto" else "Silero unavailable"
+                print(f"  ⚠️  {reason}. Using WebRTC.", flush=True)
+                emit_desktop_event(DesktopEvent.DETECTOR_FALLBACK)
             else:
                 self._silero = detector
                 print("  ✅ Silero speech detection ready", flush=True)
@@ -2554,6 +2723,7 @@ class VoiceListener(threading.Thread):
                 captured_tts_start_time=job.captured_tts_start_time,
                 speaker_verdict=speaker_verdict,
                 live=getattr(job, "live", None),
+                probe=getattr(job, "probe", False),
                 voice_onset_time=getattr(job, "voice_onset_time", 0.0) or 0.0,
             )
         )
@@ -2613,14 +2783,15 @@ class VoiceListener(threading.Thread):
         with self._reply_lock:
             self._cancel_judge()
             self._judging = None
-            if self._judge_executor is not None:
-                self._judge_executor.shutdown(wait=False, cancel_futures=True)
-                self._judge_executor = None
+            self._judge_pending = None
 
     def _poll_judge(self) -> None:
         """Resume the oldest transcript, then replay later speech in capture order."""
         job = self._judging
-        if job is None or not job.future.done():
+        if job is None:
+            return
+        expired = not job.future.done()
+        if expired and not job.cancel.is_set() and time.perf_counter() < job.deadline:
             return
         with self._reply_lock:
             if self._judging is not job:
@@ -2629,7 +2800,12 @@ class VoiceListener(threading.Thread):
             try:
                 if not job.cancel.is_set() and not self._should_stop:
                     self._mark_turn("intent judge", (time.perf_counter() - job.started) * 1000)
-                    job.decide(job.future.result())
+                    if expired:
+                        job.cancel.set()
+                        debug_log("intent budget exhausted, using addressed speech", "voice")
+                        job.decide(None, expired=True)
+                    else:
+                        job.decide(job.future.result())
                 else:
                     self._end_own_engagement(job.engaged_here)
             except Exception as exc:
@@ -2679,6 +2855,8 @@ class VoiceListener(threading.Thread):
             if getattr(result, "live", None) is not None:
                 if not result.live.is_set():
                     self._apply_transcription_result(result)
+                return
+            if not replay and getattr(result, "probe", False) and not self._stable_endpoint(result):
                 return
             if not replay and result.text and result.text.strip():
                 separator = "" if self._first_utterance else f"\n{'─' * 50}"
@@ -2755,8 +2933,8 @@ class VoiceListener(threading.Thread):
         try:
             audio = np.concatenate(self._utterance_frames[-window:], axis=0).flatten()
             stream_rate = getattr(self, "_stream_samplerate", self._samplerate)
-            if stream_rate != self._samplerate:
-                audio = _resample(audio, stream_rate, self._samplerate)
+            if stream_rate != 16000:
+                audio = _resample(audio, stream_rate, 16000)
             score = verifier.score(audio, min_seconds=0.25)
         except Exception as exc:
             debug_log(f"barge-in check failed ({type(exc).__name__})", "voice")
@@ -2818,6 +2996,7 @@ class VoiceListener(threading.Thread):
         if not self._transcription_is_current(result.dictation_generation):
             return
         self._last_detected_language = result.language
+        self._waiting_shown = False
         self._turn = TurnLatency(result.speech_end_time)
         text = result.text
         live = getattr(result, "live", None)
@@ -2960,6 +3139,18 @@ class VoiceListener(threading.Thread):
                 print(f"     📐 Embedding probe passed: '{name}'", flush=True)
             else:
                 print(f"     ⚠️ Embedding probe failed: '{name}'. Check model availability and embedding settings.", flush=True)
+
+    def _warm_after_idle(self) -> None:
+        """A bare wake leaves time to reload the local chat model before the request."""
+        now = time.monotonic()
+        if (now - getattr(self, "_last_model_use", now) < 30 * 60 or _is_low_power_mode_enabled(self.cfg)
+                or reply_modes.active_mode() != reply_modes.LOCAL or self.cfg.llm_provider != "ollama"
+                or not self.cfg.llm_chat_model):
+            return
+        self._last_model_use = now
+        debug_log("warming idle local chat model during wake wait", "voice")
+        threading.Thread(target=warm_up_chat_model, daemon=True, name="wake-warmup",
+                         args=(self.cfg, self.cfg.llm_chat_model, self.cfg.llm_routing_timeout_sec)).start()
 
     def _start_llm_warmup(self) -> list[threading.Thread]:
         """Pre-load chat and intent judge models via the active backend.
@@ -3289,7 +3480,7 @@ class VoiceListener(threading.Thread):
                     # path cold, so the first real utterance still pays the full cost.
                     if np is not None:
                         rng = np.random.default_rng(0)
-                        warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
+                        warmup_audio = rng.standard_normal(16000).astype(np.float32) * 0.01
                         _ = mlx_whisper.transcribe(
                             warmup_audio,
                             path_or_hf_repo=self._mlx_model_repo,
@@ -3362,7 +3553,7 @@ class VoiceListener(threading.Thread):
             used_compute = compute
             for try_device, try_compute in configs_to_try:
                 try:
-                    cpu_threads = (os.cpu_count() or 4) if try_device in ("cpu", "auto") else 0
+                    cpu_threads = whisper_threads() if try_device in ("cpu", "auto") else 0
                     print(f"     🎤 Loading Whisper '{model_name}' (device={try_device}, compute={try_compute})...", flush=True)
                     self.model = WhisperModel(
                         _faster_whisper_source(model_name), device=try_device, compute_type=try_compute,
@@ -3488,7 +3679,7 @@ class VoiceListener(threading.Thread):
                 try:
                     cpu_mode = self._whisper_device == "cpu"
                     rng = np.random.default_rng(0)
-                    warmup_audio = rng.standard_normal(self._samplerate).astype(np.float32) * 0.01
+                    warmup_audio = rng.standard_normal(16000).astype(np.float32) * 0.01
                     try:
                         segments_iter, _ = self.model.transcribe(
                             warmup_audio,
@@ -3506,14 +3697,14 @@ class VoiceListener(threading.Thread):
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
 
         emit_desktop_event(DesktopEvent.WHISPER_READY)
-        # Wait for LLM probes before announcing "Listening!". A single
-        # 60s budget is shared across
-        # all warmup threads so a slow/down Ollama can't block us from
-        # listening — we'll just pay the cold-load cost on demand.
+        # A cloud reply needs no local chat model. Give the parallel
+        # probes a short grace period there and let them finish off-path.
         warmup_threads = getattr(self, "_llm_warmup_threads", [])
         if warmup_threads:
-            budget = 60.0
-            deadline = getattr(self, "_llm_warmup_started_at", time.time()) + budget
+            if reply_modes.active_mode() in reply_modes.CLOUD_MODES:
+                deadline = time.time() + .25
+            else:
+                deadline = getattr(self, "_llm_warmup_started_at", time.time()) + 60.
             for t in warmup_threads:
                 remaining = max(0.0, deadline - time.time())
                 t.join(timeout=remaining)
@@ -3522,7 +3713,7 @@ class VoiceListener(threading.Thread):
             self._report_llm_warmup()
 
             if still_warming:
-                debug_log("LLM warmup still running after 60s — continuing without", "voice")
+                debug_log("LLM warmup still running, continuing without waiting", "voice")
                 print("     ⏳ Some model probes are still running; continuing startup.", flush=True)
 
         # Audio parameters
@@ -3751,6 +3942,11 @@ class VoiceListener(threading.Thread):
         for frame in self._audio_frames(item):
             # VAD decision
             is_voice = self._is_speech_frame(frame, captured_at=frame_timestamp)
+            if is_voice and frame_timestamp < self._background_until:
+                if self._recent_audio_energy[-1] < self._background_level:
+                    is_voice = False
+                else:
+                    self._background_until = 0.
             self._speech_frames_seen += int(is_voice)
             if is_voice:
                 self._last_voice_frame_time = frame_timestamp
@@ -3776,6 +3972,9 @@ class VoiceListener(threading.Thread):
                     if self._live_decoder is not None:
                         from .rolling import begin
                         self._rolling = begin(self)
+                    if getattr(self.cfg, "speech_detector", None) == "auto" and self._vad is not None:
+                        from .turn_end import StableSpeech
+                        self._stability = StableSpeech(frame_timestamp, self.state_manager.voice_collect_seconds)
 
                 if self._pre_roll:
                     self._utterance_frames.extend(self._pre_roll)
@@ -3823,14 +4022,71 @@ class VoiceListener(threading.Thread):
                             self._pre_roll.popleft()
                     self._finalize_utterance(end_time=frame_timestamp)
 
+            if self.is_speech_active and self._stability and self._recent_audio_energy:
+                if self._stability.observe(self._recent_audio_energy[-1], frame_timestamp) and is_voice:
+                    self._probe_endpoint(frame_timestamp)
             self._barge_in_tick(is_voice)
 
             # Check for query timeouts
             self._check_query_timeout()
 
+    def _can_probe(self) -> bool:
+        from ..autopilot import session
+        from ..tools.confirmation import get_confirmation_store
+
+        return (not self._reply_active() and self._judging is None and not session.active()
+                and not get_confirmation_store().has_pending_voice()
+                and self.echo_detector._tts_start_time < self._utterance_onset_time
+                and (not self.echo_detector._last_tts_finish_time or self._utterance_onset_time >=
+                     self.echo_detector._last_tts_finish_time + self.echo_detector.echo_tolerance))
+
+    def _probe_endpoint(self, captured: float) -> None:
+        """Submit at most one snapshot to the ordinary serial Whisper worker."""
+        if (self._transcription_jobs_q.unfinished_tasks or not self._transcription_results_q.empty()
+                or self._capture_backlog_pending() or not self._can_probe()):
+            return
+        # Leave pre-roll before the foreground voice. A distant conversation may
+        # already have held the detector open for seconds before the wake word.
+        frames = np.asarray(self._utterance_frames)
+        levels = np.sqrt(np.mean(frames * frames, axis=1))
+        foreground = np.flatnonzero(levels >= self._stability.peak * .45)
+        start = max(0, int(foreground[0]) - max(self._pre_roll_max_frames, 400 // self._frame_ms)) if foreground.size else 0
+        audio = _resample(frames[start:].ravel(), self._stream_samplerate, 16000)
+        self._transcription_jobs_q.put_nowait(_TranscriptionJob(
+            audio, self.echo_detector._utterance_start_time, captured, self._stability.last_loud,
+            self._calculate_audio_energy(self._utterance_frames[-10:]), self._dictation_generation,
+            False, self.echo_detector._tts_start_time, self._utterance_onset_time, probe=True))
+        self._stability.submitted(captured)
+
+    def _stable_endpoint(self, result: _TranscriptionResult) -> bool:
+        check = self._stability
+        if (not check or not self.is_speech_active or check.onset != result.voice_onset_time
+                or not self._can_probe()):
+            return False
+        names = [self.cfg.wake_word, *self.cfg.wake_aliases]
+        words = tuple(_words(result.text))
+        if (result.speaker_verdict is Verdict.OTHER or not _words(_leading_request(result.text, names))
+                or result.low_confidence_events or self._capture_backlog_pending()):
+            words = ()
+        if not check.stable(words, result.end_time):
+            return False
+        debug_log("foreground speech stable over the collection pause", "voice")
+        self._background_level = check.peak * .45
+        self._background_until = time.time() + 1.
+        self._pre_roll.extend(self._utterance_frames[-self._pre_roll_max_frames:])
+        self._stability = None
+        self._utterance_frames = []
+        self.is_speech_active = False
+        self._silence_frames = 0
+        self._last_voice_frame_time = check.last_loud
+        if self._silero:
+            self._silero.reset()
+        return True
+
     def _finalize_utterance(self, end_time: Optional[float] = None) -> None:
         """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
         rolling, self._rolling = self._rolling, None
+        self._stability = None
         if self._silero is not None:
             self._silero.reset()
         self._barge_in_voiced_frames = 0
@@ -3881,11 +4137,11 @@ class VoiceListener(threading.Thread):
 
         # Resample to Whisper's expected rate if the stream ran at a different rate
         stream_rate = getattr(self, "_stream_samplerate", self._samplerate)
-        if stream_rate != self._samplerate:
-            audio = _resample(audio, stream_rate, self._samplerate)
+        if stream_rate != 16000:
+            audio = _resample(audio, stream_rate, 16000)
 
         # Filter short audio
-        audio_duration = len(audio) / self._samplerate
+        audio_duration = len(audio) / 16000
         min_duration = getattr(self.cfg, "whisper_min_audio_duration", 0.3)
         if audio_duration < min_duration:
             debug_log(f"audio too short ({audio_duration:.2f}s < {min_duration}s), ignoring", "voice")

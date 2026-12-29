@@ -112,9 +112,9 @@ converted model directory.
 
 #### Speech detection
 
-If background noise makes Jarvis wait after you finish speaking, try **Silero** in **Settings → Advanced → Speech recognition → Speech Detector** and restart Jarvis. Leave **Speech Detection** on. In JSON, set `"speech_detector": "silero"`. The default is `"webrtc"`.
+Choose **Settings → Advanced → Speech recognition → Speech Detector** and restart Jarvis. **Automatic** (`"speech_detector": "auto"`, the default) uses the included Silero model offline. When background speech continues, it also checks whether the words of a request beginning with the wake word have stopped changing. Existing WebRTC or Silero choices stay selected.
 
-Silero downloads a verified 2.2 MB model on first use and runs offline on the CPU. Audio stays on your PC. WebRTC keeps listening during setup and takes over whenever Silero is unavailable. **Noise Filtering** adjusts WebRTC. Switching **Speech Detection** off uses **Minimum Speech Loudness** alone. Neither detector changes the configured pause before Jarvis replies.
+The separate **Silero** choice downloads a verified 2.2 MB model on first use and runs offline on the CPU. Audio stays on your PC. WebRTC keeps listening during setup and takes over whenever Silero is unavailable. **Noise Filtering** adjusts WebRTC. Switching **Speech Detection** off uses **Minimum Speech Loudness** alone. Automatic respects the configured collection pause. Jarvis shows a waiting message after about 2.5 seconds and can speak one update after seven seconds.
 
 #### GPU Acceleration (Windows)
 If you have an NVIDIA GPU, Jarvis can use CUDA for much faster speech recognition. The Windows installer offers an optional CUDA download during setup. For development:
@@ -741,7 +741,7 @@ Get API key at [composio.dev](https://composio.dev)
 
 ## Troubleshooting
 
-**Warmup passes but intent detection times out?** Warmup checks model loading with a small request, not a full intent decision. Intent detection has its own `intent_judge_timeout_sec` (6 seconds by default), separate from chat. A timeout does not necessarily mean your server is offline; the log shows the configured limit.
+**Warmup passes but intent detection times out?** Warmup checks model loading with a small request, not a full intent decision. Intent detection has its own `intent_judge_timeout_sec` (6 seconds by default), separate from chat. For a clear request starting with the wake name, Jarvis waits up to 350 ms for this check and can use the words you said if the model is slow or missing. Stop, playback, follow-ups and Autopilot keep the ordinary deadline.
 
 **Model downloads look paused?** Open **Help > Logs** from the tray. The download card shows real transferred bytes, percentage, speed and estimated time remaining when available, without flooding the activity timeline. If updates pause, it shows how long it has been waiting. Whisper's first download can be large; loading and warming up are shown separately after its files are ready.
 

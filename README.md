@@ -231,7 +231,7 @@ Save the file as UTF-8, with or without a byte order mark. If Jarvis cannot read
 
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
-If background noise delays replies, try [Silero speech detection](docs/CONFIGURATION.md#speech-detection). It runs locally after a one-off 2.2 MB download. WebRTC is the default and takes over if Silero is unavailable.
+[Automatic speech detection](docs/CONFIGURATION.md#speech-detection) uses the included Silero model offline to hear when you finish speaking in noise. Jarvis shows what a slow reply is waiting for and speaks a short update during a longer wait. See [PC voice timings](docs/VOICE_LATENCY.md) to measure a request without using your microphone.
 
 Ollama inference uses a stable context window (`llm_num_ctx`, default 8192) and keeps models loaded for `llm_keep_alive` after each request (default 30 minutes, 1 minute in Low Power Mode). Routing (8 s) and chat (45 s) have separate timeout settings from tool execution (300 s); explicit overrides are honoured.
 

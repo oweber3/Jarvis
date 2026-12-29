@@ -699,11 +699,13 @@ def test_speech_detector_choice_round_trips_in_advanced_speech_recognition(setti
     field = next(f for f in FIELD_METADATA if f.key == "speech_detector")
     assert field.advanced and field.section == "Speech recognition"
     combo = win._widgets[field.key]
-    assert combo.currentData() == "webrtc"
+    assert combo.currentData() == "auto"
     _choose(combo, "silero")
     assert load_settings().speech_detector == "silero"
     reopened, cfg, _ = settings_on(json.loads(cfg.read_text()))
     _choose(reopened._widgets[field.key], "webrtc")
+    assert load_settings().speech_detector == "webrtc"
+    _choose(reopened._widgets[field.key], "auto")
     assert field.key not in json.loads(cfg.read_text())
 
 
