@@ -1228,7 +1228,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         if guide is not None and guide.active:
             wait_for_approval()
         guided = (guide.instruct(redacted, language, current_cancel(), typed=origin == "chat",
-                                 guide_only=guidance_only)
+                                 guide_only=guidance_only, own_words=own_words)
                   if guide is not None else None)
         if guided is not None:
             check_cancelled()

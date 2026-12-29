@@ -29,6 +29,7 @@ _CONSOLES = frozenset({"cmd", "conhost", "openconsole", "windowsterminal", "wt",
                        "powershell_ise", "wsl", "wslhost", "bash", "mintty", "alacritty", "wezterm-gui", "kitty",
                        "tabby", "hyper", "putty", "python", "pythonw", "py", "node", "regedit", "mmc", "wscript",
                        "cscript"})
+_SYSTEM_SEARCH = frozenset({"searchhost", "searchapp", "startmenuexperiencehost", "searchui"})
 _BROWSERS = frozenset({"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "helium",
                        "zen", "librewolf", "waterfox"})
 _PRESSABLE = frozenset({"button", "splitbutton", "hyperlink", "menuitem", "checkbox", "radiobutton", "tabitem",
@@ -36,7 +37,8 @@ _PRESSABLE = frozenset({"button", "splitbutton", "hyperlink", "menuitem", "check
 _ROWS = frozenset({"listitem", "treeitem", "dataitem"})
 _FIELDS = frozenset({"edit", "combobox", "document", "spinner"})
 _BUTTONS = frozenset({"button", "splitbutton", "hyperlink", "menuitem"})
-_HARMLESS_UNNAMED = frozenset({"edit", "combobox", "slider", "scrollbar", "spinner", "tab", "titlebar"})
+_CAPTIONS = {"window", "document", "pane", "group"}
+_ACTIVATORS = _BUTTONS | _ROWS | {"checkbox", "radiobutton", "tabitem", "headeritem"}
 _PROGRAM_ENDINGS = (".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".reg", ".com", ".lnk")
 _WEB_ROOT = "RootWebArea"
 _RUN_DIALOG_CLASS = "#32770"
@@ -83,6 +85,7 @@ class Judgement:
     hit: Any = None
     destination: Any = None
     proposed: Optional[Act] = None
+    contextual: bool = False     # a general acceptance depends on what the dialog offers
 
 
 class Hands:
@@ -191,6 +194,39 @@ class _DispatchGuard:
         return self.cancel is not None and self.cancel.is_set()
 
 
+def _receivers(hit: Any) -> tuple:
+    """The target and containers that may themselves be pressed, excluding captions and titles."""
+    return (hit.chain[0], *(e for e in hit.chain[1:] if e.kind in _ACTIVATORS))
+
+
+def unidentified(hit: Any) -> bool:
+    return not hit.complete or any(not e.name.strip() for e in _receivers(hit))
+
+
+def _terminal(hit: Any) -> bool:
+    from ..tools.builtin.windows.ui_control import is_console
+    if _stem(hit.process) in _CONSOLES:
+        return True
+    for index, element in enumerate(hit.chain):
+        if is_console(element.automation_id) or is_console(element.class_name):
+            return True
+        # Web pages and windows can be titled after the subject being researched.
+        if index < 3 and element.kind not in ("window", "document") and is_console(element.name):
+            return True
+    return False
+
+
+def _search_field(hit: Any) -> bool:
+    from ..tools.builtin.windows.ui_control import is_search_field
+    field = hit.chain[0]
+    if (not hit.complete or _stem(hit.process) in _SYSTEM_SEARCH or field.kind not in ("edit", "combobox")
+            or any(e.kind in _ACTIVATORS for e in hit.chain[1:])):
+        return False
+    return (is_search_field(field.name) or field.automation_id == "SearchEditBox"
+            or (_stem(hit.process) in _BROWSERS and not field.in_document
+                and field.automation_id in ("addressEditBox", "urlbar-input")))
+
+
 def _runs_program(names: Any) -> str:
     """The first name that is a program file's."""
     return next((n for n in names if n.strip().casefold().endswith(_PROGRAM_ENDINGS)), "")
@@ -249,11 +285,8 @@ class Executor:
             return Judgement(DENY, reason="That is a password field, so you have to fill it in yourself.")
         if process == "explorer" and self.hands.window_class(hit.hwnd) == _RUN_DIALOG_CLASS:
             return Judgement(DENY, reason="I do not operate the Run box.")
-        if act.kind in ("type", "key", "drag", "right"):
-            from ..tools.builtin.windows.ui_control import is_console
-            labels = (label for e in hit.chain for label in (e.name, e.automation_id, e.class_name) if label)
-            if process in _CONSOLES or any(is_console(label) for label in labels):
-                return Judgement(DENY, reason="I do not type into terminals or script consoles.")
+        if act.kind in ("type", "key", "drag", "right") and _terminal(hit):
+            return Judgement(DENY, reason="I do not type into terminals or script consoles.")
         if not all(e.enabled for e in hit.chain):
             raise Changed()
         return None
@@ -306,10 +339,12 @@ class Executor:
         """An inner label, a model target and a parent can only add to one another's risk."""
         from ..tools.builtin.windows.ui_control import autopilot_risk, is_generic_accept
         receiver = hit.chain[0]
-        names = [e.name for e in hit.chain if e.name]
-        if act.target and act.target.name:
+        names = [e.name for e in _receivers(hit) if e.name and e.kind not in _CAPTIONS]
+        if act.target and act.target.name and act.target.kind not in _CAPTIONS:
             names.append(act.target.name)
-        if any(is_generic_accept(name) for name in names):
+        generic = any(is_generic_accept(name) for name in names)
+        if generic:
+            names.extend(e.name for e in hit.chain[1:] if e.name)
             names.extend(observation.texts)
             names.extend(t.name for t in observation.targets)
         risks = [(autopilot_risk(name), name) for name in names]
@@ -317,23 +352,19 @@ class Executor:
             for risk, name in risks:
                 if risk == effect:
                     return Judgement(tier, f'{verb} "{_clip(receiver.name or name)}"{where}'
-                                     + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""))
-        if act.kind == "type":
-            if receiver.kind == "document" and not _native_document(hit):
-                return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}')
-            return Judgement(SAFE)
-        if not hit.complete or (not receiver.name and receiver.kind not in _HARMLESS_UNNAMED):
-            return Judgement(CONFIRM, f"{verb} something I cannot identify{where}")
+                                     + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""),
+                                     contextual=generic)
         program = _runs_program(names)
-        if act.kind == "double" or program or receiver.kind in _ROWS:
-            return Judgement(CONFIRM, f'{verb} "{_clip(program or receiver.name)}"{where}')
-        for parent in hit.chain[1:]:
-            if parent.kind in _BUTTONS and autopilot_risk(parent.name) != "routine":
-                return Judgement(CONFIRM, f'{verb} "{_clip(parent.name or receiver.name)}"{where}')
-        if _field(hit) is not None:
+        if program:
+            return Judgement(CONFIRM, f'{verb} "{_clip(program)}"{where}')
+        # The edit itself can lack a label. Its focusing click may still press an unnamed parent.
+        if act.kind == "type" and (not act.point or all(e.name.strip() for e in _receivers(hit)[1:])):
             return Judgement(SAFE)
-        if (receiver.kind not in {"checkbox", "radiobutton", "tabitem", "scrollbar", "slider"}
-                and autopilot_risk(receiver.name) != "routine"):
+        if act.kind == "key" and _search_field(hit):
+            return Judgement(SAFE)
+        if unidentified(hit):
+            return Judgement(CONFIRM, f"{verb} something I cannot identify{where}")
+        if act.kind == "double":
             return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}')
         return Judgement(SAFE)
 
@@ -352,7 +383,10 @@ class Executor:
             risk = self._activation(act, observation, hit, verb + " on", where)
             if risk.tier != SAFE:
                 return risk
-            if plain == {"space"} or plain == {"enter"} and (focus.kind in _BUTTONS or _native_document(hit)):
+            if "enter" in keys and _stem(hit.process) in _SYSTEM_SEARCH:
+                return Judgement(CONFIRM, verb + where)
+            if plain == {"space"} or plain == {"enter"} and (
+                    focus.kind in _BUTTONS or _native_document(hit) or _search_field(hit)):
                 return Judgement(SAFE)
             return Judgement(CONFIRM, verb + where)
         single = next(iter(plain)) if len(plain) == 1 else ""

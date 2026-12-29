@@ -4,7 +4,7 @@ Jarvis works from the front window and stays local by default. The most useful c
 
 ## Measurements
 
-The reference is `4792a2a` with the evaluation alone from `cc09dda`. The last 68-case model run used `c6a9047`. Control gained further checks in the executor and the safety path through `62fac14`, outside the model harness. The Codex runs used GPT-6.1 Terra at low effort, standard tier, with invented screen data. Both reference runs gave the same scores. Three runs of the improved planner, including the runs before parser and redaction hardening, also agreed. Higher is better except for the elapsed time.
+The reference is `4792a2a` with the evaluation alone from `cc09dda`. The 68-case model run reported in this table used `c6a9047`. Control gained further checks in the executor and the safety path through `62fac14`, outside the model harness. The Codex runs used GPT-6.1 Terra at low effort, standard tier, with invented screen data. Both reference runs gave the same scores. Three runs of the improved planner, including the runs before parser and redaction hardening, also agreed. Higher is better except for the elapsed time.
 
 | Measure | Reference | Candidate |
 |---|---:|---:|
@@ -39,7 +39,13 @@ Earlier project results on the 24 Control cases reported 24 correct for Terra an
 
 All 16 offline transition cases and the isolated native UI Automation fixture passed after the safety changes. Across five runs with a simulated 120 ms load, the next decision took 0.199 to 0.221 s, with a median of 0.204 s. This measures the wait loop alone. An approval, another target lookup or a new decision after a focus change can add time on a real desktop.
 
-The planner instructions and schema are unchanged. Target names are now scrubbed together before adding positions and ids. All 37 synthetic screen descriptions checked against `3dab64b` matched byte for byte. The provider scores above remain historical. A proposed batch can now stop for a change of target hierarchy, focus or layout, and every launch and unidentified click needs its own approval. The [safety tests](../tests/test_autopilot_safety.py) exercise those rules with fake input and providers.
+The planner instructions and schema are unchanged. Target names are now scrubbed together before adding positions and ids. All 37 synthetic screen descriptions checked against `3dab64b` matched byte for byte. A proposed batch stops for a change of target hierarchy, focus or layout. A launch the user did not name and each unidentified click need their own approval. The [safety tests](../tests/test_autopilot_safety.py) exercise those rules with fake input and providers.
+
+### Routine controls and batching
+
+On the five-control synthetic form, the first safety revision (`981504e`) took six planner calls. With the same UI Automation focus, three value replacements and two checkbox changes now take two calls, one to plan and one to verify. A moved focus or unexpected change still requires another decision. This test uses scripted plans and pattern actions. It does not measure keyboard entry across a live form.
+
+All 21 offline transitions and the isolated UI Automation fixture passed. With the same simulated 120 ms load, five runs took 0.225 to 0.233 s to reach the next decision, with a median of 0.228 s. The Codex check used the same Terra model and settings as the table above, with invented screens. The initial invocation passed 62 cases. The first Control position fixture failed to start Codex before it could run six cases. Running just those six gave six passes, for 21 workflow, 24 Control and 23 Guide cases answered successfully. These are planning decisions. The execution and approval checks are offline.
 
 ### Reproduction
 

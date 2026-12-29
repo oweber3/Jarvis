@@ -64,6 +64,7 @@ class VisibleControls:
     protected: Tuple[Rect, ...] = ()   # where password fields are, to be hidden from any picture
     complete: bool = True              # the whole tree was read, so ``protected`` misses none
     text_rects: Tuple[Rect, ...] = ()  # in the same order as texts
+    dialogs: tuple[tuple[str, Rect], ...] = ()  # nested windows, for local change detection only
 
 
 def _clip(value: object, limit: int) -> str:
@@ -79,6 +80,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     complete = not root.cut
     controls: List[Control] = []
     texts: dict[str, Rect] = {}
+    dialogs = []
     stack = list(reversed(root.children))
     while stack:
         node = stack.pop()
@@ -92,6 +94,8 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
         if node.offscreen or right <= left or bottom <= top or not (
                 window[0] <= cx < window[2] and window[1] <= cy < window[3]):
             continue
+        if node.kind == 'window':
+            dialogs.append((node.automation_id, node.rect))
         if node.kind == 'text':
             text = _clip(node.name, MAX_TEXT)
             if text and text not in texts and len(texts) < MAX_TEXTS:
@@ -104,7 +108,8 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
             controls.append(Control(node.kind, name, node.rect, node.enabled, node.state))
     names = {control.name for control in controls}
     labels = tuple(text for text in texts if text not in names)
-    return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels))
+    return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels),
+                           tuple(dialogs))
 
 
 def _get(element, prop: str, default=None):

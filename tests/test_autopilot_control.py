@@ -187,11 +187,11 @@ def test_what_the_model_or_the_screen_calls_a_control_does_not_make_it_safe():
     assert judge(pointed, element("text", "Next"), element("button", "Delete account")).tier != "SAFE"
     assert judge(pointed, element("pane")).tier == "CONFIRM_VOICE", "it cannot be identified"
     assert judge(click("", "button"), element("button", "")).tier == "CONFIRM_VOICE"
-    assert judge(click("", "edit"), element("edit", "")).tier == "SAFE"
+    assert judge(click("", "edit"), element("edit", "")).tier == "CONFIRM_VOICE"
 
 
 def test_a_general_yes_is_as_risky_as_what_the_window_offers():
-    assert judge(click("OK"), element("button", "OK")).tier != "SAFE"
+    assert judge(click("OK"), element("button", "OK")).tier == "SAFE"
     assert judge(click("OK"), element("button", "OK"), texts=("Delete 12 files permanently?",)).tier != "SAFE"
 
 
@@ -217,7 +217,7 @@ def test_the_run_box_and_password_fields_are_refused():
 
 
 @pytest.mark.parametrize("chain,window,tier", [
-    ((element("edit", "Address and search bar"),), dict(process="chrome.exe"), "CONFIRM_VOICE"),
+    ((element("edit", "Address and search bar"),), dict(process="chrome.exe"), "SAFE"),
     ((element("document", "Text editor"),), {}, "SAFE"),
     ((element("edit", "Message", web=True), element("document", "Chat", web=True, ident="RootWebArea")),
      dict(process="chrome.exe"), "CONFIRM_VOICE"),
@@ -227,8 +227,7 @@ def test_the_run_box_and_password_fields_are_refused():
     ids=["address bar", "text editor", "web chat", "web mail", "chat app"])
 def test_enter_is_asked_about_where_it_can_send_something(chain, window, tier):
     assert judge(Act("key", text="enter"), *chain, **window).tier == tier
-    assert judge(Act("type", text="hello"), *chain, **window).tier == (
-        "CONFIRM_VOICE" if chain[0].kind == "document" and chain[0].in_document else "SAFE")
+    assert judge(Act("type", text="hello"), *chain, **window).tier == "SAFE"
 
 
 @pytest.mark.parametrize("chord,tier", [("ctrl+s", "SAFE"), ("tab", "SAFE"), ("ctrl+t", "SAFE"),
@@ -428,10 +427,11 @@ class Screen:
 
     def glance(self, *, picture=False, cancel=None):
         # The test editor has a latching Save button. Each successful click visibly changes its state.
+        from PIL import Image
         state = "on" if self.follows and len(self.hands.done) % 2 else "off"
         button = self.targets[0]
         return Glance(self.hwnd, WINDOW, frozenset({(button.kind, button.name, button.rect, state)}),
-                      (str(self.version),))
+                      (str(self.version),), Image.new("L", (240, 180)) if picture else None)
 
     def locked(self):
         return self.is_locked
@@ -445,7 +445,8 @@ class Planner:
         return level
 
     def act(self, brain, instruction, observation, *, language, history, can_look, cancel):
-        self.asked.append(SimpleNamespace(instruction=instruction, history=history, captured=observation.captured))
+        self.asked.append(SimpleNamespace(instruction=instruction, history=history, captured=observation.captured,
+                                          targets=observation.targets))
         step = self.steps.pop(0)
         return step() if callable(step) else step
 
@@ -459,13 +460,15 @@ def rig(monkeypatch, mock_config):
     cfg = mock_config
     cfg.autopilot_input_enabled, cfg.autopilot_resume_ms = True, 50
     cfg.autopilot_idle_minutes, cfg.autopilot_max_steps, cfg.autopilot_brain = 5, 25, "local"
-    monkeypatch.setattr("jarvis.tools.builtin.windows.desktop_control._catalogue_entry", lambda *_: None)
+    from jarvis.platform.windows.apps import Application
+    monkeypatch.setattr("jarvis.tools.builtin.windows.desktop_control._catalogue_entry",
+                        lambda name, cfg: Application(name, name + ".exe"))
     r = SimpleNamespace(cfg=cfg, hands=Hands(), planner=Planner(), overlay=Overlay(), said=[], opened=[])
     r.screen = Screen(r.hands)
 
     def run_tool(name, args, task, ref):
         if name != loops.ACTION_TOOL:
-            r.opened.append((name, args["target"]))
+            r.opened.append((name, args["url" if name == "openWebsite" else "target"]))
             r.screen.version += 1
             return ToolExecutionResult(True, "")
         return run_tool_with_retries(None, cfg, name, args, "", "", "", 1, language=task.language, quiet=task.typed,
@@ -539,6 +542,73 @@ class TestTransitions:
         assert rig.service.instruct("Save this") == ""
         wait(lambda: rig.said)
         assert rig.said == ["The document is read only."] and rig.hands.done == [("click", "Save")]
+
+    def test_three_fields_and_two_checkboxes_need_one_plan_and_one_verification(self, rig, surface):
+        rig.cfg.autopilot_input_enabled = False  # Value and Toggle leave the focus in place.
+        fields = ("Name", "City", "Team", "Email alerts", "Weekly digest")
+        values = ("Ada", "London", "Research")
+        surface.controls_now = tuple(Control("edit" if i < 3 else "checkbox", name, (10, 30*i, 60, 30*i+20),
+                                             state="" if i < 3 else "off") for i, name in enumerate(fields))
+
+        def at(x, y):
+            c = surface.controls_now[y // 30]
+            return hit(replace(element(c.kind, c.name), rect=c.rect, state=c.state))
+
+        def perform(x, y, expected, kind, name, action, text, stop):
+            assert not stop.is_set()
+            index = y // 30
+            rig.hands.done.append((name, text))
+            controls = list(surface.controls_now)
+            controls[index] = replace(controls[index], state=text if index < 3 else "on")
+            surface.controls_now = tuple(controls)
+            return "done"
+
+        def remaining():
+            todo = []
+            for i, t in enumerate(rig.planner.asked[-1].targets):
+                if i >= len(rig.hands.done):
+                    todo.append(Act("type" if i < 3 else "click", (35, 30*i+10), t,
+                                    values[i] if i < 3 else "", clear=i < 3))
+            return act(*todo) if todo else Step("done", "Finished.")
+
+        original_glance = rig.screen.glance
+        pictures_after = []
+
+        def glance(*, picture=False, cancel=None):
+            if picture:
+                pictures_after.append(len(rig.hands.done))
+            return original_glance(picture=picture, cancel=cancel)
+
+        rig.screen.glance = glance
+        rig.hands.hit, rig.hands.act = at, perform
+        rig.hands.focused = lambda: at(35, 10)  # editing its value leaves this field focused
+        rig.planner.steps = [remaining] * 6
+        rig.service.instruct("Fill in the form and select both options")
+        wait(lambda: rig.said)
+        assert rig.hands.done == list(zip(fields, (*values, None, None)))
+        assert len(rig.planner.asked) == 2
+        assert set(pictures_after) == {0, 5}  # no extra picture for each ordinary field
+
+    @pytest.mark.parametrize("change", ["new control", "text", "focus", "other state"])
+    def test_a_batch_stops_for_unexpected_changes(self, rig, surface, change):
+        other = Control("checkbox", "Sync", (70, 10, 140, 30), state="off")
+        surface.controls_now += (other,)
+
+        def change_screen():
+            if change == "new control":
+                surface.controls_now += (Control("button", "OK", (100, 50, 180, 80)),)
+            elif change == "text":
+                surface.texts = ("Delete this?",)
+            elif change == "focus":
+                rig.hands.focus = hit(element("button", "OK"))
+            else:
+                surface.controls_now = (surface.controls_now[0], replace(other, state="on"))
+
+        rig.hands.during = change_screen
+        rig.planner.steps = [act(click(), click()), Step("done", "Finished.")]
+        rig.service.instruct("Save twice")
+        wait(lambda: rig.said)
+        assert rig.hands.done == [("click", "Save")]
 
     def test_a_visible_toggle_is_verified_without_an_extra_model_round(self, rig, surface):
         surface.controls_now = (Control("checkbox", "Wrap", (10, 10, 60, 30), state="off"),)
@@ -665,10 +735,7 @@ class TestTransitions:
         run = rig.service.loop._run_tool
         rig.service.loop._run_tool = launch
         rig.planner.steps = [act(Act("app", text="Editor"))] * 2
-        assert "Editor" in rig.service.instruct("Open Editor")
-        store = get_confirmation_store()
-        store.handle_voice_response("yes")
-        assert store.run_approved(store.claim_approved()).outcome_unknown
+        assert rig.service.instruct("Open Editor") == OUTCOME_UNKNOWN_REPLY
         assert launched == ["appControl"] and len(rig.planner.asked) == 1
 
 
@@ -743,11 +810,7 @@ def test_a_picture_is_taken_when_the_model_wants_one(rig):
 
 def test_an_app_is_opened_by_its_tool_and_the_work_goes_on_in_it(rig):
     rig.planner.steps = [act(Act("app", text="Notepad")), Step("done", "It is open.")]
-    assert "Notepad" in rig.service.instruct("open notepad")
-    assert not rig.opened
-    store = get_confirmation_store()
-    store.handle_voice_response("yes")
-    assert store.run_approved(store.claim_approved()).success
+    rig.service.instruct("open notepad")
     wait(lambda: rig.said)
     assert rig.opened == [("appControl", "Notepad")] and rig.hands.done == []
 

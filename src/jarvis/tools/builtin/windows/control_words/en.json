@@ -16,15 +16,11 @@
   ],
   "autopilot_dialog": [
     "delete all", "delete selected", "delete the selected", "delete permanently", "empty recycle bin",
-    "remove all", "erase all", "wipe", "format", "delete files", "delete folders",
+    "remove all", "erase all", "wipe disk", "wipe drive", "wipe all", "delete files", "delete folders",
     "system32", "syswow64", "program files", "system volume information"
   ],
   "autopilot_console": [
     "terminal", "console", "command prompt", "powershell", "shell", "script editor", "terminalcontrol", "xterm"
-  ],
-  "autopilot_routine": [
-    "save", "bold", "italic", "underline", "wrap", "edit", "back", "next", "previous",
-    "cancel", "help", "view", "zoom in", "zoom out", "search", "find", "filter"
   ],
   "search_fields": [
     "search", "find", "look up", "filter", "address bar"

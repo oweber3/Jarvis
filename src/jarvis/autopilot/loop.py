@@ -7,10 +7,12 @@ needs a confirmation waits for it, and is done once. See ``autopilot.spec.md``, 
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
+import unicodedata
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, List, Optional, Tuple
 
 from ..debug import debug_log
@@ -18,7 +20,7 @@ from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
 from ..tools.types import OUTCOME_UNKNOWN_REPLY
 from .brains import BrainError
-from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, Act, CannotAct, Changed, Judgement
+from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, Act, CannotAct, Changed, Judgement, unidentified
 from .observer import CannotLook, Glance, Observation, changed_share
 from .planner import Step, told
 
@@ -63,6 +65,7 @@ class _Pending:
     before: Glance
     batch_hits: dict = field(default_factory=dict)
     judgement: Optional[Judgement] = None
+    focus: Any = None           # before asking, never the approval dialog
     problem: Optional[Exception] = None
     done: Optional[str] = None
     running: bool = False
@@ -91,6 +94,69 @@ def _seems_changed(before: Optional[Glance], after: Optional[Glance]) -> bool:
             and changed_share(before.thumb, after.thumb) > _VISIBLE_SHARE)
 
 
+def _named_launch(act: Act, target: Any, task: Any) -> bool:
+    """Only the user's own words can name the resolved app or exact site host."""
+    if not task.own_words:
+        return False
+    words = unicodedata.normalize("NFKC", task.instruction).casefold()
+    if act.kind == APP:
+        name = unicodedata.normalize("NFKC", getattr(target, "name", "")).casefold()
+        tokens = re.findall(r"\w+", words)
+        wanted = re.findall(r"\w+", name)
+        return bool(wanted) and any(tokens[i:i + len(wanted)] == wanted for i in range(len(tokens)))
+    from urllib.parse import urlsplit
+
+    from ..platform.windows.websites import normalise_url
+    try:
+        host = urlsplit(normalise_url(act.text)).hostname
+    except ValueError:
+        return False
+    # A longer domain, a quoted URL's path and an email address do not name this host.
+    return bool(host and re.search(r"(?<![\w.@/-])(?:https?://)?" + re.escape(host.casefold())
+                                   + r"(?![\w@-]|\.[\w-])", words))
+
+
+_CLICK_CHANGES = {("off", "on"), ("on", "off"), ("collapsed", "expanded"), ("expanded", "collapsed"),
+                  ("", "selected")}
+
+
+def _expected_effect(previous: Act, old: tuple, new: tuple) -> bool:
+    """A toggle or edit may change the control it used, in place."""
+    target = previous.target
+    if target is None or not target.id.startswith("e"):
+        return False
+    kind, name, rect, state = old
+    new_kind, new_name, new_rect, new_state = new
+    if (kind, name, rect) != (target.kind, target.name, target.rect) or (kind, rect) != (new_kind, new_rect):
+        return False
+    if previous.kind == "type":
+        return ((name == new_name and new_state == previous.text and "disabled" not in new_state)
+                or (new_name == previous.text and state == new_state))
+    return previous.kind == "click" and name == new_name and (state, new_state) in _CLICK_CHANGES
+
+
+def _expected_change(before: Glance, after: Glance | None, previous: Act) -> bool:
+    if after is None or not before.same_place(after) or before.texts != after.texts:
+        return False
+    if before.controls == after.controls:
+        return True
+    lost, gained = before.controls - after.controls, after.controls - before.controls
+    return (len(lost) == len(gained) == 1
+            and _expected_effect(previous, next(iter(lost)), next(iter(gained))))
+
+
+def _same_focus(before: Any, after: Any, previous: Act) -> bool:
+    if not before or not after or not before.chain or not after.chain:
+        return False
+    if before == after:
+        return True
+    old, new = before.chain[0], after.chain[0]
+    updated = replace(old, name=new.name, state=new.state)
+    return (replace(before, chain=(updated, *before.chain[1:])) == after
+            and _expected_effect(previous, (old.kind, old.name, old.rect, old.state),
+                                 (new.kind, new.name, new.rect, new.state)))
+
+
 def _verified(step: Step, before: Glance, after: Optional[Glance]) -> bool:
     """Finish locally only for a single visible state change on the intended control."""
     if after is None or not before.same_place(after) or before.texts != after.texts or len(step.actions) != 1:
@@ -100,9 +166,7 @@ def _verified(step: Step, before: Glance, after: Optional[Glance]) -> bool:
     if act.kind != "click" or target is None or not target.id.startswith("e"):
         return False
     old, new = before.state_of(target), after.state_of(target)
-    return (len(before.controls ^ after.controls) == 2 and (old, new) in {
-        ("off", "on"), ("on", "off"), ("collapsed", "expanded"), ("expanded", "collapsed"), ("", "selected"),
-    })
+    return (len(before.controls ^ after.controls) == 2 and (old, new) in _CLICK_CHANGES)
 
 
 class ControlLoop:
@@ -289,19 +353,26 @@ class ControlLoop:
                 if point and point not in batch_hits:
                     check()
                     batch_hits[point] = hands.hit(*point)
+        current = before
         for index, act in enumerate(step.actions):
-            if index and (focus is None or focus != self._executor.hands.focused()
-                          or before != self._observer.glance(cancel=signal)):
-                work.history.append("the screen or focus changed, so the batch ended")
-                complete = False
-                break
+            if index:
+                # Only an unidentified point needs a local picture for a possible approval.
+                picture = any(unidentified(batch_hits[p]) for p in (act.point, act.end) if batch_hits.get(p))
+                next_view = self._observer.glance(picture=picture, cancel=signal)
+                next_focus = hands.focused()
+                previous = step.actions[index - 1]
+                if not _same_focus(focus, next_focus, previous) or not _expected_change(current, next_view, previous):
+                    work.history.append("the screen or focus changed, so the batch ended")
+                    complete = False
+                    break
+                current, focus = next_view, next_focus
             self._wait_for_the_user(session, check)
             if self._user_at >= looked:
                 work.history.append("the user used the mouse or keyboard, so the screen may have changed")
                 return None  # look again with their change in it
             check()
             try:
-                outcome = self._do(session, task, work, act, seen, looked, before, batch_hits)
+                outcome = self._do(session, task, work, act, seen, looked, current, batch_hits)
             except ActionOutcomeUnknown:
                 debug_log("action outcome unknown, ending the request", "autopilot")
                 return OUTCOME_UNKNOWN_REPLY
@@ -438,6 +509,8 @@ class ControlLoop:
                 for point, hit in ((act.point, judgement.hit), (act.end, judgement.destination)):
                     if point in pending.batch_hits and pending.batch_hits[point] != hit:
                         raise Changed()
+            if judgement.tier in (CONFIRM, DIALOG):
+                pending.focus = self._executor.hands.focused()
         except (Changed, CannotAct) as exc:
             pending.problem = exc
             return Judgement(DENY, reason="I could not verify the target.")
@@ -471,8 +544,10 @@ class ControlLoop:
     def _launch_judgement(self, act: Act, task: Any) -> Judgement:
         request, identity = self._launch_request(act, task)
         tier = request.tier.value
-        # The planner can read a launch instruction on screen. Only a person may authorise it.
-        return Judgement(CONFIRM if tier == SAFE else tier, f'open "{act.text}"',
+        # The planner can also read launch instructions on screen.
+        if tier == SAFE and not _named_launch(act, identity[-1], task):
+            tier = CONFIRM
+        return Judgement(tier, f'open "{act.text}"',
                          request.reason or "", proposed=act,
                          destination=identity)
 
@@ -498,6 +573,26 @@ class ControlLoop:
             raise CannotAct("I could not open that.")
         return "opened"
 
+    def _check_approval(self, pending: _Pending, signal: Any) -> None:
+        """Window and focus must return. The executor rechecks the exact live target at dispatch."""
+        judged = pending.judgement
+        points = [point for point, hit in ((pending.act.point, judged.hit), (pending.act.end, judged.destination))
+                  if point and hit and unidentified(hit)]
+        current = self._observer.glance(picture=bool(points), cancel=signal)
+        if (current is None or not pending.before.same_place(current)
+                or pending.focus is None or pending.focus != self._executor.hands.focused()):
+            raise Changed()
+        if any(not pending.before.same_picture_at(current, point) for point in points):
+            raise Changed()
+        if judged.contextual:
+            # OK also stands for the specific consequence described by the dialog.
+            from ..tools.builtin.windows.ui_control import autopilot_risk
+            def effects(view):
+                labels = (*view.texts, *(name for _, name, _, _ in view.controls))
+                return {label for label in labels if autopilot_risk(label)}
+            if effects(pending.before) != effects(current):
+                raise Changed()
+
     def perform(self, token: str) -> Tuple[bool, str]:
         """Do the action behind ``token`` once. One the user was asked about then carries the request on by itself."""
         pending = self._found(token)
@@ -519,10 +614,7 @@ class ControlLoop:
                                                   "action": act.cursor}, task)
                 check()
                 if pending.judgement.tier != SAFE:
-                    current = self._observer.glance(picture=True, cancel=signal)
-                    if (current is None or current != pending.before
-                            or (pending.before.thumb is not None and current.thumb != pending.before.thumb)):
-                        raise Changed()
+                    self._check_approval(pending, signal)
                     check()
                 if act.kind in (APP, SITE):
                     pending.done = self._launch(pending, stop)

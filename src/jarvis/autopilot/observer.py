@@ -75,6 +75,7 @@ class Glance:
     controls: FrozenSet[Tuple[str, str, Rect, str]] = frozenset()  # kind, name, rect, state
     texts: Tuple[str, ...] = ()
     thumb: Any = field(default=None, compare=False)                # a small grey picture
+    dialogs: tuple[tuple[str, Rect], ...] = ()
 
     def state_of(self, target: Target) -> Optional[str]:
         """The state at this exact place, or None when the target is missing or ambiguous."""
@@ -83,7 +84,22 @@ class Glance:
         return states[0] if len(states) == 1 else None
 
     def same_place(self, other: "Glance") -> bool:
-        return self.hwnd == other.hwnd and self.rect == other.rect
+        return self.hwnd == other.hwnd and self.rect == other.rect and self.dialogs == other.dialogs
+
+    def same_picture_at(self, other: Glance, point: tuple[int, int]) -> bool:
+        """Compare a small neighbourhood of an unidentified point in the two window thumbnails."""
+        if (self.thumb is None or other.thumb is None or self.thumb.size != other.thumb.size
+                or self.rect is None or not self.same_place(other)):
+            return False
+        left, top, right, bottom = self.rect
+        if not (left <= point[0] < right and top <= point[1] < bottom):
+            return False
+        width, height = self.thumb.size
+        x = (point[0] - left) * width // (right - left)
+        y = (point[1] - top) * height // (bottom - top)
+        radius = 12  # thumbnail pixels on either side, clipped at the window edge
+        box = max(0, x - radius), max(0, y - radius), min(width, x + radius), min(height, y + radius)
+        return changed_share(self.thumb.crop(box), other.thumb.crop(box)) < _CHANGED
 
     def same_content(self, other: "Glance") -> bool:
         if not self.same_place(other) or self.controls != other.controls or self.texts != other.texts:
@@ -327,7 +343,8 @@ class Observer:
         return Glance(
             hwnd, rect,
             frozenset((c.kind, c.name, place, _state(c)) for c in controls
-                      if (place := overlaps(c.rect, rect))), found.texts if found else (), thumb)
+                      if (place := overlaps(c.rect, rect))), found.texts if found else (), thumb,
+            found.dialogs if found else ())
 
     def locked(self) -> bool:
         try:

@@ -75,6 +75,7 @@ class _Task:
     following: bool = False                 # further steps come when the screen changes
     cancel: threading.Event = field(default_factory=threading.Event)
     reply_cancel: Any = None                # belongs to the entire instruction, including later approvals
+    own_words: bool = True                  # a model interpretation cannot authorise a launch
     typed: bool = False                     # asked in the text chat, which also gets any question
 
 
@@ -413,7 +414,7 @@ class AutopilotService:
                 self._session.task.cancel.set()
 
     def instruct(self, text: str, language: Optional[str] = None, cancel: Any = None, *,
-                 typed: bool = False, guide_only: bool = False) -> Optional[str]:
+                 typed: bool = False, guide_only: bool = False, own_words: bool = True) -> Optional[str]:
         """What to say to a request made during a session, or ``None`` when it is not about the screen (or no
         session is on), which the normal reply path then answers. Empty words mean that Control is at work and says
         how it ended later. Raises ``RequestCancelled`` when the session ends, or ``cancel`` is set, while it is
@@ -424,7 +425,8 @@ class AutopilotService:
                 return None
             self.interrupt()
             before = session.task
-            task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel)
+            task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel,
+                         own_words=own_words)
             session.task = task
             session.active_at = self._clock()
             loop = session.loop

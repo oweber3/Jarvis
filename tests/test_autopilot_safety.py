@@ -225,8 +225,8 @@ def test_site(rig, monkeypatch):
 
     rig.service.loop._run_tool = call
     rig.planner.steps = [act(Act("site", text="https://example.test")), Step("done", "done")]
-    assert "example.test" in rig.service.instruct("open https://example.test")
-    assert approve().success
+    rig.service.instruct("open https://example.test")
+    assert not get_confirmation_store().has_pending()
     wait(lambda: rig.said)
     assert rig.opened == ["https://example.test"]
 
@@ -720,9 +720,8 @@ def test_cancel_survives_the_background_handoff(rig, monkeypatch):
     assert rig.hands.done == [("click", "Save")]
 
 
-def test_an_unknown_button_and_an_ambiguous_accept_need_permission():
-    for name in ("Share elsewhere", "OK"):
-        assert judge(click(name), element("button", name)).tier != "SAFE"
+def test_an_accept_button_uses_the_surrounding_risk():
+    assert judge(click("OK"), element("button", "OK"), texts=("Uninstall this app?",)).tier == "CONFIRM_DIALOG"
 
 
 def test_chat_stop_cancels_a_background_action(rig):
@@ -804,7 +803,7 @@ def test_an_app_launch_checks_the_resolved_entry_immediately_before_start(rig, m
         None, rig.cfg, name, args, "", "", "", 1, request_ref=ref, silent=True
     )
     rig.planner.steps = [act(Act("app", text="Editor")), Step("say", "Stopped.")]
-    assert "Editor" in rig.service.instruct("open Editor")
+    assert "Editor" in rig.service.instruct("open the suggested app")
     try:
         approve()
     except RequestCancelled:
@@ -851,11 +850,8 @@ def test_terminal_name_cannot_hide_a_dialog_effect():
     assert judge(click(name), element("button", name)).tier == "CONFIRM_DIALOG"
 
 
-def test_unknown_parent_cannot_make_a_button_routine():
-    assert (
-        judge(Act("click", (35, 20)), element("text", "Next"), element("button", "Unexpected operation")).tier
-        != "SAFE"
-    )
+def test_unnamed_parent_cannot_make_a_button_routine():
+    assert judge(Act("click", (35, 20)), element("text", "Next"), element("button", "")).tier != "SAFE"
 
 
 def test_a_late_launch_worker_cannot_dispatch_after_timeout():
@@ -915,7 +911,7 @@ def test_batch_rechecks_the_other_points_even_if_the_focus_stays_put(rig):
 
 
 def test_deletion_in_a_system_location_needs_a_desktop_dialog():
-    folder = element("window", r"C:\Windows\System32")
+    folder = element("treeitem", r"C:\Windows\System32")
     assert judge(click("Delete"), element("button", "Delete"), folder).tier == "CONFIRM_DIALOG"
 
 
@@ -938,3 +934,198 @@ def test_queued_guide_only_request_cannot_escape_if_the_session_ends(rig, monkey
         may_control=False,
     )
     dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "kind, name, title, tier",
+    [
+        ("menuitem", "File", "Editor", "SAFE"),
+        ("tabitem", "Insert", "Editor", "SAFE"),
+        ("menuitem", "Format", "Editor", "SAFE"),
+        ("tabitem", "Format", "Editor", "SAFE"),
+        ("button", "New tab", "Browser", "SAFE"),
+        ("button", "Settings", "Editor", "SAFE"),
+        ("button", "Play", "Music", "SAFE"),
+        ("button", "Close", "Editor", "SAFE"),
+        ("button", "Copy", "Editor", "SAFE"),
+        ("button", "Refresh", "Browser", "SAFE"),
+        ("button", "Align left", "Editor", "SAFE"),
+        ("button", "Reply", "Mail", "SAFE"),
+        ("hyperlink", "Wikipedia", "Browser", "SAFE"),
+        ("treeitem", "Inbox", "Mail", "SAFE"),
+        ("listitem", "A song", "Playlist", "SAFE"),
+        ("button", "Bold", "Delete old files.docx - Word", "SAFE"),
+        ("button", "Bold", "Format guide.docx - Word", "SAFE"),
+        ("button", "Back", "Send invoice", "SAFE"),
+        ("button", "OK", "Delete project?", "CONFIRM_VOICE"),
+        ("button", "Delete", "Editor", "CONFIRM_VOICE"),
+        ("menuitem", "Format drive", "Explorer", "CONFIRM_DIALOG"),
+        ("menuitem", "Format disk", "Explorer", "CONFIRM_DIALOG"),
+        ("listitem", "Delete all the selected files", "Explorer", "CONFIRM_DIALOG"),
+        ("listitem", "setup.exe", "Explorer", "CONFIRM_VOICE"),
+    ],
+)
+@pytest.mark.parametrize("how", ["click", "right"])
+def test_ordinary_and_risky_controls_side_by_side(kind, name, title, tier, how):
+    assert judge(click(name, kind, how), element(kind, name), element("window", title)).tier == tier
+
+
+@pytest.mark.parametrize("action", [Act("type", text="text"), Act("key", text="enter")])
+@pytest.mark.parametrize("container", ["document", "window"])
+def test_a_page_title_does_not_turn_a_browser_search_into_a_terminal(action, container):
+    assert (
+        judge(action, element("edit", "Search"), element(container, "PowerShell docs"), process="chrome.exe").tier
+        == "SAFE"
+    )
+
+
+@pytest.mark.parametrize(
+    "field,process,tier",
+    [
+        (element("edit", "Search"), "editor.exe", "SAFE"),
+        (element("edit", "Find"), "editor.exe", "SAFE"),
+        (element("edit", "", ident="SearchEditBox"), "editor.exe", "SAFE"),
+        (element("edit", "Search"), "SearchHost.exe", "CONFIRM_VOICE"),
+        (element("edit", "Search"), "StartMenuExperienceHost.exe", "CONFIRM_VOICE"),
+        (element("edit", "Message"), "chrome.exe", "CONFIRM_VOICE"),
+        (element("edit", "Search and send"), "editor.exe", "CONFIRM_VOICE"),
+    ],
+)
+def test_search_enter_requires_a_known_non_launching_field(field, process, tier):
+    assert judge(Act("key", text="enter"), field, process=process).tier == tier
+
+
+def test_a_right_click_on_a_file_opens_its_menu():
+    assert (
+        judge(
+            click("Report.docx", "listitem", "right"), element("listitem", "Report.docx"), process="explorer.exe"
+        ).tier
+        == "SAFE"
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,requested,resolved,words,expected",
+    [
+        ("app", "Editor", "Text Editor", "open text EDITOR", True),
+        ("app", "Editor", "Text Editor", "open Editor", False),
+        ("app", "Editor", "Editor", "open Editors", False),
+        ("app", "Editor", "Editor", "open that", False),
+        ("site", "https://example.test/help", "", "visit Example.test", True),
+        ("site", "https://store.example.test", "", "visit example.test", False),
+        ("site", "https://example.test", "", "read example.test.invalid", False),
+        ("site", "https://example.test", "", "read this", False),
+    ],
+)
+def test_only_a_named_launch_is_routine(rig, monkeypatch, kind, requested, resolved, words, expected):
+    from jarvis.platform.windows.apps import Application
+
+    monkeypatch.setattr(dc, "_catalogue_entry", lambda *a: Application(resolved, "example.exe"))
+    rig.planner.steps = [act(Act(kind, text=requested)), Step("done", "Finished.")]
+    rig.service.instruct(words)
+    assert bool(rig.opened) == expected
+    assert get_confirmation_store().has_pending_voice() != expected
+
+
+def test_a_model_interpreted_app_name_is_no_launch_authority(rig):
+    rig.planner.steps = [act(Act("app", text="Editor"))]
+    engine.run_reply_engine(None, rig.cfg, None, "open Editor", MagicMock(), origin="voice", own_words=False)
+    assert not rig.opened and get_confirmation_store().has_pending_voice()
+
+
+@pytest.mark.parametrize(
+    "change,allowed", [("clock", True), ("message", True), ("focus", False), ("window", False)]
+)
+def test_approval_ignores_only_unrelated_updates(rig, change, allowed):
+    from PIL import Image
+
+    glance = rig.screen.glance
+    rig.planner.steps = [risky(rig), Step("done", "Finished.")]
+    assert "Send" in rig.service.instruct("send this")
+    if change == "clock":
+        rig.screen.glance = lambda **k: replace(glance(**k), thumb=Image.new("L", (240, 180), 255))
+    if change == "message":
+        rig.screen.version += 1
+    if change == "focus":
+        rig.hands.focus = hit(element("edit", "Another"))
+    if change == "window":
+        rig.screen.hwnd += 1
+    assert approve().success == allowed
+    assert bool(rig.hands.done) == allowed
+
+
+@pytest.mark.parametrize("change,allowed", [("far", True), ("near", False), ("caret", True), ("missing", False)])
+def test_an_unidentified_approval_checks_pixels_near_its_point(rig, change, allowed):
+    glance = rig.screen.glance
+    rig.hands.at = hit(element("pane"))
+    rig.planner.steps = [act(Act("click", (35, 20))), Step("done", "Finished.")]
+    assert "cannot identify" in rig.service.instruct("click there")
+
+    def changed(**k):
+        view = glance(**k)
+        if change == "missing":
+            return replace(view, thumb=None)
+        if view.thumb is not None:
+            rect = {"far": (180, 100, 240, 170), "near": (5, 2, 16, 11), "caret": (10, 6, 11, 7)}[change]
+            view.thumb.paste(255, rect)
+        return view
+
+    rig.screen.glance = changed
+    assert approve().success == allowed
+    assert bool(rig.hands.done) == allowed
+
+
+def test_a_new_dialog_inside_the_same_window_invalidates_approval(rig):
+    from jarvis.autopilot.observer import Observer
+    from jarvis.platform.windows.visible_controls import Node, flatten
+
+    screen = Screen()
+    root = Node("window", "Editor", (0, 0, 400, 300))
+    screen.found = flatten(root, root.rect)
+    screen.front = lambda: {"hwnd": 7, "application": "Editor"}
+    screen.bounds = lambda hwnd: root.rect
+    rig.screen.glance = Observer(NS(screen_awareness_enabled=False), screen).glance
+    rig.screen.look = lambda **kw: replace(seen(), rect=root.rect)
+    rig.planner.steps = [risky(rig), Step("done", "Finished.")]
+    assert "Send" in rig.service.instruct("send this")
+    root.children.append(Node("window", "Save changes?", (80, 100, 310, 200)))
+    screen.found = flatten(root, root.rect)
+    assert not approve().success and not rig.hands.done
+
+
+def test_an_approval_does_not_follow_a_different_consequence_of_ok(rig):
+    original = rig.screen.glance
+    rig.hands.at = hit(element("button", "OK"))
+    rig.screen.look = lambda **kw: seen(target("OK"), texts=("Delete an invoice?",))
+    rig.screen.glance = lambda **kw: replace(original(**kw), texts=("Delete an invoice?",))
+    rig.planner.steps = [act(click("OK")), Step("done", "Finished.")]
+    assert "Delete" in rig.service.instruct("continue")
+    rig.screen.glance = lambda **kw: replace(original(**kw), texts=("Delete another invoice?",))
+    assert not approve().success and not rig.hands.done
+
+
+def test_typing_in_a_document_does_not_press_its_title():
+    assert judge(Act("type", text="x"), element("document", "Delete old files.docx")).tier == "SAFE"
+
+
+def test_an_ordinary_container_cannot_hide_an_embedded_terminal():
+    field = element("edit", "Input")
+    for terminal in (
+        replace(element("pane"), class_name="TerminalControl"),
+        element("group", "Output", ident="xterm-helper-textarea"),
+    ):
+        assert judge(Act("type", text="x"), field, terminal, element("window", "Editor")).tier == "DENY"
+
+
+@pytest.mark.parametrize("row", ["setup.exe", ""])
+def test_edit_in_a_risky_or_unidentified_row_cannot_get_an_unchecked_focus_click(row):
+    field = element("edit", "Name")
+    assert judge(Act("type", (35, 20), text="x"), field, element("listitem", row)).tier != "SAFE"
+
+
+def test_windows_search_result_button_is_not_a_routine_enter():
+    assert judge(Act("key", text="enter"), element("button", "Example"), process="SearchHost.exe").tier != "SAFE"
+
+
+def test_a_search_label_does_not_allow_an_unchecked_program_launch():
+    assert judge(Act("key", text="enter"), element("edit", "Search setup.exe")).tier != "SAFE"
