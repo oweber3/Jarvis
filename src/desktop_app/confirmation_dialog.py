@@ -192,6 +192,8 @@ class DialogHandle:
         if preview is None:
             dlg.raise_()
             dlg.activateWindow()
+            if dlg.isVisible() and getattr(self._request, "tool_name", "") == "autopilotAction":
+                self._resolve(f"window:{int(dlg.winId())}")
         elif dlg.isVisible():
             self._resolve("shown")
 
@@ -246,6 +248,7 @@ class PipedConfirmationRequest:
     target: str
     consequence: Optional[str] = None
     preview: Optional[dict] = field(default=None, repr=False)
+    tool_name: str = ""
 
 
 def _decode_preview(value):
@@ -307,6 +310,7 @@ class SubprocessConfirmationRelay:
                     target=_optional_text(data.get("target")) or "",
                     consequence=_optional_text(data.get("consequence")),
                     preview=_decode_preview(data.get("preview")),
+                    tool_name="autopilotAction" if data.get("autopilot") is True else "",
                 )
         except (ValueError, AttributeError):
             debug_log("desktop confirmation: malformed event ignored", "desktop")
@@ -332,7 +336,9 @@ class SubprocessConfirmationRelay:
 
     def _open_dialog(self, request: PipedConfirmationRequest) -> None:
         def resolve(approved: bool | str) -> None:
-            if request.preview is not None and approved == "shown":
+            if ((request.preview is not None and approved == "shown")
+                    or (request.tool_name == "autopilotAction" and isinstance(approved, str)
+                        and approved.startswith("window:"))):
                 self._answer(request.id, approved)
                 return
             if self._take(request.id) is None:

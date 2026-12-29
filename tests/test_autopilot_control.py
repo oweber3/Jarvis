@@ -24,7 +24,8 @@ APP_WINDOW, APP_PID, OWN_PID = 7, 70, 1
 
 
 def element(kind, name="", *, password=False, web=False, ident=""):
-    return Element(kind, name, (10, 10, 60, 30), password, True, ident, web)
+    return Element(kind, name, (10, 10, 60, 30), password, True, ident, web,
+                   class_name="RichEditD2DPT" if kind == "document" and not web else "")
 
 
 def hit(*chain, process="editor.exe", pid=APP_PID, hwnd=APP_WINDOW, elevated=False, complete=True):
@@ -190,7 +191,7 @@ def test_what_the_model_or_the_screen_calls_a_control_does_not_make_it_safe():
 
 
 def test_a_general_yes_is_as_risky_as_what_the_window_offers():
-    assert judge(click("OK"), element("button", "OK")).tier == "SAFE"
+    assert judge(click("OK"), element("button", "OK")).tier != "SAFE"
     assert judge(click("OK"), element("button", "OK"), texts=("Delete 12 files permanently?",)).tier != "SAFE"
 
 
@@ -216,7 +217,7 @@ def test_the_run_box_and_password_fields_are_refused():
 
 
 @pytest.mark.parametrize("chain,window,tier", [
-    ((element("edit", "Address and search bar"),), dict(process="chrome.exe"), "SAFE"),
+    ((element("edit", "Address and search bar"),), dict(process="chrome.exe"), "CONFIRM_VOICE"),
     ((element("document", "Text editor"),), {}, "SAFE"),
     ((element("edit", "Message", web=True), element("document", "Chat", web=True, ident="RootWebArea")),
      dict(process="chrome.exe"), "CONFIRM_VOICE"),
@@ -226,7 +227,8 @@ def test_the_run_box_and_password_fields_are_refused():
     ids=["address bar", "text editor", "web chat", "web mail", "chat app"])
 def test_enter_is_asked_about_where_it_can_send_something(chain, window, tier):
     assert judge(Act("key", text="enter"), *chain, **window).tier == tier
-    assert judge(Act("type", text="hello"), *chain, **window).tier == "SAFE"
+    assert judge(Act("type", text="hello"), *chain, **window).tier == (
+        "CONFIRM_VOICE" if chain[0].kind == "document" and chain[0].in_document else "SAFE")
 
 
 @pytest.mark.parametrize("chord,tier", [("ctrl+s", "SAFE"), ("tab", "SAFE"), ("ctrl+t", "SAFE"),
@@ -255,10 +257,11 @@ def test_a_control_that_moved_during_approval_is_not_activated():
     hands = Hands(element("button", "Send"))
     executor = Executor(SimpleNamespace(autopilot_input_enabled=True), hands)
     action = Act("click", (35, 20))
-    assert executor.judge(action, SEEN).tier == "CONFIRM_VOICE"
+    judged = executor.judge(action, SEEN)
+    assert judged.tier == "CONFIRM_VOICE"
     hands.at = hit(replace(element("button", "Send"), rect=(15, 10, 65, 30)))
     with pytest.raises(Changed):
-        executor.perform(action, SEEN, threading.Event())
+        executor.perform(action, SEEN, judged, threading.Event())
     assert not hands.done
 
 
@@ -266,9 +269,11 @@ def test_text_goes_only_into_a_field():
     for kind in ("button", "hyperlink", "menuitem"):
         with pytest.raises(CannotAct):
             judge(Act("type", (35, 20), target("Send", kind), "x"), element(kind, "Send"))
-    assert judge(Act("type", (35, 20), text="x"), element("pane")).tier == "CONFIRM_VOICE"
+    with pytest.raises(CannotAct):
+        judge(Act("type", (35, 20), text="x"), element("pane"))
     page = element("document", "Mail", web=True, ident="RootWebArea")
-    assert judge(Act("type", text="x"), page).tier == "CONFIRM_VOICE", "a letter is a command there"
+    with pytest.raises(CannotAct):
+        judge(Act("type", text="x"), page)
     assert judge(Act("key", text="e"), page).tier == "CONFIRM_VOICE"
 
 
@@ -305,7 +310,7 @@ def test_a_program_file_is_never_run_unasked():
     for name in ("demo.exe", long):
         assert judge(click(name, "listitem", "double"), element("listitem", name)).tier != "SAFE"
         assert judge(Act("key", text="enter"), element("listitem", name)).tier != "SAFE"
-        assert judge(click(name, "listitem"), element("listitem", name)).tier == "SAFE", "it only selects it"
+        assert judge(click(name, "listitem"), element("listitem", name)).tier != "SAFE", "a single click can also launch it"
     assert judge(click("setup.exe"), element("button", "setup.exe")).tier != "SAFE"
 
 
@@ -325,8 +330,8 @@ def test_a_field_whose_surroundings_are_unknown_is_no_address_bar():
 
 def do(hands, act, allowed=True):
     executor = Executor(SimpleNamespace(autopilot_input_enabled=allowed), hands)
-    executor.judge(act, SEEN)
-    return executor.perform(act, SEEN, threading.Event())
+    judged = executor.judge(act, SEEN)
+    return executor.perform(act, SEEN, judged, threading.Event())
 
 
 @pytest.mark.parametrize("now", [element("button", "Send"), element("button", "Open")])
@@ -334,10 +339,11 @@ def test_what_was_judged_must_still_be_there_when_it_is_done(now):
     hands = Hands(element("button", "Save"))
     executor = Executor(SimpleNamespace(autopilot_input_enabled=True), hands)
     act_ = Act("key", text="enter")
-    assert executor.judge(act_, SEEN).tier == "SAFE"
+    judged = executor.judge(act_, SEEN)
+    assert judged.tier == "SAFE"
     hands.focus = hit(now)
     with pytest.raises(Changed):
-        executor.perform(act_, SEEN, threading.Event())
+        executor.perform(act_, SEEN, judged, threading.Event())
     assert hands.done == []
 
 
@@ -345,9 +351,9 @@ def test_a_stop_while_the_control_is_looked_up_leaves_the_mouse_alone():
     hands, stop = Hands(element("button", "Save")), threading.Event()
     hands.pattern, hands.during = "unsupported", stop.set
     executor, act_ = Executor(SimpleNamespace(autopilot_input_enabled=True), hands), click()
-    executor.judge(act_, SEEN)
+    judged = executor.judge(act_, SEEN)
     with pytest.raises(RequestCancelled):
-        executor.perform(act_, SEEN, stop)
+        executor.perform(act_, SEEN, judged, stop)
     assert hands.done == []
 
 
@@ -453,6 +459,7 @@ def rig(monkeypatch, mock_config):
     cfg = mock_config
     cfg.autopilot_input_enabled, cfg.autopilot_resume_ms = True, 50
     cfg.autopilot_idle_minutes, cfg.autopilot_max_steps, cfg.autopilot_brain = 5, 25, "local"
+    monkeypatch.setattr("jarvis.tools.builtin.windows.desktop_control._catalogue_entry", lambda *_: None)
     r = SimpleNamespace(cfg=cfg, hands=Hands(), planner=Planner(), overlay=Overlay(), said=[], opened=[])
     r.screen = Screen(r.hands)
 
@@ -650,12 +657,18 @@ class TestTransitions:
         launched = []
 
         def launch(tool, args, task, ref):
+            if tool == loops.ACTION_TOOL:
+                return run(tool, args, task, ref)
             launched.append(tool)
             return ToolExecutionResult(False, OUTCOME_UNKNOWN_REPLY, outcome_unknown=True)
 
+        run = rig.service.loop._run_tool
         rig.service.loop._run_tool = launch
         rig.planner.steps = [act(Act("app", text="Editor"))] * 2
-        assert rig.service.instruct("Open Editor") == OUTCOME_UNKNOWN_REPLY
+        assert "Editor" in rig.service.instruct("Open Editor")
+        store = get_confirmation_store()
+        store.handle_voice_response("yes")
+        assert store.run_approved(store.claim_approved()).outcome_unknown
         assert launched == ["appControl"] and len(rig.planner.asked) == 1
 
 
@@ -730,7 +743,11 @@ def test_a_picture_is_taken_when_the_model_wants_one(rig):
 
 def test_an_app_is_opened_by_its_tool_and_the_work_goes_on_in_it(rig):
     rig.planner.steps = [act(Act("app", text="Notepad")), Step("done", "It is open.")]
-    rig.service.instruct("open notepad")
+    assert "Notepad" in rig.service.instruct("open notepad")
+    assert not rig.opened
+    store = get_confirmation_store()
+    store.handle_voice_response("yes")
+    assert store.run_approved(store.claim_approved()).success
     wait(lambda: rig.said)
     assert rig.opened == [("appControl", "Notepad")] and rig.hands.done == []
 
@@ -752,24 +769,18 @@ def test_what_cannot_be_undone_waits_for_a_yes_and_then_the_request_goes_on(rig)
     assert rig.hands.done == [("click", "Send")] and "It is sent." in rig.said
 
 
-def test_one_yes_covers_what_has_no_name_in_that_window_but_never_a_risky_control(rig):
+def test_an_unidentified_target_is_marked_before_each_question(rig):
     rig.hands.at = hit(element("pane"))
     blind = act(Act("click", (35, 20)))
-
-    def risky_now():
-        rig.hands.at = hit(element("text", "x"), element("button", "Delete"))
-        return blind
-    rig.planner.steps = [blind, blind, blind, risky_now]
+    rig.planner.steps = [blind, blind, Step("done", "Finished.")]
     assert "cannot identify" in rig.service.instruct("play the game")
+    assert rig.overlay.last("cursor")["x"] == 35
     store = get_confirmation_store()
     store.handle_voice_response("yes")
     store.schedule(store.claim_approved(), cfg=rig.cfg)
-    wait(lambda: any("Delete" in words for words in rig.said))
-    assert len(rig.hands.done) == 3
-    rig.screen.hwnd = APP_WINDOW + 1
-    rig.hands.at = hit(element("pane"), hwnd=APP_WINDOW + 1)
-    rig.planner.steps = [blind]
-    assert "cannot identify" in rig.service.instruct("play another"), "a new request asks again"
+    wait(lambda: rig.said)
+    assert "cannot identify" in rig.said[-1] and store.has_pending_voice()
+    assert len(rig.hands.done) == 1
 
 
 def test_one_yes_does_not_reach_another_window_of_the_application(rig):

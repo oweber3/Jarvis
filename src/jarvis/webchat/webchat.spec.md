@@ -72,6 +72,8 @@ Pinning a chat is not activity: it never changes `updated_at`, so the chat keeps
 
 ## Chats and the shared memory
 
+For a turn with private source `autopilot`, store only a placeholder with its original timestamp, role and privacy metadata. The desktop poll may fill in the text from the matching live turn in memory. A phone poll and a later restore get only the placeholder. Desktop Stop ends any active Autopilot session and withdraws its question.
+
 Jarvis has one dialogue memory, so exactly one chat is *open*: the one whose turns the memory holds. **Voice joins this chat** defaults to on for each chat, including when the window is closed. A first run opens a chat called "Voice and quick questions".
 
 The sidebar's **Chat settings** can switch off saving new desktop voice exchanges for the open chat. The choice belongs to the chat and persists in the local database. The hub finishes mirroring pending turns before changing it. The preference at the spoken request applies to its reply too, even across separate sync passes. When off, neither turn, its title nor its steps enter chat history. The step cursor still advances. Existing messages, typed requests, phone requests (including speech), announcements and confirmation outcomes are unaffected. This is a chat history choice. Jarvis still uses the same live dialogue memory, diary and sharing rules. Reopening a chat restores only saved messages.

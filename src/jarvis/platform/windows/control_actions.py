@@ -8,11 +8,11 @@ import threading
 import time
 
 from ...debug import debug_log
-from . import displays, ui_automation as uia
+from . import displays, ui_automation as uia, visible_controls
 from ._bounded import ActionOutcomeUnknown, WorkerUnavailable
 
 # BoundingRectangle, ControlType, Name, IsEnabled, AutomationId, IsPassword, NativeWindowHandle.
-_PROPERTIES = (30001, 30003, 30005, 30010, 30011, 30019, 30020)
+_PROPERTIES = (*visible_controls._CACHED.values(), 30000, 30012, 30020)
 _SLOTS = threading.BoundedSemaphore(8)
 _TIMEOUT = 3.0
 _MAX_PARENTS = 40
@@ -27,6 +27,9 @@ class Element:
     enabled: bool
     automation_id: str
     in_document: bool
+    runtime_id: tuple = ()
+    class_name: str = ""
+    state: str = ""
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,7 @@ def _inspect(client, point):
     if not hwnd:
         return None, ()
     window = _window(hwnd)
-    complete = not node or kinds[-1] == 'window'
+    complete = kinds[-1] == 'window'
     chain = []
     for index, node in enumerate(nodes):
         box = node.CachedBoundingRectangle
@@ -109,7 +112,8 @@ def _inspect(client, point):
         chain.append(Element(kinds[index], '' if password else str(uia._cached(node, 30005, '')),
                              (box.left, box.top, box.right, box.bottom), password,
                              bool(uia._cached(node, 30010, False)), str(uia._cached(node, 30011, '')),
-                             'document' in kinds[index:]))
+                             'document' in kinds[index:], tuple(uia._cached(node, 30000, ()) or ()),
+                             str(uia._cached(node, 30012, '')), visible_controls._state(node, kinds[index])))
     return Hit(*window, tuple(chain), complete), nodes
 
 
@@ -170,6 +174,8 @@ def _run(point, request=None, stop=None):
             raise TimeoutError('Control lookup expired.')
         if stop is not None and stop.is_set():
             return 'stopped'
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Control verification expired.')
         if invoke:
             results.put(('invoke', time.monotonic()))
         method(*args)
@@ -201,7 +207,7 @@ def _run(point, request=None, stop=None):
         except queue.Empty:
             if invoking:
                 debug_log('UI Automation Invoke is still pending.', 'windows')
-                return 'done'
+                raise ActionOutcomeUnknown('UI Automation Invoke is still pending.') from None
             debug_log('Control lookup or action timed out.', 'windows')
             if request is not None:
                 raise ActionOutcomeUnknown('Control action timed out.') from None

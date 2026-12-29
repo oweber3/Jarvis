@@ -279,6 +279,9 @@ def open_application(name: str, aliases: dict, *, allow_uninstaller: bool = Fals
     ``allow_uninstaller`` (the user approved this call); otherwise ``PermissionError``."""
     app = resolve_application(name, APP_INDEX.applications(), aliases)
     _refuse_unapproved_uninstaller(app, allow_uninstaller)
+    from ._bounded import launch_guard
+    if guard := launch_guard.get():
+        guard.check(app)
     os.startfile(app.target)
     debug_log('Application launch requested.', 'windows')
     return {'action': 'open_requested', 'application': app.name}

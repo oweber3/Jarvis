@@ -28,7 +28,8 @@ _REMEMBERED = ('click', 'set_text', 'select', 'toggle', 'expand', 'menu', 'scrol
 _WORDS_DIR = Path(__file__).resolve().parent / 'control_words'
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
 
-_TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields')
+_TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields',
+                'autopilot_dialog', 'autopilot_console', 'autopilot_routine')
 _TABLE_LOCK = threading.Lock()
 _TABLES: Optional[Dict[str, List[Tuple[str, ...]]]] = None
 
@@ -70,6 +71,22 @@ def is_irreversible(name: str) -> bool:
 def needs_dialog(name: str) -> bool:
     """A control that removes software, wipes something or ends the Windows session."""
     return _contains_phrase(name, _control_words()['needs_dialog'])
+
+
+def is_console(name: str) -> bool:
+    return _contains_phrase(name, _control_words()['autopilot_console'])
+
+
+def autopilot_risk(name: str) -> str:
+    """Control effects found in the installed locale catalogues, strongest first."""
+    tables = _control_words()
+    if needs_dialog(name) or _contains_phrase(name, tables['autopilot_dialog']):
+        return 'dialog'
+    if is_irreversible(name) or is_generic_accept(name):
+        return 'confirm'
+    if tuple(_words(name)) in tables['autopilot_routine']:
+        return 'routine'
+    return ''
 
 
 def is_search_field(name: str) -> bool:

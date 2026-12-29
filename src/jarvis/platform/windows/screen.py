@@ -170,8 +170,8 @@ def read_lines(image) -> Optional[list[OcrLine]]:
         return None
 
 
-def session_locked() -> bool:
-    """Whether this Windows session is locked. ``False`` when Windows cannot say."""
+def session_locked(*, unknown: bool = False) -> bool:
+    """Whether this Windows session is locked. Use ``unknown`` when Windows cannot say."""
     from ctypes import wintypes
 
     class _InfoEx(ctypes.Structure):
@@ -185,12 +185,14 @@ def session_locked() -> bool:
     wts.WTSFreeMemory.argtypes = [ctypes.c_void_p]
     data, size = ctypes.c_void_p(), wintypes.DWORD()
     if not wts.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 25, ctypes.byref(data), ctypes.byref(size)):
-        return False  # server: this one, session: the current one, class: WTSSessionInfoEx
+        return unknown  # server: this one, session: the current one, class: WTSSessionInfoEx
     try:
         if size.value < ctypes.sizeof(_InfoEx):
-            return False
+            return unknown
         info = ctypes.cast(data, ctypes.POINTER(_InfoEx)).contents
-        return info.Level == 1 and info.SessionFlags == 0  # WTS_SESSIONSTATE_LOCK
+        if info.Level != 1 or info.SessionFlags not in (0, 1):
+            return unknown
+        return info.SessionFlags == 0  # WTS_SESSIONSTATE_LOCK
     finally:
         wts.WTSFreeMemory(data)
 

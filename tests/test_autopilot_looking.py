@@ -258,8 +258,8 @@ def test_guide_sees_a_status_or_availability_change_even_without_capture():
     assert not watcher.glance().same_content(progress)
 
 
-def test_an_unknown_lock_state_does_not_end_a_session():
-    assert observer(Screen()).locked() is False
+def test_an_unknown_lock_state_prevents_dispatch():
+    assert observer(Screen()).locked() is True
 
 
 # -- deciding --------------------------------------------------------------------------------------------------

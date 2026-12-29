@@ -61,6 +61,9 @@ def open_website(url: str, browser: str | None = None, placement=None) -> dict:
             workspaces._spawn([chosen.executable, address])
             name = chosen.name
         else:
+            from ._bounded import launch_guard
+            if guard := launch_guard.get():
+                guard.check(url)
             os.startfile(address)
             name = 'default'
         debug_log(f'Website open requested ({name} browser).', 'windows')

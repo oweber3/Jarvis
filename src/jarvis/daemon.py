@@ -769,7 +769,11 @@ def deliver_announcement(text: str, *, private_sources: Iterable[str] = (), emoj
     tts = _global_tts_engine
     try:
         if listener is not None:
-            listener.speak_announcement(safe)
+            from .autopilot.session import PRIVATE_SOURCE
+            if PRIVATE_SOURCE in private:
+                listener.speak_announcement(safe, private_sources=private)
+            else:
+                listener.speak_announcement(safe)
         elif tts is not None and getattr(tts, "enabled", False):
             tts.speak(safe)
     except Exception as exc:
@@ -810,6 +814,8 @@ def cancel_active_chat_query() -> None:
     """
     from .bridge import runtime as bridge_runtime
     from .routines import runner as routine_runner
+    from .autopilot import session
+    session.stop("chat stop")
     with query_handoff:
         event = _chat_cancel_event
         routine_runner.stop_running()

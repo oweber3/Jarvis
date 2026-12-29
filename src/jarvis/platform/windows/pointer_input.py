@@ -257,6 +257,10 @@ def _hooks(user, events, ready):
     get = _bind(user, 'GetMessageW', ct.c_int, ct.POINTER(w.MSG), w.HWND, w.UINT, w.UINT)
     peek = _bind(user, 'PeekMessageW', w.BOOL, ct.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
 
+    foreground = _bind(user, 'GetForegroundWindow', w.HWND)
+    window_at = _bind(user, 'WindowFromPoint', w.HWND, w.POINT)
+    ancestor = _bind(user, 'GetAncestor', w.HWND, w.HWND, w.UINT)
+
     @proc
     def callback(code, message, address):
         try:
@@ -264,7 +268,11 @@ def _hooks(user, events, ready):
                 keyboard = message < 0x200
                 data = (_KeyHook if keyboard else _MouseHook).from_address(address)
                 if _physical(message, data.flags, data.extra, data.vk if keyboard else 0):
-                    events.put((data.point.x, data.point.y, time.monotonic()) if message == 0x200 else True)
+                    # A move towards the active confirmation belongs to it. A click or wheel
+                    # belongs to the window under the pointer, even if the dialog has focus.
+                    hwnd = foreground() if keyboard or message == 0x200 else ancestor(window_at(data.point), 2)
+                    motion = (data.point.x, data.point.y, time.monotonic()) if message == 0x200 else None
+                    events.put((hwnd or 0, motion))
                 elif message == 0x200:
                     events.put(False)  # Discard movement across an injected jump.
         except Exception:
@@ -289,9 +297,9 @@ def _hooks(user, events, ready):
 
 
 class InputWatcher:
-    """Notify off the hook thread. Only movement samples and activity signals cross the queue."""
+    """Notify off the hook thread. Only window handles and movement samples cross the queue."""
 
-    def __init__(self, on_user_input: Callable[[], None]):
+    def __init__(self, on_user_input: Callable[[int], None]):
         self._notify = on_user_input
         self._thread = self._consumer = self._quit = None
         self._stopped = threading.Event()
@@ -334,9 +342,10 @@ class InputWatcher:
                 if event is False:
                     motion = _Motion()
                     continue
-                if event is True or motion.moved(*event):
+                hwnd, movement = event
+                if movement is None or motion.moved(*movement):
                     try:
-                        self._notify()
+                        self._notify(hwnd)
                     except Exception:
                         debug_log('Input notification failed.', 'windows')
                         self.stop()

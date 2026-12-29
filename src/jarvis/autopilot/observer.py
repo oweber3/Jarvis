@@ -150,7 +150,7 @@ class WindowsScreen:
 
     def locked(self) -> bool:
         from ..platform.windows import screen
-        return screen.session_locked()
+        return screen.session_locked(unknown=True)
 
 
 def _bounded(fn, timeout: float):
@@ -194,14 +194,9 @@ class Observer:
         return front
 
     def _hidden(self, hwnd: int, rect: Rect) -> List[Rect]:
-        """The parts of ``rect`` that windows of excluded applications cover. A window whose application or place is
-        unknown counts as excluded (the whole of ``rect`` when its place is unknown)."""
-        if not getattr(self._cfg, "autopilot_excluded_apps", ()):
-            return []
+        """Only the observed window has a protected-field map. Mask every other surface."""
         hidden = []
-        for above, process in _bounded(lambda: self._screen.windows_above(hwnd), _QUICK_TIMEOUT_SEC):
-            if process and not self._excluded(process):
-                continue
+        for above, _ in _bounded(lambda: self._screen.windows_above(hwnd), _QUICK_TIMEOUT_SEC):
             try:
                 covered = overlaps(rect, self._screen.bounds(above) or rect)
             except OSError:
@@ -223,8 +218,13 @@ class Observer:
 
         hidden = self._hidden(hwnd, rect)
         image = _bounded(take, _CAPTURE_TIMEOUT_SEC)
-        if self._screen.bounds(hwnd) != rect or self._hidden(hwnd, rect) != hidden:
-            raise OSError("windows moved during the capture")
+        if cancel is not None and cancel.is_set():
+            raise RequestCancelled()
+        after = _bounded(lambda: self._screen.controls(hwnd, rect), _CONTROLS_TIMEOUT_SEC)
+        if (not after.complete or after.protected != controls.protected
+                or self._front()["hwnd"] != hwnd or self._screen.bounds(hwnd) != rect
+                or self._hidden(hwnd, rect) != hidden):
+            raise OSError("the window or its protected regions changed during capture")
         hidden += [covered for field_rect in controls.protected if (covered := overlaps(rect, field_rect))]
         for left, top, right, bottom in hidden:
             image.paste((0, 0, 0), (left - rect[0], top - rect[1], right - rect[0], bottom - rect[1]))
@@ -332,6 +332,6 @@ class Observer:
     def locked(self) -> bool:
         try:
             return bool(self._screen.locked())
-        except Exception as exc:  # noqa: BLE001 - when Windows cannot say, the session goes on
+        except Exception as exc:  # noqa: BLE001 - no input on an uncertain desktop
             debug_log(f"lock state unavailable ({type(exc).__name__})", "autopilot")
-            return False
+            return True

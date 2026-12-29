@@ -18,7 +18,7 @@ from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
 from ..tools.types import OUTCOME_UNKNOWN_REPLY
 from .brains import BrainError
-from .control import APP, CONFIRM, DENY, SAFE, SITE, WAIT, Act, CannotAct, Changed, Judgement
+from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, Act, CannotAct, Changed, Judgement
 from .observer import CannotLook, Glance, Observation, changed_share
 from .planner import Step, told
 
@@ -49,7 +49,6 @@ class _Work:
     idle: int = 0
     refused: int = 0
     asked: Optional[str] = None  # the action that waits for the user's answer
-    blind: set = field(default_factory=set)  # windows in which the user allowed clicks on what has no name
 
 
 @dataclass
@@ -61,6 +60,8 @@ class _Pending:
     act: Act
     seen: Observation
     looked: float
+    before: Glance
+    batch_hits: dict = field(default_factory=dict)
     judgement: Optional[Judgement] = None
     problem: Optional[Exception] = None
     done: Optional[str] = None
@@ -76,7 +77,9 @@ class _ActionStop:
     looked: float
 
     def is_set(self) -> bool:
-        return self.cancel.is_set() or self.loop._user_at >= self.looked or not self.loop._watcher.alive
+        # Windows can take time to answer. Check takeover and cancellation after the lookup too.
+        return (self.cancel.is_set() or self.loop._observer.locked() or not self.loop._watcher.alive
+                or self.loop._user_at >= self.looked or self.cancel.is_set())
 
 
 def _seems_changed(before: Optional[Glance], after: Optional[Glance]) -> bool:
@@ -120,7 +123,14 @@ class ControlLoop:
         self._watcher = self._executor.hands.watcher(self._user_input)
         return bool(self._watcher.start())
 
-    def _user_input(self) -> None:
+    def _user_input(self, hwnd: int = 0) -> None:
+        if hwnd:
+            from ..tools.confirmation import get_confirmation_store
+            pending = self._pending
+            if pending is not None:
+                waiting = get_confirmation_store().pending_for_ref(pending.token)
+                if waiting is not None and waiting.dialog_hwnd == hwnd:
+                    return
         self._user_at = self._clock()
 
     def _resume_after(self) -> float:
@@ -141,9 +151,9 @@ class ControlLoop:
 
     # -- a request ------------------------------------------------------------------------------------------------
 
-    def _checker(self, session: Any, task: Any, cancel: Any = None) -> Tuple[Any, Callable[[], None]]:
+    def _checker(self, session: Any, task: Any) -> Tuple[Any, Callable[[], None]]:
         from .session import AnyCancel
-        signal = AnyCancel(session.ended, task.cancel, self._closed, cancel)
+        signal = AnyCancel(session.ended, task.cancel, self._closed, task.reply_cancel)
 
         def check() -> None:
             if signal.is_set():
@@ -151,7 +161,7 @@ class ControlLoop:
             self._service._require(session, task)
         return signal, check
 
-    def begin(self, session: Any, task: Any, cancel: Any = None) -> Optional[str]:
+    def begin(self, session: Any, task: Any) -> Optional[str]:
         """Take on a new request: the words of the reply, empty when the work goes on, or ``None`` when it is not
         about the PC's windows."""
         with self._lock:
@@ -159,7 +169,7 @@ class ControlLoop:
             work = self._work[id(task)] = _Work()
         aside = False
         try:
-            signal, check = self._checker(session, task, cancel)
+            signal, check = self._checker(session, task)
             try:
                 step, seen, looked = self._decide(session, task, work, signal, check)
                 aside = step is not None and step.kind == "other"
@@ -167,6 +177,8 @@ class ControlLoop:
                 if not aside:
                     self._drop_pending()  # a side question leaves an open question open
             if aside:
+                with self._lock:
+                    self._work.pop(id(task), None)
                 return None
             words = self._advance(session, task, work, step, seen, looked, signal, check)
         except CannotAct as exc:
@@ -211,7 +223,8 @@ class ControlLoop:
             words = LOST
         if self._service._is_current(session, task):
             self._rest(session, work)
-            self._service._deliver_text(words)
+            if not signal.is_set():
+                self._service._deliver_text(words)
 
     def _rest(self, session: Any, work: _Work) -> None:
         with self._lock:
@@ -265,14 +278,30 @@ class ControlLoop:
             work.history.append("a target changed state before anything was done")
             return self._stuck(work)
         complete = True
-        for act in step.actions:
+        # A batch can only continue while it still describes the same controls and focus.
+        hands = self._executor.hands
+        focus = hands.focused() if len(step.actions) > 1 else None
+        # A point can change parent without any visible change to the window or focus.
+        # Keep only the points later actions could use, for this batch alone.
+        batch_hits = {}
+        for later in step.actions[1:]:
+            for point in (later.point, later.end):
+                if point and point not in batch_hits:
+                    check()
+                    batch_hits[point] = hands.hit(*point)
+        for index, act in enumerate(step.actions):
+            if index and (focus is None or focus != self._executor.hands.focused()
+                          or before != self._observer.glance(cancel=signal)):
+                work.history.append("the screen or focus changed, so the batch ended")
+                complete = False
+                break
             self._wait_for_the_user(session, check)
             if self._user_at >= looked:
                 work.history.append("the user used the mouse or keyboard, so the screen may have changed")
                 return None  # look again with their change in it
             check()
             try:
-                outcome = self._do(session, task, work, act, seen, looked)
+                outcome = self._do(session, task, work, act, seen, looked, before, batch_hits)
             except ActionOutcomeUnknown:
                 debug_log("action outcome unknown, ending the request", "autopilot")
                 return OUTCOME_UNKNOWN_REPLY
@@ -340,25 +369,25 @@ class ControlLoop:
 
     # -- one action -----------------------------------------------------------------------------------------------
 
-    def _do(self, session: Any, task: Any, work: _Work, act: Act, seen: Observation, looked: float) -> str:
+    def _do(self, session: Any, task: Any, work: _Work, act: Act, seen: Observation, looked: float,
+            before: Glance, batch_hits: dict) -> str:
         """Take one action through central safety. Returns what came of it, or the question to ask with
         ``work.asked`` set. Raises ``Changed`` and ``CannotAct``."""
         if act.kind == WAIT:
             return "waited"  # the normal settle loop watches for readiness
         self._service._phase(session, "acting")
-        if act.kind in (APP, SITE):
-            tool, args = (("appControl", {"action": "open", "target": act.text}) if act.kind == APP
-                          else ("openWebsite", {"target": act.text}))
-            result = self._run_tool(tool, args, task, None)
-            if result.outcome_unknown:
-                raise ActionOutcomeUnknown()
-            if not result.success:
-                raise CannotAct(result.error_message or result.reply_text or "I could not open that.")
-            return "opened"
-        pending = _Pending(uuid.uuid4().hex, session, task, act, seen, looked)
+        signal, check = self._checker(session, task)
+        check()
+        pending = _Pending(uuid.uuid4().hex, session, task, act, seen, looked, before, batch_hits)
         with self._lock:
             self._pending = pending
-        result = self._run_tool(ACTION_TOOL, {"token": pending.token}, task, pending.token)
+        from ..reply.cancellation import cancel_scope
+        try:
+            with cancel_scope(signal):
+                result = self._run_tool(ACTION_TOOL, {"token": pending.token}, task, pending.token)
+        except RequestCancelled:
+            self._drop_pending(pending)
+            raise
         if result.outcome_unknown:
             self._forget(pending)
             raise ActionOutcomeUnknown()
@@ -395,27 +424,87 @@ class ControlLoop:
         pending = self._found(token)
         if pending is None:
             return Judgement(DENY, "act in Autopilot", "That action is no longer wanted.")
-        pending.problem = None
+        # The approval path asks central safety again. It must get the original
+        # question, even if the replacement control would be routine.
+        with self._lock:
+            if pending.judgement is not None:
+                return pending.judgement
+        act = pending.act
         try:
-            pending.judgement = self._executor.judge(pending.act, pending.seen)
+            if act.kind in (APP, SITE):
+                judgement = self._launch_judgement(act, pending.task)
+            else:
+                judgement = self._executor.judge(act, pending.seen)
+                for point, hit in ((act.point, judgement.hit), (act.end, judgement.destination)):
+                    if point in pending.batch_hits and pending.batch_hits[point] != hit:
+                        raise Changed()
         except (Changed, CannotAct) as exc:
             pending.problem = exc
-        except Exception as exc:  # noqa: BLE001 - what cannot be identified is asked about, never assumed
+            return Judgement(DENY, reason="I could not verify the target.")
+        except Exception as exc:
             debug_log(f"control not identified ({type(exc).__name__})", "autopilot")
-            pending.judgement = Judgement(CONFIRM, "do something I cannot identify")
+            return Judgement(DENY, reason="I could not verify the target.")
         with self._lock:
-            work = self._work.get(id(pending.task))
-        if pending.problem is None and pending.judgement.blind and work and pending.judgement.hwnd in work.blind:
-            pending.judgement = Judgement(SAFE)
-        # ``perform`` reports a problem without acting.
-        return Judgement(SAFE) if pending.problem is not None else pending.judgement
+            if pending.judgement is None:
+                pending.judgement = judgement
+            judgement = pending.judgement
+        if judgement.tier in (CONFIRM, DIALOG):
+            point = act.point
+            if not point and judgement.hit:
+                left, top, right, bottom = judgement.hit.chain[0].rect
+                point = (left + right) // 2, (top + bottom) // 2
+            if point:
+                self._service._show(pending.session, {"type": "cursor", "x": point[0], "y": point[1],
+                                                     "action": act.cursor}, pending.task)
+        return judgement
+
+    def _launch_request(self, act: Act, task: Any) -> Any:
+        from ..tools.confirmation import evaluate_safety
+        from ..tools.builtin.windows.desktop_control import _catalogue_entry
+        tool, args = (("appControl", {"action": "open", "target": act.text}) if act.kind == APP
+                      else ("openWebsite", {"url": act.text}))
+        cfg = self._service.cfg
+        request = evaluate_safety(tool, args, cfg, language=task.language)
+        target = _catalogue_entry(act.text, cfg) if act.kind == APP else act.text
+        return request, (request.tier.value, request.action, request.target, request.consequence, target)
+
+    def _launch_judgement(self, act: Act, task: Any) -> Judgement:
+        request, identity = self._launch_request(act, task)
+        tier = request.tier.value
+        # The planner can read a launch instruction on screen. Only a person may authorise it.
+        return Judgement(CONFIRM if tier == SAFE else tier, f'open "{act.text}"',
+                         request.reason or "", proposed=act,
+                         destination=identity)
+
+    def _launch(self, pending: _Pending, stop: _ActionStop) -> str:
+        from ..reply.cancellation import cancel_scope
+        from ..tools.confirmation import run_grants
+        act, task = pending.act, pending.task
+        request, identity = self._launch_request(act, task)
+        if identity != pending.judgement.destination:
+            raise Changed()
+        from ..platform.windows._bounded import LaunchGuard, launch_guard
+        guard = launch_guard.set(LaunchGuard(identity[-1], stop))
+        try:
+            with cancel_scope(stop), run_grants([request]):
+                if stop.is_set():
+                    raise RequestCancelled()
+                result = self._run_tool(request.tool_name, request.parameters, task, pending.token)
+        finally:
+            launch_guard.reset(guard)
+        if result.outcome_unknown:
+            raise ActionOutcomeUnknown()
+        if not result.success:
+            raise CannotAct("I could not open that.")
+        return "opened"
 
     def perform(self, token: str) -> Tuple[bool, str]:
         """Do the action behind ``token`` once. One the user was asked about then carries the request on by itself."""
         pending = self._found(token)
-        if pending is None or pending.running:
-            return False, "That action is no longer wanted."
-        pending.running = True
+        with self._lock:
+            if pending is None or pending.running or pending.judgement is None:
+                return False, "That action is no longer wanted."
+            pending.running = True
         session, task, act = pending.session, pending.task, pending.act
         signal, check = self._checker(session, task)
         stop = _ActionStop(signal, self, pending.looked)
@@ -429,7 +518,16 @@ class ControlLoop:
                     self._service._show(session, {"type": "cursor", "x": act.point[0], "y": act.point[1],
                                                   "action": act.cursor}, task)
                 check()
-                pending.done = self._executor.perform(act, pending.seen, stop)
+                if pending.judgement.tier != SAFE:
+                    current = self._observer.glance(picture=True, cancel=signal)
+                    if (current is None or current != pending.before
+                            or (pending.before.thumb is not None and current.thumb != pending.before.thumb)):
+                        raise Changed()
+                    check()
+                if act.kind in (APP, SITE):
+                    pending.done = self._launch(pending, stop)
+                else:
+                    pending.done = self._executor.perform(act, pending.seen, pending.judgement, stop)
             except ActionOutcomeUnknown:
                 # Windows might still act. Never send this back to the planner as a failed attempt.
                 self._forget(pending)
@@ -456,8 +554,6 @@ class ControlLoop:
         if goes_on:
             self._forget(pending)
             work.asked = None
-            if pending.done is not None and pending.judgement is not None and pending.judgement.blind:
-                work.blind.add(pending.judgement.hwnd)
             work.history.append(f"{told(act)}: " + (pending.done or "not done, the screen had changed"))
             self._spawn(session, task, work)
         if pending.done is not None:
@@ -472,6 +568,10 @@ class ControlLoop:
         with self._lock:
             pending = self._pending
         if pending is None or pending.running or pending.problem or pending.judgement is None:
+            return
+        if pending.task.reply_cancel is not None and pending.task.reply_cancel.is_set():
+            self._drop_pending(pending)
+            self._service._phase(session, "listening")
             return
         with self._lock:
             work = self._work.get(id(pending.task))
@@ -488,9 +588,12 @@ class ControlLoop:
             self._forget(pending)
             self._rest(session, work)
 
-    def _drop_pending(self) -> None:
+    def _drop_pending(self, expected: Optional[_Pending] = None) -> None:
         with self._lock:
-            pending, self._pending = self._pending, None
+            if expected is not None and self._pending is not expected:
+                pending = expected
+            else:
+                pending, self._pending = self._pending, None
         if pending is not None:
             from ..tools.confirmation import get_confirmation_store
             store = get_confirmation_store()

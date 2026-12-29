@@ -133,9 +133,17 @@ def _line(target: Target, window: Rect) -> str:
 def describe(observation: Observation) -> str:
     """The look as fenced text. Nothing in it can close the fence, and it is redacted like any model input."""
     from ..tools.builtin.screenshot import neutralised
+    # Metadata must never split a credential from its label, including across OCR lines.
+    targets = observation.targets
+    names = scrub_secrets("\n".join(" ".join(t.name.split()) for t in targets)).split("\n")
+    if len(names) != len(targets):
+        # A merged match has no single target. Keep only the scrubbed text.
+        lines = names
+    else:
+        lines = [_line(replace(t, name=name), observation.rect) for t, name in zip(targets, names)]
     parts = [f"Application: {observation.application or 'unknown'}",
              "Targets (id | centre x,y from top left as % of window | type | name | state):",
-             *(_line(t, observation.rect) for t in observation.targets)]
+             *lines]
     content = scrub_secrets("\n".join(" ".join(part.split()) for part in parts))
     if observation.texts:
         # Scrub before adding positions. A credential label and its value can be separate UIA nodes.

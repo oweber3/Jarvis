@@ -348,14 +348,11 @@ While TTS is playing, echo rejection and stop commands are handled with fast tex
 
 ### 4. Autopilot Session
 
-While an Autopilot session is on (`autopilot/autopilot.spec.md`), speech needs no wake word. In its level Control, where words become actions, this holds only for speech that speaker verification accepts as the owner's; a request that says the wake word is then taken as it was heard, without waiting for the intent judge. An utterance outside the hot window is treated as engaged: it gets the early echo check, the fast commands and the intent judge, and the wake word is still recognised. It is not a hot window in two ways:
+Guide can engage speech without a wake word (`autopilot/autopilot.spec.md`). The usual echo checks, dictation pause and speaker verification apply. Outside an actual follow-up window, a confident rejection by the intent judge stands. Unverified speech engaged only for Guide can receive guidance. It cannot operate a tool, change level, answer a question or fall through to an ordinary model.
 
-- When the judge says with high confidence that the speech was not meant for Jarvis, that stands, whatever its reason. In a real hot window it is overridden.
-- It does not answer a pending confirmation. That still takes the wake word or the real hot window, so an overheard "yes" approves nothing. The request carries this to the reply engine (`may_confirm=False`), which then leaves the pending action alone.
+Starting or directing Control requires the wake word or recognised owner speech on every instruction, even in the ordinary follow-up window. Carry this decision (`may_control`), permission to answer (`may_confirm`) and whether the request is the words heard (`own_words`) through dispatch. Only the live listener may accept spoken approval of an Autopilot voice request. It needs a wake word or the real follow-up window, Control authority and speech that began after the question. A queued request or model interpretation cannot answer. Unrelated speech leaves the question open until the new request is classified.
 
-A bare stop phrase ends the session, with or without the wake word, whether Jarvis is speaking, working something out or silent, and also when it declines a pending confirmation. While Jarvis speaks, the check for its own echo decides first (During TTS). A stop captured during an earlier reply still ends the session: ending it wrongly costs less than missing a stop.
-
-The listener also tells the engine whether a request is the words heard or a judge's reading of them (`own_words`), which decides whether "start autopilot" counts as the user's command. Speaker verification, echo handling and the dictation pause apply as always. When the judge is unavailable, non-echo speech is accepted as in the hot window.
+A bare configured stop ends the session even without a wake word or recognised voice. Stop during speech still uses the acoustic checks. Keep Autopilot replies, approval results, announcements and possible echoes out of the intent judge's speech context, including when playback starts after the session ends.
 
 ### Reply Generation and Stopping a Pending Reply
 

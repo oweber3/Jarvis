@@ -7,7 +7,7 @@ keyboard when ``autopilot_input_enabled`` allows. ``Hands`` is everything this n
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional, Tuple
 
 from ..debug import debug_log
@@ -31,11 +31,9 @@ _CONSOLES = frozenset({"cmd", "conhost", "openconsole", "windowsterminal", "wt",
                        "cscript"})
 _BROWSERS = frozenset({"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "helium",
                        "zen", "librewolf", "waterfox"})
-_SYSTEM_SEARCH = frozenset({"searchhost", "searchapp", "startmenuexperiencehost"})
 _PRESSABLE = frozenset({"button", "splitbutton", "hyperlink", "menuitem", "checkbox", "radiobutton", "tabitem",
                         "listitem", "treeitem", "dataitem", "combobox", "headeritem", "image", "text", "custom"})
-_ROWS = frozenset({"listitem", "treeitem", "dataitem"})  # a long one is content, such as a message with its subject
-_ROW_WORDS = 4
+_ROWS = frozenset({"listitem", "treeitem", "dataitem"})
 _FIELDS = frozenset({"edit", "combobox", "document", "spinner"})
 _BUTTONS = frozenset({"button", "splitbutton", "hyperlink", "menuitem"})
 _HARMLESS_UNNAMED = frozenset({"edit", "combobox", "slider", "scrollbar", "spinner", "tab", "titlebar"})
@@ -81,8 +79,10 @@ class Judgement:
     tier: str
     action: str = ""             # for the question and the approval: what is done, naming the real control
     reason: str = ""
-    blind: bool = False          # Windows does not say what is there; one yes covers the window for the request
-    hwnd: int = 0                # the window it is about, as Windows reports it
+    # Immutable evidence for this one action, including each receiving control's ancestors.
+    hit: Any = None
+    destination: Any = None
+    proposed: Optional[Act] = None
 
 
 class Hands:
@@ -164,18 +164,31 @@ def _same(a: str, b: str) -> bool:
 
 def _native_document(hit: Any) -> bool:
     """A text document of the application itself, where Enter is a new line; not one inside a web page."""
-    return (hit.complete and hit.chain[0].kind == "document"
+    field = hit.chain[0]
+    return (hit.complete and field.kind == "document" and _stem(hit.process) not in _BROWSERS
+            and field.class_name.casefold().startswith(("richedit", "_wwg"))
             and not any(e.automation_id == _WEB_ROOT for e in hit.chain))
 
 
 def _field(hit: Any) -> Any:
-    """The text field that is there, or ``None``: the page itself and a button are none."""
-    for e in hit.chain:
-        if e.kind in _FIELDS:
-            return e if e.automation_id != _WEB_ROOT else None
-        if e.kind in _PRESSABLE - {"text", "custom"}:
-            return None
+    """Only a directly identified field can receive text. A document ancestor proves nothing."""
+    field = hit.chain[0]
+    if (hit.complete and field.kind in {"edit", "document"} and field.automation_id != _WEB_ROOT
+            and not any(e.kind in _BUTTONS for e in hit.chain[1:])):
+        return field
     return None
+
+
+@dataclass(frozen=True)
+class _DispatchGuard:
+    """The Windows input layer checks this after positioning and before each batch of events."""
+    cancel: Any
+    verify: Any
+
+    def is_set(self) -> bool:
+        _check(self.cancel)
+        self.verify()
+        return self.cancel is not None and self.cancel.is_set()
 
 
 def _runs_program(names: Any) -> str:
@@ -196,7 +209,6 @@ class Executor:
     def __init__(self, cfg: Any, hands: Any = None):
         self._cfg = cfg
         self.hands = hands or Hands()
-        self._judged: Tuple[Any, Any] = (None, None)  # the last action judged, and what was there
 
     def use(self, cfg: Any) -> None:
         self._cfg = cfg
@@ -229,114 +241,101 @@ class Executor:
         process = _stem(hit.process)
         if hit.pid in self.hands.own_processes():
             return Judgement(DENY, reason="That is one of my own windows.")
-        if hit.elevated or process in _SECURITY:
+        if not process or hit.elevated or process in _SECURITY:
             return Judgement(DENY, reason="Windows protects that window, so you have to do that yourself.")
         if hit.hwnd != observation.hwnd:
             raise Changed()  # something else covers the point or has taken the focus
         if any(e.password for e in hit.chain):
             return Judgement(DENY, reason="That is a password field, so you have to fill it in yourself.")
-        if act.kind in ("type", "key", "drag", "right"):  # a right-click pastes into a console
-            if process in _CONSOLES:
+        if process == "explorer" and self.hands.window_class(hit.hwnd) == _RUN_DIALOG_CLASS:
+            return Judgement(DENY, reason="I do not operate the Run box.")
+        if act.kind in ("type", "key", "drag", "right"):
+            from ..tools.builtin.windows.ui_control import is_console
+            labels = (label for e in hit.chain for label in (e.name, e.automation_id, e.class_name) if label)
+            if process in _CONSOLES or any(is_console(label) for label in labels):
                 return Judgement(DENY, reason="I do not type into terminals or script consoles.")
-            if process == "explorer" and self.hands.window_class(hit.hwnd) == _RUN_DIALOG_CLASS:
-                return Judgement(DENY, reason="I do not type into the Run box.")
+        if not all(e.enabled for e in hit.chain):
+            raise Changed()
         return None
 
     def judge(self, act: Act, observation: Observation) -> Judgement:
         """How safe ``act`` is on the screen as it is now. Raises ``Changed`` when the screen is another one."""
         if act.kind == WAIT:
             return Judgement(SAFE)
-        self._judged = (None, None)
         if act.point is None:
             self.hands.bring_front(observation.hwnd)
-        judgement, hit = self._judge_now(act, observation)
-        self._judged = (act, (judgement, hit))
-        return judgement
+        return self._judge_now(act, observation)
 
-    def _judge_now(self, act: Act, observation: Observation) -> Tuple[Judgement, Any]:
+    def _judge_now(self, act: Act, observation: Observation) -> Judgement:
         hit = self._look(act)
         refused = self._where(act, observation, hit)
         if refused is not None:
-            return refused, hit
+            return refused
         element = self._element(act, hit)
-        if element is not None and (not element.enabled or overlaps(element.rect, observation.rect) != act.target.rect):
+        if element is not None and (overlaps(element.rect, observation.rect) != act.target.rect
+                                    or act.target.state and element.state and element.state != act.target.state):
             raise Changed()
         where = f" in {_clip(observation.application)}" if observation.application else ""
-        if act.kind in CLICKS:
-            judgement = self._judge_click(act, observation, hit, where)
-        elif act.kind == "type":
-            judgement = self._judge_type(act, hit, where)
+        destination = None
+        if act.kind == "type":
+            if _field(hit) is None:
+                raise CannotAct("There is no verified text field there.")
+            if set(act.text) & {"\n", "\t"} and not _native_document(hit) and not act.clear:
+                raise CannotAct("Text of several lines can only replace what that field holds.")
+            # Include the implicit click which places the caret.
+            judgement = self._activation(act, observation, hit, "focus and type in" if act.point else "type in", where)
+        elif act.kind in CLICKS:
+            verb = {"click": "click", "double": "double-click", "right": "right-click"}[act.kind]
+            judgement = self._activation(act, observation, hit, verb, where)
         elif act.kind == "key":
             judgement = self._judge_key(act, observation, hit, where)
         elif act.kind == "drag":
-            judgement = Judgement(CONFIRM, f"drag something{where}")
+            destination = self._look(Act("drag", act.end))
+            refused = self._where(act, observation, destination)
+            if refused is not None:
+                return refused
+            ends = [self._activation(act, observation, h, "drag", where) for h in (hit, destination)]
+            judgement = Judgement(DIALOG if any(j.tier == DIALOG for j in ends) else CONFIRM,
+                                  f'drag "{_clip(hit.chain[0].name)}" onto "{_clip(destination.chain[0].name)}"{where}')
         else:
             judgement = Judgement(SAFE)
-        return judgement, hit
-
-    def _judge_type(self, act: Act, hit: Any, where: str) -> Judgement:
-        self._element(act, hit)
-        field = _field(hit)
-        if field is None:
-            if any(e.kind in _PRESSABLE - {"text", "custom"} for e in hit.chain):
-                raise CannotAct("There is no text field there.")
-            return Judgement(CONFIRM, f"type into something I cannot identify{where}")
-        # A line break or tab outside a text document can press a button or send something. Set as a value, the
-        # whole text goes in without any key.
-        if set(act.text) & {"\n", "\t"} and not _native_document(hit) and not act.clear:
-            raise CannotAct("Text of several lines can only replace what that field holds.")
-        return Judgement(SAFE)
-
-    def _judge_click(self, act: Act, observation: Observation, hit: Any, where: str) -> Judgement:
-        element = self._element(act, hit)
-        if act.kind == "right":
-            return Judgement(SAFE)  # it opens a menu, whose items are judged when they are chosen
-        pressed = element or next((e for e in hit.chain if e.kind in _PRESSABLE and e.name), None)
-        live = [e for e in hit.chain if e.kind in _PRESSABLE and e.name]
-        named = [e.name for e in live if e.kind not in _ROWS or len(e.name.split()) <= _ROW_WORDS]
-        verb = "double-click" if act.kind == "double" else "click"
-        # What the look called it can only add to the risk.
-        looked = [act.target.name] if act.target is not None and act.target.name and (
-            act.target.kind not in _ROWS | _FIELDS) else []
-        for name in named + looked:
-            risky = self._judge_name(name, observation)
-            if risky:
-                return Judgement(risky, f'{verb} "{_clip(name)}"{where}')
-        # One click selects a file and follows a link; on anything else it can start the program.
-        program = _runs_program(e.name for e in live
-                                if act.kind == "double" or e.kind not in _ROWS | {"hyperlink", "text"})
-        if program:
-            return Judgement(CONFIRM, f'run "{_clip(program)}"')
-        if pressed is None or not pressed.name:
-            inner = pressed or hit.chain[0]
-            if inner.kind not in _HARMLESS_UNNAMED and not _native_document(hit):
-                return Judgement(CONFIRM, f"click things I cannot identify{where} for this request", blind=True,
-                                 hwnd=hit.hwnd)
-        return Judgement(SAFE)
+        return replace(judgement, hit=hit, destination=destination, proposed=act)
 
     @staticmethod
-    def _judge_name(name: str, observation: Observation) -> str:
-        from ..tools.builtin.windows.ui_control import is_generic_accept, is_irreversible, needs_dialog
-        if needs_dialog(name):
-            return DIALOG
-        if is_irreversible(name):
-            return CONFIRM
-        if is_generic_accept(name) and (any(is_irreversible(t.name) for t in observation.targets)
-                                        or any(is_irreversible(t) for t in observation.texts)):
-            return CONFIRM
-        return ""
-
-    @staticmethod
-    def _judge_enter(hit: Any, where: str) -> Judgement:
-        """Enter sends messages and forms. It is routine only where it cannot."""
-        from ..tools.builtin.windows.ui_control import is_search_field
-        focus, process = hit.chain[0], _stem(hit.process)
-        address_bar = (process in _BROWSERS and focus.kind in ("edit", "combobox") and hit.complete
-                       and not focus.in_document)
-        search = focus.kind in _FIELDS and (is_search_field(focus.name) or focus.automation_id == "SearchEditBox")
-        if process in _SYSTEM_SEARCH or address_bar or search or _native_document(hit):
+    def _activation(act: Act, observation: Observation, hit: Any, verb: str, where: str) -> Judgement:
+        """An inner label, a model target and a parent can only add to one another's risk."""
+        from ..tools.builtin.windows.ui_control import autopilot_risk, is_generic_accept
+        receiver = hit.chain[0]
+        names = [e.name for e in hit.chain if e.name]
+        if act.target and act.target.name:
+            names.append(act.target.name)
+        if any(is_generic_accept(name) for name in names):
+            names.extend(observation.texts)
+            names.extend(t.name for t in observation.targets)
+        risks = [(autopilot_risk(name), name) for name in names]
+        for effect, tier in (("dialog", DIALOG), ("confirm", CONFIRM)):
+            for risk, name in risks:
+                if risk == effect:
+                    return Judgement(tier, f'{verb} "{_clip(receiver.name or name)}"{where}'
+                                     + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""))
+        if act.kind == "type":
+            if receiver.kind == "document" and not _native_document(hit):
+                return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}')
             return Judgement(SAFE)
-        return Judgement(CONFIRM, f"press Enter{where}")
+        if not hit.complete or (not receiver.name and receiver.kind not in _HARMLESS_UNNAMED):
+            return Judgement(CONFIRM, f"{verb} something I cannot identify{where}")
+        program = _runs_program(names)
+        if act.kind == "double" or program or receiver.kind in _ROWS:
+            return Judgement(CONFIRM, f'{verb} "{_clip(program or receiver.name)}"{where}')
+        for parent in hit.chain[1:]:
+            if parent.kind in _BUTTONS and autopilot_risk(parent.name) != "routine":
+                return Judgement(CONFIRM, f'{verb} "{_clip(parent.name or receiver.name)}"{where}')
+        if _field(hit) is not None:
+            return Judgement(SAFE)
+        if (receiver.kind not in {"checkbox", "radiobutton", "tabitem", "scrollbar", "slider"}
+                and autopilot_risk(receiver.name) != "routine"):
+            return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}')
+        return Judgement(SAFE)
 
     def _judge_key(self, act: Act, observation: Observation, hit: Any, where: str) -> Judgement:
         from ..platform.windows import input_control
@@ -348,31 +347,24 @@ class Executor:
         if "win" in keys and keys & {"r", "x"}:
             return Judgement(DENY, reason="I do not use the Run box or the system menu.")
         plain = keys - {"shift"}
-        if plain in ({"enter"}, {"space"}):
-            key = next(iter(plain))
-            if focus.kind in _PRESSABLE - {"combobox"}:
-                risky = self._judge_name(focus.name, observation)
-                if risky:
-                    return Judgement(risky, f'press {key} on "{_clip(focus.name)}"{where}')
-                program = _runs_program([focus.name])
-                if program:
-                    return Judgement(CONFIRM, f'run "{_clip(program)}"')
-                if not focus.name:
-                    return Judgement(CONFIRM, f"press {key} on something I cannot identify{where}")
-                # Elsewhere, such as on a checkbox, Enter presses the default button of the window.
-                if key == "space" or focus.kind in _BUTTONS | _ROWS:
-                    return Judgement(SAFE)
-            if key == "enter":
-                return self._judge_enter(hit, where)
+        verb = f"press {'+'.join(chord)}"
+        if keys & {"enter", "space"}:
+            risk = self._activation(act, observation, hit, verb + " on", where)
+            if risk.tier != SAFE:
+                return risk
+            if plain == {"space"} or plain == {"enter"} and (focus.kind in _BUTTONS or _native_document(hit)):
+                return Judgement(SAFE)
+            return Judgement(CONFIRM, verb + where)
         single = next(iter(plain)) if len(plain) == 1 else ""
         routine = (single in _PLAIN_KEYS
-                   or len(single) == 1 and _field(hit) is not None  # elsewhere a letter is a command
-                   or "ctrl" in plain and len(plain) == 2 and next(iter(plain - {"ctrl"})) in _CTRL_KEYS
-                   or "win" in plain and len(plain) == 2 and next(iter(plain - {"win"})) in _WIN_KEYS
-                   or plain in ({"alt", "left"}, {"alt", "right"}, {"alt", "tab"}))
+                   or len(single) == 1 and _field(hit) is not None
+                   or "ctrl" in keys and len(keys) == 2 and next(iter(keys - {"ctrl"})) in _CTRL_KEYS
+                   or "win" in keys and len(keys) == 2 and next(iter(keys - {"win"})) in _WIN_KEYS
+                   or keys in ({"alt", "left"}, {"alt", "right"}, {"alt", "tab"}))
         if routine and not input_control.is_destructive(chord):
             return Judgement(SAFE)
-        return Judgement(CONFIRM, f"press {'+'.join(chord)}{where}")
+        risk = self._activation(act, observation, hit, verb + " on", where)
+        return risk if risk.tier != SAFE else Judgement(CONFIRM, verb + where)
 
     # -- acting ---------------------------------------------------------------------------------------------------
 
@@ -381,16 +373,17 @@ class Executor:
             raise CannotAct("That needs the real mouse and keyboard, which are off. You can allow them in Settings, "
                             "under Autopilot.")
 
-    def perform(self, act: Act, observation: Observation, stop: Any) -> str:
-        """Do a judged action once and say what was done, for the model. Raises ``Changed`` or ``CannotAct``."""
-        if act.kind == WAIT:
-            return "waited"
-        (judged, before), self._judged = self._judged, (None, None)
-        judgement, hit = self._judge_now(act, observation)
-        if judged is not act or before != (judgement, hit):
-            raise Changed()  # another control, or a riskier one, than the one that was judged
+    def perform(self, act: Act, observation: Observation, judged: Judgement, stop: Any) -> str:
+        """Check the immutable judgement again, including at every physical dispatch boundary."""
+        def verify():
+            if judged.tier == DENY or self._judge_now(act, observation) != judged:
+                raise Changed()
+
         _check(stop)
-        done = getattr(self, "_do_" + ("click" if act.kind in CLICKS else act.kind))(act, hit, stop)
+        verify()
+        _check(stop)
+        guard = _DispatchGuard(stop, verify)
+        done = getattr(self, "_do_" + ("click" if act.kind in CLICKS else act.kind))(act, judged.hit, guard)
         debug_log(f"acted: {act.kind} ({done})", "autopilot")
         return done
 
@@ -408,7 +401,9 @@ class Executor:
             raise CannotAct("Windows protects that control.") from None
         if outcome == "changed":
             raise Changed()
-        _check(stop)
+        _check(stop.cancel)
+        if outcome != "done":
+            _check(stop)
         return outcome == "done"
 
     def _do_click(self, act: Act, hit: Any, stop: Any) -> str:
@@ -417,16 +412,14 @@ class Executor:
             return "done"
         self._need_input()
         self.hands.click(*act.point, button, count, stop)
-        _check(stop)
+        _check(stop.cancel)
         return "clicked"
 
     def _check_focus(self, hit: Any, stop: Any) -> None:
         """Both a click and Select All can cause the application to redirect subsequent keys."""
         _check(stop)
         focus = self.hands.focused()
-        if (focus is None or not focus.chain or focus.hwnd != hit.hwnd or focus.pid != hit.pid
-                or focus.elevated or any(e.password for e in focus.chain)
-                or (_field(hit) or hit.chain[0]) != (_field(focus) or focus.chain[0])):
+        if focus != hit:
             raise Changed()
         _check(stop)
 
@@ -440,23 +433,25 @@ class Executor:
             self._need_input()
         if act.point:
             self.hands.click(*act.point, "left", 1, stop)
-            self._check_focus(hit, stop)
+        cancel = stop.cancel
+        stop = _DispatchGuard(cancel, lambda: self._check_focus(hit, cancel))
+        _check(stop)
         if act.clear:
             self.hands.press("ctrl+a", stop)
-            self._check_focus(hit, stop)
+            _check(stop)
         sent = self.hands.type_text(act.text, stop)
         return "typed" if sent >= len(act.text) else "typing was interrupted"
 
     def _do_key(self, act: Act, _hit: Any, stop: Any) -> str:
         self._need_input()
         self.hands.press(act.text, stop)
-        _check(stop)
+        _check(stop.cancel)
         return "pressed"
 
     def _do_scroll(self, act: Act, hit: Any, stop: Any) -> str:
         if self.input_allowed:
             self.hands.scroll(*(act.point or _centre(hit.chain[0].rect)), act.notches, stop)
-            _check(stop)
+            _check(stop.cancel)
             return "scrolled"
         for _ in range(max(1, abs(act.notches) // 3)):
             if not self._pattern(act, hit, "scroll_down" if act.notches > 0 else "scroll_up", stop):

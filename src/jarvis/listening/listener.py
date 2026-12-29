@@ -506,10 +506,13 @@ class VoiceListener(threading.Thread):
     """Main voice listening thread that orchestrates all voice processing."""
 
     # Speech engaged only because an Autopilot session is on: the utterance being processed, and the request.
+    _private_speech = False
     _session_only = False
     _request_session_only = False
     # Whether the request is the words heard, not a model's reading of them.
     _request_own_words = True
+    _speaker_accepted = False
+    _request_may_control = False
 
     # Diagnostics state; class defaults keep partially constructed listeners valid.
     _whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
@@ -762,7 +765,7 @@ class VoiceListener(threading.Thread):
         from ..config import get_default_config
         return float(get_default_config()["tts_rate"])
 
-    def track_tts_start(self, tts_text: str) -> None:
+    def track_tts_start(self, tts_text: str, private_sources=()) -> None:
         """Called when TTS starts speaking."""
         if self.tts and self.tts.enabled:
             # Calculate baseline energy from recent audio samples
@@ -770,6 +773,10 @@ class VoiceListener(threading.Thread):
             if self._recent_audio_energy:
                 baseline_energy = sum(self._recent_audio_energy) / len(self._recent_audio_energy)
 
+            from ..autopilot import session
+            sources = getattr(getattr(self, "dialogue_memory", None), "sources_for_text", None)
+            self._private_speech = (session.active() or session.PRIVATE_SOURCE in private_sources
+                                    or bool(sources and session.PRIVATE_SOURCE in sources(tts_text)))
             self.echo_detector.track_tts_start(tts_text, baseline_energy)
             self._barge_in_settle()
 
@@ -846,6 +853,10 @@ class VoiceListener(threading.Thread):
         text_lower = text.strip().lower()
 
         if speaker_rejected:
+            from ..autopilot import session
+            if session.active() and self._is_bare_stop(extract_query_after_wake(
+                    text_lower, getattr(self.cfg, "wake_word", "jarvis"), list(getattr(self.cfg, "wake_aliases", [])))):
+                session.stop("stop phrase")
             debug_log("utterance ignored: not the owner's voice", "voice")
             print("  🔇 Heard another voice (ignored)", flush=True)
             self._wake_timestamp = None
@@ -1073,9 +1084,14 @@ class VoiceListener(threading.Thread):
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
         # Speech that only an Autopilot session engaged answers no confirmation, here or in the reply engine.
-        self._session_only = (autopilot_on and self._wake_timestamp is None
-                              and not self.state_manager.was_speech_during_hot_window(
-                                  utterance_start_time, utterance_end_time))
+        self._speaker_accepted = speaker_accepted
+        if (autopilot_active or getattr(self.cfg, "autopilot_enabled", False) is True) and self._wake_timestamp is None:
+            # The normal hot window can skip wake detection. It confers no Control authority.
+            name = getattr(self.cfg, "wake_word", "jarvis")
+            aliases = list(set(getattr(self.cfg, "wake_aliases", [])) | {name})
+            if is_wake_word_detected(text_lower, name, aliases, float(getattr(self.cfg, "wake_fuzzy_ratio", 0.78))):
+                self._wake_timestamp = utterance_start_time
+        self._session_only = autopilot_active and self._wake_timestamp is None and not speaker_accepted
         # A stop phrase alone ends the session whatever else it answers. The words Jarvis is saying do not: a stop
         # captured while it spoke was judged above, before the echo checks.
         if autopilot_active and not (received_during_tts and same_tts_context) and self._is_bare_stop(
@@ -1137,7 +1153,12 @@ class VoiceListener(threading.Thread):
                     return
 
         # A stop for a running request must not answer an unrelated pending question.
-        if self._handle_pending_confirmation(text_lower, utterance_start_time, utterance_end_time):
+        if controlling and self._session_only:
+            self._transcript_buffer.mark_segment_processed(text_lower)
+            self._end_own_engagement(engaged_here)
+            return
+        if not self._session_only and self._handle_pending_confirmation(
+                text_lower, utterance_start_time, utterance_end_time):
             return
 
         # A complete routine command reuses normal dispatch, output and query lock.
@@ -1158,6 +1179,7 @@ class VoiceListener(threading.Thread):
                 fast_query, self.cfg, self._last_detected_language, addressed=addressed, ambient=ambient)
             if fast_match is not None:
                 self._request_addressed = addressed
+                self._request_may_control = addressed or speaker_accepted
                 self._request_session_only = self._session_only
                 self._request_own_words = True
                 debug_log(f'FAST_ROUTE voice family={fast_match.family} tool={fast_match.tool_name}; judge and collection skipped', 'routing')
@@ -1209,10 +1231,14 @@ class VoiceListener(threading.Thread):
         judge = self._intent_judge
         if (not skip_intent_judge_during_tts and has_engagement_signal and not plain_request
                 and judge is not None and judge.available):
+            segments = self._transcript_buffer.get_last_seconds(self._buffer_duration)
+            if autopilot_active or self._private_speech:
+                segments = [s for s in segments if not s.is_during_tts]
             call = functools.partial(
-                judge.judge, segments=self._transcript_buffer.get_last_seconds(self._buffer_duration),
+                judge.judge, segments=segments,
                 wake_timestamp=self._wake_timestamp,
-                last_tts_text=(self.echo_detector._last_tts_text or "") if same_tts_context else "",
+                last_tts_text=(self.echo_detector._last_tts_text or "")
+                if same_tts_context and not autopilot_active and not self._private_speech else "",
                 last_tts_finish_time=same_context_finish, in_hot_window=could_be_hot_window,
                 current_text=text_lower,
             )
@@ -1386,8 +1412,8 @@ class VoiceListener(threading.Thread):
             debug_log("Voice confirmation rejected by user", "safety")
             self._deliver_confirmed_result("Action cancelled.", False)
             return True
-        # Unrelated or expired: the store has dropped the request; the speech
-        # continues through normal processing.
+        # Unrelated speech continues. Control keeps its question until the planner
+        # distinguishes a new instruction from a side question.
         debug_log(f"Voice confirmation {voice_status.value.lower()}", "safety")
         return False
 
@@ -1401,20 +1427,25 @@ class VoiceListener(threading.Thread):
         from ..tools.confirmation import withheld_text
         icon = "⚠️" if success is None else ("✅" if success else "❌")
         print(f"  {icon} {withheld_text(reply, private_sources)}", flush=True)
-        self._speak_reply(reply)
+        from ..autopilot.session import PRIVATE_SOURCE
+        if PRIVATE_SOURCE in private_sources:
+            self._speak_reply(reply, private_sources=private_sources)
+        else:
+            self._speak_reply(reply)
 
-    def speak_announcement(self, text: str) -> None:
+    def speak_announcement(self, text: str, private_sources=()) -> None:
         """Speak something Jarvis says on its own (a timer, alarm or reminder) through the normal reply
         output, so a stop or barge-in cuts it like any reply and the hot window opens after it.
         While the user is mid-request or a reply is being generated it is only queued for speech, so it
         never ends that engagement or changes the face. Thread-safe: TTS output is queue-based."""
+        options = {"private_sources": private_sources} if private_sources else {}
         if self._is_engaged() or self._unspoken_replies():
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
-                self.track_tts_start(text)
+                self.track_tts_start(text, **options)
                 self.tts.speak(text)
             return
-        self._speak_reply(text)
+        self._speak_reply(text, **options)
 
     def _prepare_reply(self, text: str, names: list[str]) -> None:
         """Start one opted-in cloud request on the normal serial reply worker."""
@@ -1472,7 +1503,8 @@ class VoiceListener(threading.Thread):
                 else:
                     selection_request = pin_for_voice(cancelled)
         self._reply_executor.submit(self._generate_reply, query, self._last_detected_language, self._turn,
-                                    cancelled, addressed, may_confirm, own_words, selection_request)
+                                    cancelled, addressed, may_confirm, own_words, selection_request,
+                                    addressed or self._request_may_control)
 
     def _dispatch_query(self, query: str) -> None:
         """
@@ -1510,7 +1542,7 @@ class VoiceListener(threading.Thread):
 
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
                         cancelled: threading.Event, addressed: bool = True, may_confirm: bool = True,
-                        own_words: bool = True, selection_request=None) -> None:
+                        own_words: bool = True, selection_request=None, may_control: bool = True) -> None:
         """Run the reply engine for one query on the reply worker and speak it."""
         voice = None
         if getattr(self.tts, "speaks_sentences", None) is True and self.tts.enabled:
@@ -1536,7 +1568,7 @@ class VoiceListener(threading.Thread):
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
                         language=language, addressed=addressed, may_confirm=may_confirm,
-                        own_words=own_words, voice=voice,
+                        own_words=own_words, voice=voice, may_control=may_control,
                         selection_request=selection_request,
                     )
                     wait_for_approval()  # A provider can finish without a deliverable reply.
@@ -1590,6 +1622,7 @@ class VoiceListener(threading.Thread):
         ``addressed`` defaults to whether this utterance carried the wake word.
         """
         self._request_addressed = self._wake_timestamp is not None if addressed is None else addressed
+        self._request_may_control = self._request_addressed or self._speaker_accepted
         self._request_session_only = self._session_only and not self._request_addressed
         # What follows in the collection is added as heard, so only the query itself can be a model's wording.
         heard = extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
@@ -1652,7 +1685,8 @@ class VoiceListener(threading.Thread):
         if self._turn is not None:
             self._turn.mark(stage, duration_ms)
 
-    def _begin_speech(self, text: str, turn: Optional[TurnLatency], spoken: threading.Event) -> Optional[dict]:
+    def _begin_speech(self, text: str, turn: Optional[TurnLatency], spoken: threading.Event,
+                      private_sources=()) -> Optional[dict]:
         """Prepare the listener for a reply that is about to be spoken, starting with ``text``.
 
         Returns the TTS callbacks that end it, or None when the reply was stopped first.
@@ -1679,7 +1713,10 @@ class VoiceListener(threading.Thread):
             if spoken.is_set():
                 return None
             self._latest_spoken_reply = spoken
-            self.track_tts_start(text)
+            if private_sources:
+                self.track_tts_start(text, private_sources)
+            else:
+                self.track_tts_start(text)
             debug_log(f"starting TTS for reply ({len(text)} chars)", "voice")
             if turn is not None:
                 turn.mark("TTS requested")
@@ -1707,7 +1744,7 @@ class VoiceListener(threading.Thread):
             reply.interrupt()
 
     def _speak_reply(self, reply: Optional[str], turn: Optional[TurnLatency] = None,
-                     reply_flag: Optional[threading.Event] = None) -> None:
+                     reply_flag: Optional[threading.Event] = None, private_sources=()) -> None:
         """Speak a reply and open the hot window when it finishes.
 
         ``reply_flag`` is the cancel flag of the reply worker job speaking it, so
@@ -1715,7 +1752,7 @@ class VoiceListener(threading.Thread):
         """
         spoken = reply_flag if reply_flag is not None else threading.Event()
         if reply and self.tts and self.tts.enabled:
-            callbacks = self._begin_speech(reply, turn, spoken)
+            callbacks = self._begin_speech(reply, turn, spoken, private_sources)
             if callbacks is not None:
                 self.tts.speak(reply, cancel=spoken, **callbacks)
         else:
@@ -2044,24 +2081,17 @@ class VoiceListener(threading.Thread):
         return True
 
     def _stop_commands(self) -> list:
-        stop_commands = getattr(self.cfg, "stop_commands", None)
-        if isinstance(stop_commands, (list, tuple)) and stop_commands:
-            return [str(command).lower() for command in stop_commands if str(command).strip()]
-        from ..config import get_default_config
-        return list(get_default_config()["stop_commands"])
+        from .stop import stop_commands
+        return stop_commands(self.cfg)
 
     @staticmethod
     def _without_phrases(text: str, phrases: list) -> str:
-        """``text`` with every whole-word occurrence of ``phrases`` removed."""
-        for phrase in phrases:
-            text = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", " ", text)
-        return text
+        from .stop import without_phrases
+        return without_phrases(text, phrases)
 
     def _is_bare_stop(self, text: str) -> bool:
-        """True when ``text`` (the wake word already removed) is configured stop phrases and nothing else."""
-        if not re.search(r"\w", text, re.UNICODE):
-            return False
-        return not re.search(r"\w", self._without_phrases(text, self._stop_commands()), re.UNICODE)
+        from .stop import is_bare_stop
+        return is_bare_stop(text, self.cfg)
 
     def _is_spoken_stop(self, text_lower: str, utterance_start_time: float) -> bool:
         """True when speech captured during TTS is nothing but a stop phrase (and the wake word).
@@ -2779,8 +2809,10 @@ class VoiceListener(threading.Thread):
             speaker_accepted=getattr(result, "speaker_verdict", None) is Verdict.OWNER,
         )
 
-    @staticmethod
-    def _show_echo(text: str) -> None:
+    def _show_echo(self, text: str) -> None:
+        if self._private_speech:
+            debug_log("private speech echo withheld", "voice")
+            return
         preview = text[:50] + ("..." if len(text) > 50 else "")
         print(f'  🔇 Heard (echo): "{preview}"', flush=True)
 

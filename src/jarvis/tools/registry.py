@@ -33,6 +33,7 @@ from .request_scope import CallContext, note_outside_content, request_origin, to
 from .types import ToolExecutionResult
 from ..config import Settings
 from ..debug import debug_log
+from ..platform.windows._bounded import launch_guard
 from ..routines.definitions import NEVER_STEPS
 from ..routines.journal import get_journal
 from .step_log import STATUS_DECLINED, STATUS_DONE, STATUS_FAILED, STATUS_UNKNOWN, STATUS_WAITING, get_step_log
@@ -613,7 +614,7 @@ def run_tool_with_retries(
 def _record(name: str, tool_args, schema) -> None:
     """Note a successful call in the recent-actions journal; recording never changes the result. A limited
     request (``request_policy``) leaves nothing: it is not something the owner did."""
-    if current_policy() is not None:
+    if current_policy() is not None or launch_guard.get() is not None:
         return
     try:
         get_journal().record(name, tool_args if isinstance(tool_args, dict) else {}, schema)
@@ -626,7 +627,7 @@ def _step(name: str, status: str, tool=None, args=None, result=None) -> None:
 
     Only a successful call asks the tool for its own words (``step_note``); every other outcome is named
     after the tool, so error text and arguments of a failed or refused call never reach a step."""
-    if name in NEVER_STEPS or current_policy() is not None:  # a shared speaker's calls are not the chat's
+    if name in NEVER_STEPS or current_policy() is not None or launch_guard.get() is not None:
         return
     label = summary = None
     if status == STATUS_DONE and tool is not None:
@@ -710,6 +711,9 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         if authorised:
             approval = safety_req
             debug_log(f"Tool '{name}' confirmed ({safety_req.tier.value}); proceeding to execute.", "safety")
+        elif launch_guard.get() is not None:
+            # The enclosing exact-action question owns the only decision for a guarded launch.
+            return ToolExecutionResult(False, None, "The launch no longer matches the approval.")
         elif policy is not None:
             # Whoever answered "yes" there might not be the owner, so nothing is ever asked.
             debug_log(f"Tool '{name}' refused: needs a confirmation a {request_origin()} request cannot give",

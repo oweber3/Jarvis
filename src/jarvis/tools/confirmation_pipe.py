@@ -43,18 +43,21 @@ class PipeDialogPresenter:
     def __init__(self, write_line: Callable[[str], None]) -> None:
         self._write_line = write_line
         self._lock = threading.Lock()
-        self._waiting: Dict[str, tuple[Callable[[bool | str], Any], bool]] = {}
+        self._waiting: Dict[str, tuple[Callable[[bool | str], Any], bool, bool]] = {}
 
     def __call__(self, request: Any, resolve: Callable[[bool | str], Any]) -> Optional[_PipeDialogHandle]:
         request_id = str(request.id)
+        autopilot = request.tool_name == "autopilotAction"
         with self._lock:
-            self._waiting[request_id] = (resolve, getattr(request, "preview", None) is not None)
+            self._waiting[request_id] = (resolve, getattr(request, "preview", None) is not None, autopilot)
         data = {
             "id": request_id,
             "action": str(request.action or ""),
             "target": str(request.target or ""),
             "consequence": str(request.consequence) if request.consequence else None,
         }
+        if autopilot:
+            data["autopilot"] = True
         if getattr(request, "preview", None) is not None:
             # Keep untrusted marker strings and line breaks out of the desktop's IPC demultiplexer.
             data["preview"] = base64.b64encode(json.dumps(request.preview).encode()).decode("ascii")
@@ -76,15 +79,19 @@ class PipeDialogPresenter:
             payload = None
         request_id = payload.get("id") if isinstance(payload, dict) else None
         approved = payload.get("approved") if isinstance(payload, dict) else None
-        if not isinstance(request_id, str) or not (isinstance(approved, bool) or approved in ("shown", "retry", "copy")):
+        window = isinstance(approved, str) and approved.startswith("window:")
+        if not isinstance(request_id, str) or not (isinstance(approved, bool) or window
+                                                   or approved in ("shown", "retry", "copy")):
             debug_log("Ignored a malformed desktop confirmation answer", "safety")
             return True
         with self._lock:
             waiting = self._waiting.get(request_id)
-            if waiting and waiting[1] and approved == "shown":
+            if window:
+                resolve = waiting[0] if waiting and waiting[2] else None
+            elif waiting and waiting[1] and approved == "shown":
                 resolve = waiting[0]
             elif waiting and (isinstance(approved, bool) or waiting[1]):
-                resolve, _ = self._waiting.pop(request_id)
+                resolve = self._waiting.pop(request_id)[0]
             else:
                 resolve = None
         if resolve is None:

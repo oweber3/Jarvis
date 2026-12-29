@@ -265,7 +265,10 @@ class ChatHub:
         else:
             source = "voice"
         steps = self._take_steps(turn) if turn.role == "assistant" else []
-        self._store.append_message(chat_id, turn.role, turn.content, ts=turn.ts, source=source,
+        from ..autopilot.session import PRIVATE_SOURCE
+        # Keep ordering and rewind ids without copying the screen into SQLite or its journal.
+        content = "[Private Autopilot turn]" if PRIVATE_SOURCE in turn.private_sources else turn.content
+        self._store.append_message(chat_id, turn.role, content, ts=turn.ts, source=source,
                                    private=bool(turn.private), private_sources=turn.private_sources,
                                    steps=steps,
                                    attachments=self._claim_attachments() if turn.role == "user" else ())
@@ -742,11 +745,20 @@ class ChatHub:
             "active_chat_id": self._store.get_active_chat_id(),
         }
 
-    def snapshot(self, after: int) -> Dict[str, Any]:
+    def snapshot(self, after: int, *, desktop: bool = False) -> Dict[str, Any]:
         active = self._store.get_active_chat_id()
         chat = self._store.get_chat(active) if active else None
         messages = self._store.messages(active, after) if chat is not None else []
         newest = self._store.last_messages(active, 1) if chat is not None else []
+        visible = [message_dict(m) for m in messages]
+        if desktop and messages and self._memory is not None:
+            from ..autopilot.session import PRIVATE_SOURCE
+            if any(PRIVATE_SOURCE in m.private_sources for m in messages):
+                live = {(t.ts, t.role): t.content for t in self._memory.messages_after(0)
+                        if PRIVATE_SOURCE in t.private_sources}
+                for row, m in zip(visible, messages):
+                    if PRIVATE_SOURCE in m.private_sources:
+                        row["text"] = live.get((m.ts, m.role), row["text"])
         with self._cond:
             if newest:  # a notice older than a stored turn belongs to the past and goes
                 self._notices = deque((n for n in self._notices if n["ts"] >= newest[0].ts), maxlen=MAX_NOTICES)
@@ -762,7 +774,7 @@ class ChatHub:
             "busy_query": self._typed_in_flight(),
             "active_chat_id": chat.id if chat else None,
             "chat": chat_dict(chat) if chat else None,
-            "messages": [message_dict(m) for m in messages],
+            "messages": visible,
             "notices": notices,
             "live_steps": self._live_steps(),
             "mode": self._backend.reply_mode_state(),
@@ -770,7 +782,7 @@ class ChatHub:
             "cloud": self._backend.cloud_model_state(),
         }
 
-    def wait(self, rev: int, after: int, timeout_sec: float) -> Dict[str, Any]:
+    def wait(self, rev: int, after: int, timeout_sec: float, *, desktop: bool = False) -> Dict[str, Any]:
         """Return as soon as ``rev`` is stale or the open chat has messages newer than ``after``, or after the timeout."""
         deadline = time.monotonic() + max(0.0, timeout_sec)
         active = self._store.get_active_chat_id()
@@ -781,4 +793,4 @@ class ChatHub:
                 if remaining <= 0:
                     break
                 self._cond.wait(remaining)
-        return self.snapshot(after)
+        return self.snapshot(after, desktop=desktop)

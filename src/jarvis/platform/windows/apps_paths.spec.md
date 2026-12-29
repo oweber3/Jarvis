@@ -16,6 +16,8 @@
 
 ## Applications
 
+For an Autopilot launch, carry the approved app entry or website address and cancellation through the bounded Windows worker. Recheck the destination, expiry and stop signal immediately before launching. Keep these calls out of recent actions, chat steps and desktop referents. See `autopilot/autopilot.spec.md`.
+
 - The catalogue combines per-user and shared Start Menu shortcuts, current-user and machine App Paths in both registry views, and `Get-StartApps` application IDs. Discovery uses a fixed PowerShell script with an eight-second timeout, never user-supplied command text.
 - Installed Steam games join the catalogue (`platform/windows/steam.py`). Steam's install folder comes from the registry; `libraryfolders.vdf` lists every library and each library's `appmanifest_*.acf` supplies a game's id and name. Only fully installed games count, and tooling Steam installs as apps (the Steamworks redistributables, Proton and Linux runtimes) is skipped. A game launches through `steam://rungameid/<id>`, so Steam does its own launching and updating, and it resolves like any other application name. A game whose name equals a Start Menu entry is not listed twice. Missing Steam, unreadable manifests and any other Steam failure leave the rest of the catalogue untouched. Games have no discovered executable, so their windows are matched by name tokens and `focus` and `close` need a window handle.
 - For each shortcut the discovery script reads the executable it runs and the arguments it passes. A shortcut that passes arguments runs something more specific than its program (a script through `cmd.exe`, a folder through `explorer.exe`, an uninstall through `msiexec.exe`), so the program's executable stem does not name it.

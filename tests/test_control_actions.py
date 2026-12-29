@@ -74,7 +74,8 @@ def test_the_pattern_must_belong_to_the_window_that_was_judged(target, monkeypat
     target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: invoked.append(True))
     action = Act("click", (1, 2))
     seen = Observation(42, "Editor", (-100, 0, 100, 100), ())
-    assert executor.judge(action, seen).tier == "SAFE"
+    judged = executor.judge(action, seen)
+    assert judged.tier == "SAFE"
     dispatch = hands.act
 
     def dialog_opens(*args, **kwargs):
@@ -83,7 +84,7 @@ def test_the_pattern_must_belong_to_the_window_that_was_judged(target, monkeypat
 
     monkeypatch.setattr(hands, "act", dialog_opens)
     with pytest.raises(Changed):
-        executor.perform(action, seen, threading.Event())
+        executor.perform(action, seen, judged, threading.Event())
     assert not invoked
 
 
@@ -114,7 +115,8 @@ def test_modal_invoke(target):
     target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: closed.wait(3))
     start = time.monotonic()
     try:
-        assert c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click') == 'done'
+        with pytest.raises(c.ActionOutcomeUnknown):
+            c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click')
         assert 0.35 <= time.monotonic() - start < 1.5
     finally:
         closed.set()

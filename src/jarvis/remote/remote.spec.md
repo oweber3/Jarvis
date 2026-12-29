@@ -201,6 +201,8 @@ These are requirements, not defaults:
 
 ## Transcript
 
+Phone clients get a placeholder for a private Autopilot turn. They cannot see or resolve Autopilot confirmations, including desktop dialogs. A phone answer cannot authorise a PC action.
+
 The conversation is the web chat's: `ChatHub` mirrors the dialogue memory into the open chat in `ChatStore` (`webchat/webchat.spec.md`, Chats and the shared memory), so voice at the PC, desktop chat and the phone share one conversation. The desktop can opt out of saving desktop voice exchanges per chat. Phone speech always joins the open chat. Content is already redacted, because redaction runs before a turn enters the dialogue memory. Local notices (busy, no reply, stopped, not ready) are shown but never stored.
 
 ## The phone app

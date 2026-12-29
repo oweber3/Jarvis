@@ -1095,6 +1095,11 @@ class DialogueMemory:
             self._last_saved_timestamp = max(taken.last_saved, self._diary_marked)
             self._last_activity_time = since[-1][0] if since else taken.last_activity
 
+    def sources_for_text(self, content: str) -> FrozenSet[str]:
+        """Restrictions that follow a reply into delayed speech, even after its session ends."""
+        with self._lock:
+            return self._private_texts.get(_private_key(content), frozenset())
+
     def private_context_sources(self, max_tool_turns: int = 2) -> FrozenSet[str]:
         """The private sources the context a reply would see holds (empty when it holds none): those of
         restricted recent messages and of the last ``max_tool_turns`` tool turns recorded by
@@ -1255,14 +1260,19 @@ class DialogueMemory:
                 return []
             # Build timeline of (ts, payload) where payload is either a single
             # text message dict or a list of tool messages.
+            from ..autopilot.session import PRIVATE_SOURCE
             timeline: list = []
             for ts, role, content in self._context_turns():
+                if PRIVATE_SOURCE in self._sources(ts):
+                    continue
                 timeline.append((ts, "msg", {"role": role, "content": content}))
             # Keep only the last N tool turns. Tool carryover lives for
             # the conversation, not for RECENT_WINDOW_SEC: an active session
             # past the window still benefits from the prior tool result.
             # The engine clears ``_tool_turns`` on new-conversation entry.
             for ts, msgs in self._tool_turns[-max_tool_turns:]:
+                if PRIVATE_SOURCE in self._private_tool_turns.get(ts, ()):
+                    continue
                 truncated: list[dict] = []
                 for m in msgs:
                     mm = dict(m)

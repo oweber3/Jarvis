@@ -163,7 +163,14 @@ def read(hwnd: int, window: Optional[Rect] = None) -> VisibleControls:
     Raises ``ValueError`` for a window that runs as administrator and ``OSError`` when UI Automation fails. The
     caller bounds the time (``_bounded.run_bounded``)."""
     from . import displays
-    uia._require_readable(hwnd)
+    # Autopilot never reads administrator windows, even with an elevated host.
+    try:
+        pid = uia._window_pid(uia._user32(), hwnd)
+        protected = not pid or uia._process_elevated(pid, unknown=True)
+    except (OSError, AttributeError):
+        protected = True
+    if protected:
+        raise ValueError('I cannot verify that this window runs without administrator rights.')
     with displays.per_monitor_dpi():
         found = uia._with_uia(_read, hwnd, window)
     debug_log(f'visible controls: {len(found.controls)}, texts: {len(found.texts)}', 'windows')

@@ -74,6 +74,7 @@ class _Task:
     steps: int = 0
     following: bool = False                 # further steps come when the screen changes
     cancel: threading.Event = field(default_factory=threading.Event)
+    reply_cancel: Any = None                # belongs to the entire instruction, including later approvals
     typed: bool = False                     # asked in the text chat, which also gets any question
 
 
@@ -84,7 +85,6 @@ class _Session:
     mode: str
     level: str = LEVEL_GUIDE
     brain: Any = None
-    follows: bool = True                    # its brain is the one of the reply mode
     loop: Any = None                        # what does the work in Control
     ended: threading.Event = field(default_factory=threading.Event)
     task: Optional[_Task] = None
@@ -168,7 +168,8 @@ class AutopilotService:
 
     def _is_current(self, session: _Session, task: Optional[_Task] = None) -> bool:
         with self._lock:
-            return self._session is session and (task is None or session.task is task and not task.cancel.is_set())
+            return self._session is session and (task is None or session.task is task and not task.cancel.is_set()
+                                                and not (task.reply_cancel and task.reply_cancel.is_set()))
 
     # Presenting happens in order under ``_present_lock`` and never while ``_lock`` is held, so an overlay that is slow
     # to take an event holds up neither ``active`` nor the end of a session. Take ``_present_lock`` first, or not at all.
@@ -261,8 +262,7 @@ class AutopilotService:
                 self._opening = None
                 if (why is None and opening.shown and not opening.over and _presenter is presenter
                         and not self._closed and cfg is self._cfg):
-                    session = self._session = _Session(opening.number, self._clock(), mode, opening.level, brain,
-                                                       brains.follows_reply_mode(cfg), loop=loop)
+                    session = self._session = _Session(opening.number, self._clock(), mode, opening.level, brain, loop=loop)
             if session is None:
                 if loop is not None:
                     loop.close()
@@ -275,7 +275,7 @@ class AutopilotService:
             debug_log("session not started", "autopilot")
             raise AutopilotUnavailable(why or ("it was stopped before it began" if opening.stopped else
                                                "I could not show on screen that it is on, so I left it off"))
-        if session.follows and self._reply_mode() != session.mode:  # switched between the check and the session
+        if self._reply_mode() != session.mode:  # switched between the check and the session
             self._end(session, "reply mode changed")
             raise AutopilotUnavailable("the reply mode changed")
         if self._watch_on:
@@ -392,7 +392,7 @@ class AutopilotService:
     def on_reply_mode(self, mode: str, _enabled: Any = None) -> None:
         with self._lock:
             session = self._session
-        if session is not None and session.follows and mode != session.mode:
+        if session is not None and mode != session.mode:
             self._end(session, "reply mode changed")
 
     def close(self) -> None:
@@ -413,18 +413,18 @@ class AutopilotService:
                 self._session.task.cancel.set()
 
     def instruct(self, text: str, language: Optional[str] = None, cancel: Any = None, *,
-                 typed: bool = False) -> Optional[str]:
+                 typed: bool = False, guide_only: bool = False) -> Optional[str]:
         """What to say to a request made during a session, or ``None`` when it is not about the screen (or no
         session is on), which the normal reply path then answers. Empty words mean that Control is at work and says
         how it ended later. Raises ``RequestCancelled`` when the session ends, or ``cancel`` is set, while it is
         worked out."""
         with self._lock:
             session = self._session
-            if session is None:
+            if session is None or guide_only and session.level != LEVEL_GUIDE:
                 return None
             self.interrupt()
             before = session.task
-            task = _Task(text, (language or "en").split("-")[0], typed=typed)
+            task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel)
             session.task = task
             session.active_at = self._clock()
             loop = session.loop
@@ -437,12 +437,12 @@ class AutopilotService:
 
         try:
             if loop is not None:
-                words = loop.begin(session, task, cancel)
+                words = loop.begin(session, task)
                 if words is not None:
                     return words
                 step, seen = Step("other"), None
             else:
-                step, seen = self._work(session, task, changed=False, cancel=cancel)
+                step, seen = self._work(session, task, changed=False)
             if step is not None and step.kind == "other":
                 # A question on the side. The step on screen stays, and guiding carries on from it.
                 with self._lock:
@@ -475,11 +475,11 @@ class AutopilotService:
         if not self._is_current(session, task):
             raise RequestCancelled()
 
-    def _work(self, session: _Session, task: _Task, *, changed: bool, cancel: Any = None
+    def _work(self, session: _Session, task: _Task, *, changed: bool
               ) -> Tuple[Optional[Step], Optional[Observation]]:
         """Look and plan, looking again with a picture when the model asks for one. Returns the step and the look it
         was worked out from."""
-        signal = AnyCancel(session.ended, task.cancel, cancel)
+        signal = AnyCancel(session.ended, task.cancel, task.reply_cancel)
 
         def check() -> None:
             if signal.is_set():

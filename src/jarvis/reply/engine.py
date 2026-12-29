@@ -1051,6 +1051,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     attachments: tuple = (),
                     may_confirm: bool = True,
                     own_words: bool = True,
+                    may_control: bool = True,
                     voice: Optional[VoiceReply] = None,
                     selection_request=None) -> Optional[str]:
     """
@@ -1089,6 +1090,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             that carries attachments is never taken by a deterministic fast command.
         may_confirm: False for speech taken only because an Autopilot session is on (no wake word, no hot
             window): it neither approves nor cancels a pending action.
+        may_control: Whether the PC listener heard the wake word or recognised the owner.
         own_words: False when ``text`` is a model's reading of what was heard rather than the words
             themselves. A tool only the user may start (``autopilotControl``) then does not count it as their
             command.
@@ -1111,7 +1113,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 check_cancelled()
                 try:
                     return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                                             attachments, confirmation_ref, voice, may_confirm, own_words)
+                                             attachments, confirmation_ref, voice, may_confirm, own_words, may_control)
                 except Exception as exc:
                     if voice is None or not voice.begun:
                         raise
@@ -1133,7 +1135,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
 
 
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                      attachments, _confirmation_ref, voice, may_confirm=True, own_words=True) -> Optional[str]:
+                      attachments, _confirmation_ref, voice, may_confirm=True, own_words=True, may_control=True) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
     policy = current_policy()  # None for the owner's own requests
     # Step 1: Redact sensitive information
@@ -1143,12 +1145,29 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # Check pending confirmation before starting LLM deliberation
     from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
     _conf_store = get_confirmation_store()
+    from ..autopilot import session as autopilot
+    if own_words and not attachments and autopilot.active():
+        from ..listening.stop import is_bare_stop
+        if is_bare_stop(redacted.lower(), cfg):
+            autopilot.stop("stop phrase")
+            return _deliver_reply("Autopilot is off.", redacted, cfg, tts, dialogue_memory, quiet)
+    question = _conf_store.autopilot_question()
+    if question is not None and question.request.tool_name == "autopilotAction":
+        from ..tools.confirmation import match_voice_response
+        # Only the listener can date live speech against a question. A queued
+        # reply may have started before that question even existed.
+        if (origin != "chat" or question.execution_context["origin"] != "chat"
+                or not own_words or not may_confirm or attachments):
+            if match_voice_response(redacted, language or "en") != VoiceResponseStatus.UNRELATED:
+                return _deliver_reply("That cannot answer the pending question.", redacted, cfg, tts,
+                                      dialogue_memory, quiet)
     # A pending question is the owner's: a "yes" or anything else heard by a shared speaker leaves it alone.
     if policy is None and not may_confirm and _conf_store.has_pending_voice():
         debug_log("pending confirmation left alone: speech engaged only by the Autopilot session", "safety")
     elif policy is None and _conf_store.has_pending_voice():
         wait_for_approval()
-        _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en")
+        _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en",
+                                                         own_words=own_words)
         if _conf_status == VoiceResponseStatus.AFFIRMATIVE:
             _approved = _conf_store.claim_approved()
             if _approved is None:
@@ -1165,12 +1184,15 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                     )
             return _deliver_reply(redact(_reply), redacted, cfg, tts, dialogue_memory, quiet)
         elif _conf_status == VoiceResponseStatus.NEGATIVE:
-            _conf_store.clear_pending()
             _reply = "Action cancelled."
             return _deliver_reply(_reply, redacted, cfg, tts, dialogue_memory, quiet)
-        elif _conf_status in (VoiceResponseStatus.UNRELATED, VoiceResponseStatus.EXPIRED):
-            _conf_store.clear_pending()
 
+    # Unaddressed Guide speech may only ask for guidance, even if it names a fast command.
+    guidance_only = origin == "voice" and (
+        (not may_confirm and not addressed) or (not may_control and autopilot.active())
+    )
+    if guidance_only and (not autopilot.active() or autopilot.in_control()):
+        return ""
     from ..fastpath.dispatcher import match_command, dispatch
     if attachments:
         # The words are about what is attached, not a whole-utterance command.
@@ -1179,7 +1201,10 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         note_outside_content()  # file text, screen text and images are outside content, as a tool result is
     else:
         fast_match = match_command(redacted, cfg, language, addressed=addressed)
-    if fast_match is not None:
+    if fast_match is not None and not guidance_only:
+        if (not may_control and fast_match.tool_name == "autopilotControl"
+                and fast_match.args.get("level") == "control"):
+            return ""
         wait_for_approval()
         fast_reply = dispatch(fast_match, db, cfg, redacted, language,
                               executor=partial(run_tool_with_retries, request_ref=_confirmation_ref), quiet=quiet,
@@ -1197,11 +1222,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
             debug_log(f'FAST_ROUTE {refused.command_id} refused for a {origin} request', 'routing')
             return _deliver_reply(policy.refusal_for(refused.tool_name), redacted, cfg, tts, dialogue_memory, quiet)
     if not attachments and origin in ("voice", "chat"):
-        from ..autopilot import session as autopilot
         guide = autopilot.get_service()
         # During an Autopilot session a request about the screen is answered by showing it; any other
         # (``None``) goes on below as usual.
-        guided = (guide.instruct(redacted, language, current_cancel(), typed=origin == "chat")
+        if guide is not None and guide.active:
+            wait_for_approval()
+        guided = (guide.instruct(redacted, language, current_cancel(), typed=origin == "chat",
+                                 guide_only=guidance_only)
                   if guide is not None else None)
         if guided is not None:
             check_cancelled()
@@ -1210,6 +1237,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                 return ''  # Control is at work and says how it ended
             mark_turn_private(autopilot.PRIVATE_SOURCE)  # it can quote what is on the screen
             return _deliver_reply(guided, redacted, cfg, tts, dialogue_memory, quiet)
+    if guidance_only:
+        return ""
     from ..bridge import modes as reply_modes
     reply_mode = reply_modes.active_mode()
     if reply_mode != reply_modes.LOCAL:
@@ -1271,6 +1300,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         context_sources = getattr(dialogue_memory, "private_context_sources", None)
         sources = (context_sources(max_tool_turns=getattr(cfg, "tool_carryover_max_turns", 2))
                    if callable(context_sources) else frozenset())
+        if isinstance(sources, frozenset):
+            # These turns are omitted from the general reply context entirely.
+            sources = sources - {autopilot.PRIVATE_SOURCE}
         if isinstance(sources, frozenset) and sources:
             mark_turn_private(*sources)
             debug_log("turn context holds private data; reply kept private", "memory")

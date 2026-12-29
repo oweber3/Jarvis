@@ -35,6 +35,12 @@ Earlier project results on the 24 Control cases reported 24 correct for Terra an
 
 **Live boundary.** Windows OCR recognised generated text. A non-activating Win32 fixture exposed a real checkbox and a protected password field. One guarded Control trial with Terra toggled that checkbox exactly once in 2.407 s from instruction, with real input and captures disabled. Point ownership could not be established with the normal desktop hit test, so the trial used a lookup pinned to the fixture's checkbox handle, a test presenter and a simulated watcher. This measures neither physical input nor normal foreground targeting. Microphone start, physical takeover, mixed-scale hardware, real applications and long unattended runs have no live result here.
 
+### Safety follow-up
+
+All 16 offline transition cases and the isolated native UI Automation fixture passed after the safety changes. Across five runs with a simulated 120 ms load, the next decision took 0.199 to 0.221 s, with a median of 0.204 s. This measures the wait loop alone. An approval, another target lookup or a new decision after a focus change can add time on a real desktop.
+
+The planner instructions and schema are unchanged. Target names are now scrubbed together before adding positions and ids. All 37 synthetic screen descriptions checked against `3dab64b` matched byte for byte. The provider scores above remain historical. A proposed batch can now stop for a change of target hierarchy, focus or layout, and every launch and unidentified click needs its own approval. The [safety tests](../tests/test_autopilot_safety.py) exercise those rules with fake input and providers.
+
 ### Reproduction
 
 Use an isolated test profile with temporary Jarvis configuration and database paths. From the checkout root, set `$py` to the project interpreter. The first three checks run offline. The optional model checks use the signed-in Codex allowance.

@@ -8,7 +8,9 @@ call hangs the caller stops waiting and the worker retains its slot.
 from __future__ import annotations
 
 import threading
-from typing import Callable, TypeVar
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any, Callable, TypeVar
 
 from ...debug import debug_log
 
@@ -16,6 +18,21 @@ T = TypeVar("T")
 
 
 _WORKER_SLOTS = threading.BoundedSemaphore(16)
+
+
+@dataclass(frozen=True)
+class LaunchGuard:
+    """The exact destination and cancellation signal of a confirmed launch."""
+    destination: Any
+    stop: Any
+    expired: threading.Event = field(default_factory=threading.Event)
+
+    def check(self, destination: Any) -> None:
+        if self.destination != destination or self.stop.is_set() or self.expired.is_set():
+            raise PermissionError("The launch target changed or the request ended.")
+
+
+launch_guard: ContextVar[LaunchGuard | None] = ContextVar("launch_guard", default=None)
 
 
 class ActionOutcomeUnknown(RuntimeError):
@@ -32,9 +49,13 @@ def run_bounded(fn: Callable[[], T], timeout_sec: float, *, mutating: bool = Fal
         debug_log("Windows OS workers are busy", "windows")
         raise WorkerUnavailable("Windows OS workers are busy. This call did not start.")
     box: dict = {}
+    guard = launch_guard.get()
 
     def _worker() -> None:
         try:
+            if guard is not None:
+                launch_guard.set(guard)
+                guard.check(guard.destination)
             box["value"] = fn()
         except BaseException as exc:  # propagate to the caller's thread
             box["error"] = exc
@@ -49,6 +70,8 @@ def run_bounded(fn: Callable[[], T], timeout_sec: float, *, mutating: bool = Fal
         raise
     thread.join(timeout_sec)
     if thread.is_alive():
+        if guard is not None:
+            guard.expired.set()
         debug_log(f"Windows OS call exceeded {timeout_sec:g}s (mutating={mutating})", "windows")
         if mutating:
             raise ActionOutcomeUnknown(f"Windows action exceeded {timeout_sec:g}s")

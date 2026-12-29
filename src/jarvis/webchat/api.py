@@ -165,7 +165,7 @@ class ChatApi:
 
     def _poll(self, call):
         snapshot = self.hub.wait(rev=_int_param(call.query, "rev", -1), after=_int_param(call.query, "after", 0),
-                                 timeout_sec=self.poll_timeout_sec)
+                                 timeout_sec=self.poll_timeout_sec, desktop=self.surface == "web")
         if self.snapshot_extra is not None:
             snapshot["phone"] = self.snapshot_extra(call.context)
         return 200, snapshot

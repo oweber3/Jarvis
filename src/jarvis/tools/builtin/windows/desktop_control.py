@@ -208,7 +208,8 @@ class WindowsTool(Tool):
             launch = outcome if isinstance(outcome, _Launched) else None
             data = launch.data if launch else outcome
             text = json.dumps(_redact_data(data), ensure_ascii=False)
-            if self.remembers_windows:
+            from ....platform.windows._bounded import launch_guard
+            if self.remembers_windows and launch_guard.get() is None:
                 _remember_safely(target, data, launch)
             context.user_print('🪟 Windows operation completed.')
             return ToolExecutionResult(success=True, reply_text=text)
@@ -538,7 +539,9 @@ class OpenWebsiteTool(Tool):
             from ....platform.windows._bounded import run_bounded
             data = run_bounded(lambda: self._operate(args.get('url'), browser, placement, context.cfg),
                                self.timeout_sec, mutating=True)
-            _remember_safely('', {**data, 'application': data['browser']})
+            from ....platform.windows._bounded import launch_guard
+            if launch_guard.get() is None:
+                _remember_safely('', {**data, 'application': data['browser']})
             context.user_print('🌐 Website opened.')
             return ToolExecutionResult(success=True, reply_text=json.dumps(_redact_data(data), ensure_ascii=False))
         except BrowserWindowError as exc:

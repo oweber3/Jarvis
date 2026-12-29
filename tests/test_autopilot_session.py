@@ -186,11 +186,11 @@ def test_a_model_is_warm_before_the_first_request_and_closed_with_the_session(ri
     assert brain.closed
 
 
-def test_a_chosen_model_outlives_a_change_of_reply_mode(rig):
+def test_a_change_of_reply_mode_ends_even_a_pinned_session(rig):
     rig.cfg.autopilot_brain = "claude"
     rig.service.start()
     rig.service.on_reply_mode("codex")
-    assert rig.service.active
+    assert not rig.service.active
 
 
 @pytest.mark.parametrize("key", ["autopilot_codex_model", "api_model", "api_reasoning_effort"])

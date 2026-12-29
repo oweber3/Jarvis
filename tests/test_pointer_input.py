@@ -148,17 +148,17 @@ def test_watcher_resets_motion_after_injected_jump(desktop):
 
     def watch(events, ready):
         ready(stopped.set)
-        events.put((0, 0, 0))
+        events.put((5, (0, 0, 0)))
         events.put(False)  # An injected move breaks the physical movement trail.
-        events.put((800, 0, 0.05))
-        events.put((804, 0, 0.1))
+        events.put((5, (800, 0, 0.05)))
+        events.put((5, (804, 0, 0.1)))
         click.wait(1)
-        events.put(True)
+        events.put((5, None))
         stopped.wait(2)
         finished.set()
 
     desktop.watch = watch
-    watcher = p.InputWatcher(notified.set)
+    watcher = p.InputWatcher(lambda hwnd: notified.set() if hwnd == 5 else None)
     try:
         assert watcher.start() and watcher.alive
         assert not notified.wait(0.05)

@@ -86,6 +86,7 @@ class PendingConfirmation:
     execution_context: Dict[str, Any] = field(default_factory=dict)
     # Desktop dialog for CONFIRM_DIALOG requests; ``close()`` must not block.
     dialog_handle: Any = None
+    dialog_hwnd: int = 0
     preview_shown_at: float = 0.0
     expiry_timer: Any = None
     # An outcome has been reported to the store's observers (once per request).
@@ -709,6 +710,10 @@ class ConfirmationStore:
                 return pending.execution_context["cancel_event"]
             return self._edit_worker
 
+    def autopilot_question(self) -> Optional[PendingConfirmation]:
+        pending = self.get_pending()
+        return pending if pending and pending.request.tool_name == "autopilotAction" else None
+
     def has_pending_voice(self) -> bool:
         """True only for requests that speech or typed text can answer."""
         pending = self.get_pending()
@@ -724,7 +729,7 @@ class ConfirmationStore:
     # -- voice -------------------------------------------------------------
 
     def handle_voice_response(self, transcript: str, language: Optional[str] = "en", *,
-                              started_at: Optional[float] = None) -> VoiceResponseStatus:
+                              started_at: Optional[float] = None, own_words: bool = True) -> VoiceResponseStatus:
         """Process spoken transcript against the active voice confirmation."""
         with self._lock:
             pending = self._pending
@@ -734,6 +739,14 @@ class ConfirmationStore:
                 self._drop_locked("expired")
                 return VoiceResponseStatus.EXPIRED
 
+            autopilot = pending.request.tool_name == "autopilotAction"
+            if autopilot:
+                from .request_scope import request_origin
+                origin = request_origin() or ORIGIN_VOICE
+                if (not own_words or request_origin() not in (None, ORIGIN_CHAT)
+                        or origin != pending.execution_context["origin"]
+                        or started_at is not None and started_at < pending.request.created_at):
+                    return VoiceResponseStatus.UNRELATED
             if pending.request.preview is not None and started_at is not None and started_at < pending.preview_shown_at:
                 return VoiceResponseStatus.UNRELATED
             status = match_voice_response(transcript, language)
@@ -746,6 +759,9 @@ class ConfirmationStore:
                 self._drop_locked("denied")
                 debug_log(f"Pending confirmation rejected via voice: {pending.request.tool_name}", "safety")
                 return VoiceResponseStatus.NEGATIVE
+            elif autopilot:
+                # Only the Control loop can tell a replacement instruction from a side question.
+                return VoiceResponseStatus.UNRELATED
             else:
                 self._drop_locked()
                 debug_log(
@@ -808,6 +824,12 @@ class ConfirmationStore:
             if (pending is None or pending.request.id != request_id or pending.claimed
                     or (pending.request.tier != SafetyTier.CONFIRM_DIALOG and pending.request.preview is None)):
                 debug_log("Ignored stale dialog confirmation answer", "safety")
+                return False
+            if (pending.request.tool_name == "autopilotAction" and isinstance(approved, str)
+                    and approved.startswith("window:")):
+                hwnd = approved.removeprefix("window:")
+                if not pending.dialog_hwnd and hwnd.isdecimal() and len(hwnd) <= 20:
+                    pending.dialog_hwnd = int(hwnd)
                 return False
             if pending.request.preview is not None:
                 if approved == "shown":
@@ -917,6 +939,10 @@ class ConfirmationStore:
         """Execute an approved action in the calling thread (never the listener's)."""
         from .registry import run_tool_with_retries
         ctx = action.execution_context
+        if action.request.tool_name == "autopilotAction":
+            from ..autopilot.session import PRIVATE_SOURCE
+            from ..memory.activity_log import mark_turn_private
+            mark_turn_private(PRIVATE_SOURCE)
         if action.request.preview is not None:
             from ..selection_edit.service import finish
             try:
@@ -937,6 +963,8 @@ class ConfirmationStore:
             language=ctx.get("language"),
             quiet=ctx.get("quiet", False),
             allowed_tools=ctx.get("allowed_tools"),
+            request_ref=ctx.get("request_ref"),
+            silent=action.request.tool_name == "autopilotAction",
         )
 
     def schedule(self, action: ApprovedAction, db=None, cfg=None) -> None:

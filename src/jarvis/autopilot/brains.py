@@ -552,15 +552,31 @@ class CodexBrain(SessionBrain):
                 return self._client
             directory = _runtime_dir()
             client = self._client or (self._factory or build_client)(self._cfg, directory)
-            self._client = client
+            # Construction and startup can block. Publish under the same lock as close,
+            # without making Stop wait on either operation.
+            with self._lock:
+                closed = self._closed
+                if not closed:
+                    self._client = client
+            if closed:
+                client.close()
+                raise RequestCancelled()
             try:
                 client.start()
+                if self._closed:
+                    raise RequestCancelled()
                 failure = account_failure(client.request("account/read", {}, START_TIMEOUT_SEC))
                 if not failure:
                     settings = client.request("config/read", {"cwd": str(directory)}, START_TIMEOUT_SEC)
                     self._isolation = thread_isolation_config(settings.get("config") or {})
             except AppServerError as exc:
                 failure = "not_found" if exc.reason == "not_found" else "start_failed"
+            finally:
+                # Close may have reached the client before start created its child.
+                if self._closed:
+                    client.close()
+            if self._closed:
+                raise RequestCancelled()
             if failure:
                 client.close()
                 raise BrainError(_codex_failure(failure))
@@ -588,7 +604,8 @@ class CodexBrain(SessionBrain):
 
     def close(self) -> None:
         super().close()
-        client = self._client
+        with self._lock:
+            client, self._client = self._client, None
         if client is not None:
             threading.Thread(target=client.close, daemon=True, name="autopilot-brain-close").start()
 
@@ -610,10 +627,6 @@ def chosen(cfg: Any, reply_mode: str) -> str:
     """Which brain the settings ask for while ``reply_mode`` is active."""
     choice = getattr(cfg, "autopilot_brain", FOLLOW)
     return reply_mode if choice not in CHOICES or choice == FOLLOW else choice
-
-
-def follows_reply_mode(cfg: Any) -> bool:
-    return getattr(cfg, "autopilot_brain", FOLLOW) not in (LOCAL, CODEX, CLAUDE, API)
 
 
 def create(cfg: Any, which: str) -> Any:
