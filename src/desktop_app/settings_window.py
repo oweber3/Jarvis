@@ -817,8 +817,8 @@ def _build_field_metadata() -> List[FieldMeta]:
     heading("Autopilot")
     autopilot = _on("autopilot_enabled")
     f("autopilot_enabled", "Allow Autopilot",
-      "Jarvis looks at the window in front. In Guide it points at what you ask about, step by step. In Control it does "
-      "what you ask itself. This only makes it available: say \"start autopilot\" or \"take control\", or use the "
+      "Jarvis shows you what to press in the window in front (Guide) or does it for you (Control). "
+      "This only makes it available: say \"start autopilot\" or \"take control\", or use the "
       "hotkey or the tray. Say \"stop\", press Esc twice or click Stop to end it. A coloured frame shows while it is "
       "on. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name; "
       "Control then needs the name. Takes effect after Jarvis restarts.",
@@ -838,11 +838,11 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("autopilot_local_model", "Local Model", "An installed model for Autopilot alone, best one that can see pictures. "
       "Empty uses the chat model.", "computer", "str", shown_when=brain_is("local"))
     speeds = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Maximum")]
-    f("autopilot_codex_model", "Codex Model", "The model for Autopilot alone; replies keep their own.",
+    f("autopilot_codex_model", "ChatGPT Model", "The model for Autopilot alone; replies keep their own.",
       "computer", "choice", choices=CODEX_MODEL_CHOICES, shown_when=brain_is("codex"))
-    f("autopilot_codex_effort", "Codex Effort", "Lower is faster. Raise it when Control makes mistakes.",
+    f("autopilot_codex_effort", "ChatGPT Effort", "Lower is faster. Raise it when Control makes mistakes.",
       "computer", "choice", choices=speeds, shown_when=brain_is("codex"))
-    f("autopilot_codex_fast", "Codex Fast Mode", "Quicker steps that use more of your ChatGPT allowance.",
+    f("autopilot_codex_fast", "ChatGPT Fast Mode", "Quicker steps that use more of your ChatGPT allowance.",
       "computer", "bool", shown_when=brain_is("codex"))
     f("autopilot_claude_model", "Claude Model", "The model for Autopilot alone; replies keep their own.",
       "computer", "choice", choices=CLAUDE_MODEL_CHOICES, shown_when=brain_is("claude"))
