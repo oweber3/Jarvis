@@ -165,8 +165,7 @@ class TestActivityLogLive:
         capture, reply = _run("What was that file I had open yesterday afternoon?", activity_cfg, eval_db,
                               eval_dialogue_memory)
 
-        print(f"
-  Tools: {capture.tool_names() or 'none'}")
+        print(f"\n  Tools: {capture.tool_names() or 'none'}")
         print(f"  Args: {json.dumps([c['args'] for c in capture.calls if c['name'] == 'activityLog'])}")
         print(f"  Reply: {reply[:240]}")
 
