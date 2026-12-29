@@ -85,7 +85,9 @@ class Decoder:
             finally:
                 self.busy.release()
 
-        threading.Thread(target=decode, name="autopilot-whisper", daemon=True).start()
+        if listener._start_voice_worker(decode, "autopilot-whisper") is None:
+            self.busy.release()
+            return None
         return future
 
 
@@ -134,7 +136,7 @@ class Rolling:
         from ..tools.confirmation import get_confirmation_store
         listener, voice = self.listener, self.voice
         echo = listener.echo_detector
-        if (echo._tts_start_time and (echo._last_tts_finish_time < echo._tts_start_time or
+        if listener._playback is not None or (echo._tts_start_time and (echo._last_tts_finish_time < echo._tts_start_time or
                                        listener._utterance_onset_time < echo._last_tts_finish_time + echo.echo_tolerance)):
             return  # only the final transcript can pass the acoustic checks
         cfg = listener.cfg
@@ -154,18 +156,12 @@ class Rolling:
 def prepare(listener):
     """Warm local recognition when the frame appears, even in continuous background sound."""
     from ..autopilot import session
-    service = session.get_service()
-    if service is None or not service.active:
-        listener._live_decoder = None
+    owner = session.capture_owner()
+    if owner is None or not owner.session or owner is not listener._capture_owner:
         return
     if listener._live_decoder is None:
         listener._live_decoder = Decoder()
         listener._live_decoder.start(listener, ())
-    if listener.is_speech_active and listener._rolling is None:
-        # Speech detected before the frame appeared cannot authorise a live step.
-        listener._utterance_frames.clear()
-        listener._pre_roll.clear()
-        listener.is_speech_active = False
 
 
 def begin(listener):
@@ -174,7 +170,8 @@ def begin(listener):
     if service is None or not service.active or listener._live_decoder is None:
         return None
     generation = listener._dictation_generation
-    voice = service.speech(lambda: listener._transcription_is_current(generation))
+    owner = listener._capture_owner
+    voice = service.speech(lambda: session.capture_owner() is owner and listener._transcription_is_current(generation))
     if voice is None:
         return None
     return Rolling(listener, voice)
@@ -215,5 +212,5 @@ def finish(listener, voice, text, start, end):
         return
     if not listener._session_only:
         turn = listener._turn
-        voice.aside = lambda question: listener._reply_to_aside(question, language, turn, addressed)
+        voice.aside = lambda question: listener._reply_to_aside(question, language, turn, addressed, voice.progress)
     voice.submit(query, language, final=True)

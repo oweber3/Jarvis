@@ -1,12 +1,22 @@
 """Echo detection and suppression logic for preventing TTS feedback."""
 
 import time
+from dataclasses import dataclass, replace
 from typing import Callable, Optional, List, Sequence
 import re
 
 from ..debug import debug_log
 
 from rapidfuzz import fuzz
+
+
+@dataclass(frozen=True)
+class Playback:
+    """Immutable acoustic reference shared with the microphone callback."""
+    start: float
+    text: str
+    private: bool
+    finish: float = 0.
 
 
 class EchoDetector:
@@ -23,6 +33,7 @@ class EchoDetector:
         self.echo_tolerance = echo_tolerance
         self.energy_spike_threshold = energy_spike_threshold
         
+        self.playback: Optional[Playback] = None
         # TTS tracking
         self._tts_start_time: float = 0.0
         self._last_tts_finish_time: float = 0.0
@@ -45,7 +56,7 @@ class EchoDetector:
         self._utterance_end_time: float = 0.0
     
     def track_tts_start(self, tts_text: str, baseline_energy: float = 0.0045,
-                        exact_duration: Optional[float] = None) -> None:
+                        exact_duration: Optional[float] = None, *, private: bool = False) -> None:
         """
         Track when TTS starts speaking.
 
@@ -59,6 +70,7 @@ class EchoDetector:
         self._tts_energy_baseline = baseline_energy
         self._tts_exact_duration = exact_duration
         self._tts_timeline = None
+        self.playback = Playback(self._tts_start_time, self._last_tts_text, private)
 
         duration_info = f", exact_duration={exact_duration:.2f}s" if exact_duration else ""
         debug_log(f"TTS started, text_len={len(tts_text)}, baseline_energy={baseline_energy:.4f}{duration_info}", "echo")
@@ -66,6 +78,8 @@ class EchoDetector:
     def track_tts_sentence(self, sentence: str) -> None:
         """Another sentence of the reply being spoken. The reply keeps its start time."""
         self._last_tts_text = f"{self._last_tts_text} {sentence.lower().strip()}".strip()
+        if self.playback:
+            self.playback = replace(self.playback, text=self._last_tts_text)
 
     def track_tts_timeline(self, timeline: Callable[[], Sequence[tuple[float, str]]]) -> None:
         """Locate echoes by when each sentence began to play, since such a reply can pause between them."""
@@ -86,6 +100,8 @@ class EchoDetector:
     def track_tts_finish(self) -> None:
         """Track when TTS finishes speaking."""
         self._last_tts_finish_time = time.time()
+        if self.playback:
+            self.playback = replace(self.playback, finish=self._last_tts_finish_time)
         debug_log("TTS finished", "echo")
     
     def track_utterance_timing(self, start_time: float, end_time: float) -> None:

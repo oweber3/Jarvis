@@ -6,6 +6,7 @@ import threading
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from ..reply.cancellation import Progress
 from ..utils.redact import redact
 from .session import AnyCancel, NO_MODEL
 
@@ -22,6 +23,7 @@ class Speech:
         self.number = session.utterances
         self.level = session.level
         self.cancel = threading.Event()
+        self.progress = Progress()
         self.idle = threading.Event()
         self.idle.set()
         self._lock = threading.Lock()
@@ -36,6 +38,7 @@ class Speech:
         self.steps = 0
         self.shown = None
         self.failed = False
+        self.uncertain = False
         threading.Thread(target=self._prepare, daemon=True, name="autopilot-look").start()
 
     def is_set(self):
@@ -105,21 +108,31 @@ class Speech:
                         task = self.session.task
                         if task and task.voice is self and service._is_current(self.session, task):
                             task.partial = False
+                            self.progress.stop()
                             service._deliver_text(self.shown[1])
                     continue
                 with query_lock(timeout=10), request_scope("voice", text):
                     reply = service.instruct(text, language, signal, voice=self, partial=not final)
-                if not signal.is_set() and (final or self.failed):
+                if not self.uncertain and not signal.is_set() and (final or self.failed):
                     if reply is None and self.aside and not self.done and not self.shown:
                         self.aside(text)
                     else:
+                        if reply:
+                            self.progress.stop()
                         service._deliver_text(reply or "")
             except RequestCancelled:
                 continue
             except TimeoutError:
                 if not signal.is_set():
+                    self.progress.stop()
                     service._deliver_text("Another request is still running. Please try again in a moment.")
             except Exception as exc:
                 debug_log(f"speech step failed ({type(exc).__name__})", "autopilot")
                 if not signal.is_set():
+                    self.progress.stop()
                     service._deliver_text(NO_MODEL)
+            finally:
+                if self.uncertain and not self.is_set():
+                    from ..tools.types import OUTCOME_UNKNOWN_REPLY
+                    self.progress.stop()
+                    service._deliver_text(OUTCOME_UNKNOWN_REPLY)

@@ -241,6 +241,8 @@ Local mode, the default cloud settings and an API sharing the judge's host and p
 
 ### Stopping a reply
 
+A PC voice instruction shares one optional progress line across ordinary reply waits and Autopilot, including a side question. It uses a separate cancellation signal, carries no conversation content, and is withdrawn when the reply starts or the instruction stops.
+
 Each voice, chat or phone request has its own Stop event in `cancel_scope`. Stop during a model call releases the shared query lock within one second, including during a blocked HTTP read. A stopped request starts no further model call, tool or routine step. It returns no answer, speaks nothing more and adds neither the user's message nor an answer to dialogue memory. The one exception is a voice reply the user had already begun to hear: the turn is stored as what was heard, marked `[interrupted]` (`streaming.spec.md`, Interruption). Only its own pending confirmation is discarded.
 
 The router, planner, step resolver, memory lookups, digests, tool model and chat model share the signal. The HTTP transport closes the connection on Stop. Codex and Claude check the same signal before submission, during the turn and before delivery.

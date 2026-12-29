@@ -12,6 +12,7 @@ from typing import Any, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from ..platform.windows._bounded import ActionOutcomeUnknown
 from .observer import Observation, Target, overlaps
 
 CLICKS = {"click": ("left", 1), "double": ("left", 2), "right": ("right", 1)}
@@ -191,7 +192,8 @@ class _DispatchGuard:
     def is_set(self) -> bool:
         _check(self.cancel)
         self.verify()
-        return self.cancel is not None and self.cancel.is_set()
+        _check(self.cancel)
+        return False
 
 
 def _receivers(hit: Any) -> tuple:
@@ -437,7 +439,6 @@ class Executor:
             raise CannotAct("Windows protects that control.") from None
         if outcome == "changed":
             raise Changed()
-        _check(stop.cancel)
         if outcome != "done":
             _check(stop)
         return outcome == "done"
@@ -448,7 +449,6 @@ class Executor:
             return "done"
         self._need_input()
         self.hands.click(*act.point, button, count, stop)
-        _check(stop.cancel)
         return "clicked"
 
     def _check_focus(self, hit: Any, stop: Any) -> None:
@@ -475,23 +475,33 @@ class Executor:
         if act.clear:
             self.hands.press("ctrl+a", stop)
             _check(stop)
-        sent = self.hands.type_text(act.text, stop)
-        return "typed" if sent >= len(act.text) else "typing was interrupted"
+        try:
+            sent = self.hands.type_text(act.text, stop)
+        except RequestCancelled as exc:
+            # Windows accepts text in batches. A previous batch may already be visible.
+            raise ActionOutcomeUnknown("Typing was interrupted.") from exc
+        if sent < len(act.text):
+            raise ActionOutcomeUnknown("Typing was interrupted.")
+        return "typed"
 
     def _do_key(self, act: Act, _hit: Any, stop: Any) -> str:
         self._need_input()
         self.hands.press(act.text, stop)
-        _check(stop.cancel)
         return "pressed"
 
     def _do_scroll(self, act: Act, hit: Any, stop: Any) -> str:
         if self.input_allowed:
             self.hands.scroll(*(act.point or _centre(hit.chain[0].rect)), act.notches, stop)
-            _check(stop.cancel)
             return "scrolled"
-        for _ in range(max(1, abs(act.notches) // 3)):
-            if not self._pattern(act, hit, "scroll_down" if act.notches > 0 else "scroll_up", stop):
-                self._need_input()
+        for index in range(max(1, abs(act.notches) // 3)):
+            try:
+                _check(stop)
+                if not self._pattern(act, hit, "scroll_down" if act.notches > 0 else "scroll_up", stop):
+                    self._need_input()
+            except (Changed, RequestCancelled, CannotAct) as exc:
+                if index:
+                    raise ActionOutcomeUnknown("Scrolling was interrupted.") from exc
+                raise
         return "scrolled"
 
     def _do_drag(self, act: Act, _hit: Any, stop: Any) -> str:

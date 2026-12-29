@@ -2214,6 +2214,7 @@ class JarvisSystemTray:
         self.web_chat_window = None
         self._web_chat_port = configured_web_chat_port()
         self._daemon_stop_expected = False
+        self._autopilot_stopped = threading.Event()
 
         # Confirmation dialogues run on the GUI thread. Their answers use the daemon's own stdin.
         self._confirm_ipc_signals = ConfirmIpcSignals()
@@ -2323,12 +2324,54 @@ class JarvisSystemTray:
 
     def _on_autopilot_event(self, event: object) -> None:
         """Show an Autopilot event (GUI thread). ``None`` or a daemon that is not running closes the overlay."""
+        if isinstance(event, dict) and event.get("type") == "stopped":
+            self._autopilot_stopped.set()
+            return
+        if getattr(self, "_daemon_stop_expected", False):
+            # Even EOF can precede process exit. stop_daemon owns the frame until then.
+            if isinstance(event, dict) and event.get("type") == "open":
+                self._send_autopilot_request({"type": "failed", "session": event["session"]})
+            return
         if event is None or not self.is_listening:
             self._close_autopilot_overlay()
         elif isinstance(event, dict) and event.get("type") == "refused":
             self._notifications.autopilot_refused(event["reason"])
         else:
             self.autopilot_overlay.handle(event)
+
+    def _stop_autopilot(self, process) -> bool:
+        """Keep the frame up until Control is disabled or its owning daemon exits."""
+        from jarvis.autopilot import protocol, session
+
+        stopped = self._autopilot_stopped = threading.Event()
+        if self.is_bundled:
+            service = session.get_service()
+            if service is None:
+                return True
+
+            def stop():
+                service.close()
+                stopped.set()
+        else:
+            if process is None or not getattr(self, "_autopilot_key", ""):
+                return True
+
+            def stop():
+                # Only the reader of this daemon's keyed pipe can acknowledge shutdown.
+                process.stdin.write(protocol.encode_request({"type": "shutdown"}) + "\n")
+                process.stdin.flush()
+
+        def request():
+            try:
+                stop()
+            except Exception as exc:
+                debug_log(f"Autopilot shutdown unavailable ({type(exc).__name__})", "desktop")
+
+        threading.Thread(target=request, daemon=True, name="autopilot-shutdown").start()
+        if stopped.wait(.6):
+            return True
+        debug_log("Autopilot shutdown unconfirmed, retaining frame until daemon exit", "desktop")
+        return False
 
     def _close_autopilot_overlay(self) -> None:
         overlay = getattr(self, "autopilot_overlay", None)
@@ -2350,7 +2393,7 @@ class JarvisSystemTray:
 
     def toggle_autopilot(self, level: str) -> None:
         """Start an Autopilot session at ``level`` or end the one that is on (tray)."""
-        if self.is_listening:
+        if self.is_listening and not self._daemon_stop_expected:
             self._send_autopilot_request({"type": "toggle", "level": level})
 
     def toggle_jarvis(self) -> None:
@@ -2417,9 +2460,10 @@ class JarvisSystemTray:
         ring = getattr(self, "pointer_ring", None)
         if ring is not None:
             ring.shutdown()
-        self._close_autopilot_overlay()
         if self.is_listening:
             self.stop_daemon()
+        else:
+            self._close_autopilot_overlay()
         # Stop memory viewer server
         if hasattr(self, 'memory_viewer'):
             self.memory_viewer.stop_server()
@@ -3291,7 +3335,11 @@ class JarvisSystemTray:
                 elif autopilot_at >= 0 and self.daemon_process is process:
                     event = parse_event(line[autopilot_at:], autopilot_key)
                     if event is not None:
-                        self._autopilot_signals.event.emit(event)
+                        if event["type"] == "stopped":
+                            # Acknowledge off the GUI thread, which is waiting before pumping events.
+                            self._autopilot_stopped.set()
+                        else:
+                            self._autopilot_signals.event.emit(event)
                 face_state = _face_state_from_line(line)
                 # Lines still buffered from a daemon that was stopped or replaced must not wake the
                 # face the tray has already put to sleep.
@@ -3361,7 +3409,9 @@ class JarvisSystemTray:
         proc = self.daemon_process
         try:
             self._daemon_stop_expected = True
-            self._close_autopilot_overlay()
+            stopped = self._stop_autopilot(proc)
+            if stopped:
+                self._close_autopilot_overlay()
             self._notifications.reset_downloads()
             self._set_chat_daemon_status("stopping")
             if self.is_bundled and thread:
@@ -3569,6 +3619,8 @@ class JarvisSystemTray:
                 _forget_daemon(self.daemon_process.pid)
                 self.daemon_process = None
 
+            if not stopped:
+                self._close_autopilot_overlay()
             self._daemon_stop_expected = False
             self.is_listening = False
             self._show_listening_state(False)

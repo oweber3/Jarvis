@@ -14,6 +14,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from ..reply.cancellation import Progress
 from . import brains
 from .brains import BrainError
 from .observer import CannotLook, Glance, Observation
@@ -79,6 +80,7 @@ class _Task:
     typed: bool = False                     # asked in the text chat, which also gets any question
     voice: Any = None
     partial: bool = False
+    progress: Progress = field(default_factory=Progress)
 
     def request(self):
         request = self.instruction
@@ -121,6 +123,13 @@ def _reply_mode() -> str:
     return modes.active_mode()
 
 
+@dataclass(frozen=True, eq=False)
+class CaptureOwner:
+    """Compared by identity. A session with no level is changing its frame and accepts no audio."""
+    session: int = 0
+    level: str = ""
+
+
 class AutopilotService:
     def __init__(self, cfg: Any, observer: Any, planner: Any, *, executor: Any = None,
                  make_brain: Callable[[Any, str], Any] = brains.create, run_tool: Optional[Callable[..., Any]] = None,
@@ -134,7 +143,9 @@ class AutopilotService:
         self._lock = threading.RLock()
         self._present_lock = threading.RLock()
         self._deliver: Optional[Callable[[str], None]] = None
+        self._progress = None
         self._session: Optional[_Session] = None
+        self.capture = CaptureOwner()
         self._opening: Optional[_Opening] = None
         self._closed = False
         self._count = 0
@@ -145,6 +156,10 @@ class AutopilotService:
     def set_deliver(self, deliver: Optional[Callable[[str], None]]) -> None:
         """Says a step Jarvis brings up on its own, when the screen changed."""
         self._deliver = deliver
+
+    def set_progress(self, announce) -> None:
+        """Deliver transient status separately from answers and their history."""
+        self._progress = announce
 
     def set_keys(self, keys: Any) -> None:
         self._keys = keys
@@ -236,7 +251,7 @@ class AutopilotService:
         from .live import Speech
         with self._lock:
             session = self._session
-            if session is None:
+            if session is None or not valid():
                 return None
             generation = session.generation
             session.utterances += 1
@@ -258,6 +273,7 @@ class AutopilotService:
                         if session.loop:
                             voice.history.extend(session.task.history[-HISTORY_STEPS:])
                     session.speech.cancel.set()
+                    session.speech.progress.stop()
             if session.speech is not voice:
                 session.speech = voice
             return True
@@ -325,6 +341,7 @@ class AutopilotService:
                 if (why is None and opening.shown and not opening.over and _presenter is presenter
                         and not self._closed and cfg is self._cfg):
                     session = self._session = _Session(opening.number, self._clock(), mode, opening.level, brain, loop=loop)
+                    self.capture = CaptureOwner(session.number, session.level)
             if session is None:
                 if loop is not None:
                     loop.close()
@@ -372,10 +389,14 @@ class AutopilotService:
             if current:
                 if session.task is not None:
                     session.task.cancel.set()
+                    session.task.progress.stop()
+                if session.speech is not None:
+                    session.speech.progress.stop()
                 session.generation += 1
                 session.speech = None
                 session.detail = ""
                 before, session.loop, session.level, session.task = session.loop, loop, level, None
+                changing = self.capture = CaptureOwner(session.number)
                 session.active_at = self._clock()
         if not current:
             before = loop
@@ -383,9 +404,19 @@ class AutopilotService:
             before.close()
         if not current:
             raise AutopilotUnavailable("it was stopped")
-        session.brain.prepare(self._planner.system(level))
-        self._set_marks(session, None, ())
-        self._show(session, {"type": "level", "level": level})
+        try:
+            session.brain.prepare(self._planner.system(level))
+            self._set_marks(session, None, ())
+        except Exception:
+            self._end(session, "level change failed")
+            raise
+        with self._present_lock:
+            if self.capture is not changing or not self._show(session, {"type": "level", "level": level}):
+                return
+            with self._lock:
+                if self.capture is not changing:
+                    return
+                self.capture = CaptureOwner(session.number, level)
         self._phase(session, "listening")
         debug_log(f"session {session.number} changed to {level}", "autopilot")
 
@@ -404,8 +435,12 @@ class AutopilotService:
                 return False
             self._session = None
             session.ended.set()
+            self.capture = CaptureOwner()
             if session.task is not None:
                 session.task.cancel.set()
+                session.task.progress.stop()
+            if session.speech:
+                session.speech.progress.stop()
         if session.loop is not None:
             session.loop.close()  # lets go of every key and button first
         with self._present_lock:
@@ -481,6 +516,7 @@ class AutopilotService:
         with self._lock:
             if self._session is not None and self._session.task is not None:
                 self._session.task.cancel.set()
+                self._session.task.progress.stop()
 
     def instruct(self, text: str, language: Optional[str] = None, cancel: Any = None, *,
                  typed: bool = False, guide_only: bool = False, own_words: bool = True,
@@ -490,6 +526,10 @@ class AutopilotService:
         how it ended later. Raises ``RequestCancelled`` when the session ends, or ``cancel`` is set, while it is
         worked out."""
         with self._lock:
+            # A voice reply can spend time in the ordinary router before reaching this lock.
+            if isinstance(cancel, threading.Event) and getattr(cancel, "capture_owner", self.capture) is not self.capture:
+                cancel.set()
+                raise RequestCancelled()
             session = self._session
             if session is None or guide_only and session.level != LEVEL_GUIDE:
                 return None
@@ -497,14 +537,21 @@ class AutopilotService:
                 raise RequestCancelled()
             if voice is None and session.speech is not None and session.phase != "asking":
                 session.speech.cancel.set()
+                session.speech.progress.stop()
                 session.speech = None
-            self.interrupt()
             before = session.task
+            if before is not None:
+                before.cancel.set()
+                if voice is None or before.voice is not voice:
+                    before.progress.stop()
             task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel,
                          own_words=own_words, voice=voice, partial=partial)
             if voice is not None:
                 task.steps = voice.steps
                 task.history = voice.history
+                task.progress = voice.progress
+            elif isinstance(getattr(cancel, "progress", None), Progress):
+                task.progress = cancel.progress
             session.task = task
             session.active_at = self._clock()
             loop = session.loop
@@ -513,12 +560,15 @@ class AutopilotService:
             self._set_marks(session, task, ())
             self._phase(session, "listening")
             self._require(session, task)
+            task.progress.stop()
             return words
 
         try:
             if loop is not None:
                 words = loop.begin(session, task)
                 if words is not None:
+                    if words and not partial:
+                        task.progress.stop()
                     return words
                 step, seen = Step("other"), None
             else:
@@ -543,6 +593,8 @@ class AutopilotService:
             self._apply(session, task, step, seen)
             if partial:
                 voice.shown = text, step.say
+            else:
+                task.progress.stop()
             return step.say
         except (CannotLook, BrainError) as exc:
             if voice is not None:
@@ -675,7 +727,12 @@ class AutopilotService:
             if session.phase in slow and not session.slow and self._is_current(session, task):
                 session.slow = True
                 self._phase(session, session.phase, slow[session.phase])
-                self._deliver_text(slow[session.phase] + ".")
+                if task is not None and self._is_current(session, task):
+                    text = slow[session.phase] + "."
+                    if self._progress is not None:
+                        self._progress(text, task.progress)
+                    elif task.progress.claim():
+                        self._deliver_text(text)
         if loop is not None:
             loop.tick(session)
             return
@@ -721,6 +778,7 @@ class AutopilotService:
             self._phase(session, "showing" if session.marks else "listening")
             return
         self._apply(session, task, step, seen)
+        task.progress.stop()
         self._deliver_text(step.say)
 
 
@@ -784,6 +842,12 @@ def set_service(service: Optional[AutopilotService]) -> None:
     before, _service = _service, service
     if before is not None and before is not service:
         before.close()
+
+
+def capture_owner() -> Optional[CaptureOwner]:
+    """A single, lock-free snapshot for the audio callback. Never retain a session or its screen."""
+    service = _service
+    return service.capture if service is not None else None
 
 
 def get_service() -> Optional[AutopilotService]:

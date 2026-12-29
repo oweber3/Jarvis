@@ -98,6 +98,18 @@ hot-window checks) uses capture time rather than the time the listener got to
 it. A collection does not complete while more than about 100 ms of captured
 audio is waiting, so speech said while the judge decided joins the request.
 
+Each callback stamps its block with an immutable session and level identity
+and the current playback text, start, finish and privacy flag. It takes no
+session lock. A change of session or level invalidates old blocks, in-flight
+transcriptions and probes. The listener resets native frame fragments,
+pre-roll, detectors, rolling recognition and utterance assembly without
+draining new blocks. Audio arriving during a level change is discarded
+until the new level has been sent to the frame. Only one rolling pass or
+model load may run at once, even across rapid changes. A live recording
+never becomes an ordinary probe.
+The reply worker checks the same identity after waiting for the query lock,
+and Autopilot checks it again when accepting an instruction.
+
 Audio-frame processing handles VAD, utterance assembly and scheduling of stable speech checks. Completed
 utterances are enqueued for a single FIFO Whisper worker. Transcription results
 return to the listener loop in order, where transcript storage and intent
@@ -117,7 +129,10 @@ from which echo rejection decides whether speech after a reply could hold its
 echo tail. The job carries that
 capture-time context through Whisper to echo rejection, stop-command handling
 and intent processing, so later TTS playback cannot reclassify an older
-utterance.
+utterance. When playback changes during decoding, reject possible echo against
+the captured reference before any transcript output. Ambiguous recordings
+spanning two replies cannot authorise an action. Distinct corrections still
+reach the session.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -260,7 +275,10 @@ judge, a previous query, the reply provider or the voice. Only fixed codes
 cross the desktop pipe. A reply still waiting after seven seconds can say
 the stage once when the voice is ready and the user is quiet. This message
 uses echo tracking and the request's Stop signal. It opens no follow-up
-window and adds nothing to the conversation.
+window and adds nothing to the conversation. One spoken update covers
+all stages, including an Autopilot decision, revised live words and an
+authorised side question. Stop and the answer withdraw any queued update.
+Side questions have the same deadline as other PC voice requests.
 
 The voice worker has 90 s from dispatch in local mode or the configured
 bridge timeout plus two seconds in a cloud mode, including queue time.
@@ -271,6 +289,8 @@ itself fails, Logs or the tray explains what to check. Only successful
 playback can open a follow-up window. See the [PC voice timings](../../../docs/VOICE_LATENCY.md).
 
 ## Startup & Model Warmup
+
+On shutdown a listener stops accepting native work. Its rolling decoder passes, detector loader and Silero worker share a bounded half-second join. Late setup cannot publish a detector or start capture after Stop. Only the registering listener can remove its confirmation handler. A bundled restart waits for the previous listener to exit before opening resources, and Quit can interrupt this wait.
 
 Before the listener announces "Listening!", it starts preparing the models for the active mode. CPU Whisper uses up to eight physical cores, limited by the available logical processors. All warmup output is grouped under a single `🔥 Warming up models...` header with indented child status lines, e.g.
 

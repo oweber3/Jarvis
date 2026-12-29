@@ -15,6 +15,7 @@ Session to overlay (``EVENT_PREFIX``)::
     {"type": "cursor", "session": 3, "x": 640, "y": 360, "action": "click"}
     {"type": "marks",  "session": 3, "marks": [{"shape": "circle", "rect": [l, t, r, b], "label": "Mute"}]}
     {"type": "close",  "session": 3}
+    {"type": "stopped"}                shutdown acknowledged for this daemon
     {"type": "refused", "reason": "the API connection is not set up in Settings"}
 
 ``brain`` names who sees the screen: empty for a model on this PC, otherwise the cloud provider. ``cursor`` says where
@@ -27,6 +28,7 @@ Overlay to session (``REQUEST_PREFIX``)::
     {"type": "shown",  "session": 3}   the overlay is on screen (the answer to ``open``)
     {"type": "failed", "session": 3}   it could not be shown, or was lost later
     {"type": "stop"}                   the Stop button or the tray
+    {"type": "shutdown"}               disable sessions until daemon exit
     {"type": "toggle", "level": "control"}   the tray: start at that level, or end the session (Guide when left out)
 """
 from __future__ import annotations
@@ -78,6 +80,8 @@ def valid_event(raw: Any) -> Optional[Dict[str, Any]]:
     kind, session = raw.get("type"), _session(raw.get("session"))
     if kind == "refused" and isinstance(raw.get("reason"), str) and raw["reason"].strip():
         return {"type": kind, "reason": raw["reason"][:400]}
+    if kind == "stopped":
+        return {"type": kind}
     if session is None:
         return None
     if kind == "open" and raw.get("level") in LEVELS and isinstance(raw.get("brain", ""), str):
@@ -105,7 +109,7 @@ def valid_request(raw: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, dict):
         return None
     kind = raw.get("type")
-    if kind == "stop":
+    if kind in ("stop", "shutdown"):
         return {"type": kind}
     if kind == "toggle":
         level = raw.get("level", LEVEL_GUIDE)

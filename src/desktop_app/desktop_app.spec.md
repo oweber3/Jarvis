@@ -96,7 +96,7 @@ flowchart TD
 
 | Flag | Purpose |
 |------|---------|
-| `--check-bundle` | Windows builds run the frozen executable in a fresh working directory with a temporary home. It checks file sizes and reads the bundled JSON, imports the Autopilot, selection editing, listening, Windows and built-in tool modules from a manifest made from the source tree, loads the native hand tracker and renders a sentence with the verified default Piper voice into memory. It starts neither the assistant nor any device stream. A zero exit code and the final `BUNDLE_CHECK_PASSED` line in `bundle-check.log` are both required before packaging. Both development and versioned releases require a successful build. Version calculation is a dry run until the checked artefacts are available. |
+| `--check-bundle` | Windows builds run the frozen executable in a fresh working directory with a temporary home. It checks file sizes and reads the bundled JSON, imports the Autopilot, selection editing, listening, Windows and built-in tool modules from a manifest made from the source tree, imports the Autopilot status module, verifies and opens the installed Silero model offline, loads the native hand tracker and renders a sentence with the verified default Piper voice into memory. It starts neither the assistant nor any device stream. A zero exit code and the final `BUNDLE_CHECK_PASSED` line in `bundle-check.log` are both required before packaging. Both development and versioned releases require a successful build. Version calculation is a dry run until the checked artefacts are available. |
 | `--smoke-test` | CI smoke-test mode. Creates a minimal offscreen QApplication, runs the daemon initialisation (`daemon.main(smoke_test=True)`), prints `SMOKE_TEST_PASSED` on success (or the error + traceback on failure), and exits with code 0 or 1. Forces UTF-8 stdout/stderr on every OS (emoji-safe even when the console is an ANSI code page or absent) and Qt's offscreen platform on Linux so the gate never depends on xvfb/xcb. Bypasses the single-instance lock, crash detection, splash screen, setup wizard, Ollama checks, model verification, tray icon, and event loop. Used by the `release-smoke.yml` workflow to verify the bundled binary starts without missing DLLs or broken imports before fast-forwarding `main` to `develop`. |
 
 ## Main Components
@@ -286,6 +286,8 @@ In subprocess mode, the daemon runs as a separate process. IPC is achieved via s
 - Same UI experience as bundled mode
 
 ## Live settings
+
+Before hiding an Autopilot frame, the tray closes the bundled service or requests `shutdown` on the daemon pipe. It waits at most 600 ms for completion or a keyed `stopped` acknowledgement. On timeout the frame remains until the daemon exits. No new session can open during shutdown. A listener still finishing a model load holds the next start until it exits.
 
 Settings stays open during a restart. Stopping and starting are distinct from listening. Use listener events from the current daemon to show readiness or failure, even when Settings opens after the event. A stopped daemon can be started from Settings. If stopping times out, keep the existing thread and report the failure. Ignore a queued completion from a previous run.
 

@@ -10,6 +10,7 @@ import os
 import time
 import signal
 import threading
+import weakref
 import contextlib
 import dataclasses
 
@@ -117,6 +118,8 @@ DOCUMENTS_IPC_PREFIX = "__DOCUMENTS__:"
 
 # The running voice listener, so a wake request can reach it.
 _global_voice_listener = None
+_listener_lock = threading.Lock()
+_listener_thread = None
 
 
 def request_stop() -> None:
@@ -189,7 +192,14 @@ def _start_listener_then_tts(listener, tts, check_window_sec: float, safety_cap_
     outputs' ``warm`` there (extensions/extensions.spec.md). A reply that arrives while the voice is still
     loading waits for it (the engines' start lock).
     """
-    listener.start()
+    global _listener_thread
+    with _listener_lock:
+        previous = _listener_thread and _listener_thread()
+        if previous is not None and previous.is_alive():
+            raise RuntimeError("The previous voice listener is still stopping.")
+        listener.start()
+        if isinstance(listener, threading.Thread):
+            _listener_thread = weakref.ref(listener)
     if tts is None:
         return
     started = time.monotonic()
@@ -632,6 +642,12 @@ def start_autopilot(cfg) -> None:
         return
     service.set_deliver(lambda text: deliver_announcement(
         text, private_sources=(session.PRIVATE_SOURCE,), emoji="🧭"))
+    def report_progress(text, progress):
+        listener = _global_voice_listener
+        if listener is not None:
+            listener.speak_progress(text, progress)
+
+    service.set_progress(report_progress)
     reply_modes.add_listener(service.on_reply_mode)
     keys = KeyWatcher(getattr(cfg, "autopilot_hotkey", ""),
                       lambda: service.toggle(getattr(cfg, "autopilot_hotkey_level", session.LEVEL_GUIDE)),
@@ -659,7 +675,13 @@ def handle_autopilot_stdin_line(line: str) -> bool:
         return False
     request = protocol.parse_request(line)
     if request is not None:
-        session.handle_request(request)
+        if request["type"] == "shutdown":
+            service = session.get_service()
+            if service is not None:
+                service.close()
+            _send_autopilot_event({"type": "stopped"})
+        else:
+            session.handle_request(request)
     return True
 
 
@@ -1523,6 +1545,15 @@ def main(smoke_test: bool = False) -> None:
 
     # Reset stop flag at start (in case of restart)
     _clear_stop_request()
+    # A native model load can outlast the bounded join on a Settings restart.
+    # Wait here, before opening any resources. Quit can interrupt this wait.
+    previous = _listener_thread and _listener_thread()
+    if previous is not None and previous.is_alive():
+        print("  ⏳ Waiting for the previous voice listener to stop...", flush=True)
+        while previous.is_alive():
+            if _wait_for_stop(.1):
+                return
+    del previous
 
     _install_signal_handlers()
     close_state_channel = open_assistant_state_channel()
@@ -1928,7 +1959,7 @@ def main(smoke_test: bool = False) -> None:
                     voice_thread.join(timeout=2.0)
                 except Exception:
                     pass
-                debug_log("voice thread stopped", "jarvis")
+                debug_log("voice thread still stopping" if voice_thread.is_alive() else "voice thread stopped", "jarvis")
 
         def _final_diary_update() -> None:
             debug_log("performing final diary update (force=True)...", "jarvis")

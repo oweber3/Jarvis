@@ -37,7 +37,7 @@ budget including queue time, measured with the high-resolution performance
 counter. A missed deadline discards the private reply, clears recurrent
 history and returns None until a fresh window succeeds. A successful window
 clears the miss count. Three consecutive misses or a model error disable
-the instance. `reset()` forgets stream history including partial frames
+the instance. The listener owns the loader and inference threads and signals and joins them on shutdown within a shared time budget. `reset()` forgets stream history including partial frames
 and does not revive a failed model or clear the miss count.
 
 ## Continuous background speech
@@ -53,7 +53,7 @@ ends checking for that utterance.
 
 Checks skip pending confirmations, replies, possible playback overlap,
 Autopilot, busy transcription and capture backlog. Another speaker or
-low confidence cannot end a turn this way. Matching speech goes through
+any low-confidence segment cannot end a turn this way, whether or not a confidence callback is registered. Only ordinary listening can create a probe. A session change invalidates pending probes. Matching speech goes through
 normal judgement and dispatch. The last foreground frame anchors the pause.
 Up to one second of continuing quieter background is treated as silence,
 ending immediately if foreground speech resumes. A changed utterance,

@@ -129,9 +129,16 @@ class Silero:
         self._failed = threading.Event()
         self._misses = 0
         self._stop = weakref.finalize(self, self._requests.put, None)
-        threading.Thread(target=_run_windows, args=(session, self._requests, self._failed),
-                         daemon=True, name="silero-vad").start()
+        self._worker = threading.Thread(target=_run_windows, args=(session, self._requests, self._failed),
+                                        daemon=True, name="silero-vad")
+        self._worker.start()
         self.reset()
+
+    def close(self, timeout: float = .5) -> None:
+        self._stop()
+        self._worker.join(timeout)
+        if self._worker.is_alive():
+            debug_log("Silero inference still finishing at shutdown", "voice")
 
     def reset(self):
         self._pending = np.empty(0, np.int16)

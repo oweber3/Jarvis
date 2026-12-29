@@ -21,6 +21,7 @@ While an Autopilot session is active, Jarvis frames every screen in the level co
 - `request` (`pyqtSignal(dict)`): emits `{"type": "shown", "session": n}`, `{"type": "failed", "session": n}` or `{"type": "stop"}`.
 - `handle(event)`: validates `event` with `protocol.valid_event` and ignores `None`. Runs on the GUI thread.
 - `session()`: returns the open session ID, or `None`.
+- During daemon restart the tray waits for Control to stop before calling `shutdown()`. Without acknowledgement it retains the frame until daemon exit.
 - `shutdown()`: closes and deletes every window at once, stops all timers, emits nothing, and is safe to call twice.
 
 ## Behaviour rules

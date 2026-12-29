@@ -22,12 +22,15 @@ def _check_runtime() -> None:
     # Some optional imports are caught in the app. Require them here, including the
     # hand landmarker library which MediaPipe only loads when creating a detector.
     for name in [*manifest["modules"], "jarvis.daemon", "desktop_app.autopilot_overlay",
-                 "desktop_app.setup_wizard", "sounddevice", "webrtcvad", "faster_whisper",
+                 "desktop_app.autopilot_status", "desktop_app.setup_wizard", "sounddevice", "webrtcvad", "faster_whisper",
                  "cv2", "miniupnpc", "pypdfium2", "winrt.windows.media.ocr", "winrt.windows.media.control"]:
         print(f"📦 Loading {name}", flush=True)
         importlib.import_module(name)
     from mediapipe.tasks.python.core.mediapipe_c_bindings import load_raw_library
     load_raw_library()
+
+    from jarvis.listening.speech_detector import BUNDLED
+    BUNDLED.session(root / "faster_whisper" / "assets", download=False)
 
     from jarvis.tools.confirmation import get_locale_phrases
     if not get_locale_phrases("en"):

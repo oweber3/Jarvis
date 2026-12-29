@@ -23,12 +23,38 @@ _queries = ThreadPoolExecutor(max_workers=4, thread_name_prefix="jarvis-query")
 _action: ContextVar[Optional[threading.Event]] = ContextVar("jarvis_action", default=None)
 
 
+class Progress:
+    """One disposable spoken update, shared by every stage of an instruction."""
+
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self._lock = threading.Lock()
+        self._claimed = False
+        self._retire = None
+
+    def claim(self, retire=None) -> bool:
+        with self._lock:
+            if self._claimed or self.cancelled.is_set():
+                return False
+            self._claimed = True
+            self._retire = retire
+            return True
+
+    def stop(self):
+        with self._lock:
+            self.cancelled.set()
+            retire, self._retire = self._retire, None
+        if retire is not None:
+            retire()
+
+
 class EarlyReply(threading.Event):
     """A voice request's normal Stop signal, with a gate opened only at final dispatch."""
 
     def __init__(self, mode: str):
         super().__init__()
         self.mode = mode
+        self.progress = Progress()
         self.approved = threading.Event()
         self.selection_request = None
 
@@ -64,6 +90,8 @@ def stop_request(event: threading.Event) -> None:
     """Stop this request, including a confirmation already handed to speech."""
     from ..tools.confirmation import get_confirmation_store
     event.set()
+    if isinstance(progress := getattr(event, "progress", None), Progress):
+        progress.stop()
     store = get_confirmation_store()
     pending = store.get_pending()
     if pending is not None and pending.execution_context.get("cancel_event") is event:

@@ -1099,6 +1099,13 @@ def set_result_handler(handler: Optional[_ResultHandler], origin: str = ORIGIN_V
             _result_handlers[origin] = handler
 
 
+def clear_result_handler(handler: _ResultHandler, origin: str = ORIGIN_VOICE) -> None:
+    """Unregister only the listener which installed this handler."""
+    with _result_handler_lock:
+        if _result_handlers.get(origin) is handler:
+            _result_handlers.pop(origin)
+
+
 def withheld_text(reply: str, private_sources: FrozenSet[str]) -> str:
     """What the console shows for an outcome: never the text of one that quoted private data."""
     from ..memory.activity_log import withheld_from_console

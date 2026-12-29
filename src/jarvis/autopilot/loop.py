@@ -305,6 +305,7 @@ class ControlLoop:
         if self._service._is_current(session, task):
             self._rest(session, work)
             if not signal.is_set():
+                task.progress.stop()
                 self._service._deliver_text(words)
 
     def _rest(self, session: Any, work: _Work) -> None:
@@ -426,8 +427,6 @@ class ControlLoop:
                 break
             if work.asked is not None:
                 return outcome
-            if task.partial:
-                task.voice.done.append(_spoken_action(act))
             work.history.append(f"{told(act)}: {outcome}")
             self._closed.wait(_GAP_SEC)
         check()
@@ -604,7 +603,11 @@ class ControlLoop:
             with cancel_scope(stop), run_grants([request]):
                 if stop.is_set():
                     raise RequestCancelled()
-                result = self._run_tool(request.tool_name, request.parameters, task, pending.token)
+                try:
+                    result = self._run_tool(request.tool_name, request.parameters, task, pending.token)
+                except RequestCancelled as exc:
+                    # The launch may have reached Windows before the tool noticed cancellation.
+                    raise ActionOutcomeUnknown() from exc
         finally:
             launch_guard.reset(guard)
         if result.outcome_unknown:
@@ -656,11 +659,22 @@ class ControlLoop:
                 if pending.judgement.tier != SAFE:
                     self._check_approval(pending, signal)
                     check()
-                if act.kind in (APP, SITE):
-                    pending.done = self._launch(pending, stop)
-                else:
-                    pending.done = self._executor.perform(act, pending.seen, pending.judgement, stop)
+                try:
+                    if act.kind in (APP, SITE):
+                        pending.done = self._launch(pending, stop)
+                    else:
+                        pending.done = self._executor.perform(act, pending.seen, pending.judgement, stop)
+                except (Changed, CannotAct, RequestCancelled, ActionOutcomeUnknown):
+                    raise
+                except Exception as exc:
+                    # A failed acknowledgement (including partial SendInput) cannot prove no effect.
+                    raise ActionOutcomeUnknown() from exc
+                # A revision may cancel the tool return even after Windows accepted the action.
+                if task.partial:
+                    task.voice.done.append(_spoken_action(act))
             except ActionOutcomeUnknown:
+                if task.partial:
+                    task.voice.uncertain = task.voice.failed = True
                 # Windows might still act. Never send this back to the planner as a failed attempt.
                 self._forget(pending)
                 with self._lock:
