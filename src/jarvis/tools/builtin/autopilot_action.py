@@ -42,8 +42,12 @@ class AutopilotActionTool(Tool):
                                    consequence="Autopilot will do this once, then look at the screen again.")
 
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
+        from .windows._common import ActionOutcomeUnknown, unknown_outcome
         loop = _loop()
         if loop is None:
             return ToolExecutionResult(False, None, "Autopilot is not controlling anything.")
-        done, words = loop.perform(str((args or {}).get("token") or ""))
+        try:
+            done, words = loop.perform(str((args or {}).get("token") or ""))
+        except ActionOutcomeUnknown:
+            return unknown_outcome()
         return ToolExecutionResult(done, words, None if done else words)

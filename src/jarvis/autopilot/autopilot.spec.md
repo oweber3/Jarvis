@@ -108,7 +108,9 @@ One round is: look, one model call, up to eight actions, wait for the screen to 
 
 The Control prompt asks the model to hand protected work back to the user in words, including input into a terminal. The checks below apply regardless of its answer.
 
-Every action is one call of `autopilotAction` with a single-use token, so central safety judges it and a confirmation covers exactly that action. The tool is offered to no model, bridge, extension or routine, and does nothing without the token of the action being taken.
+Each action on a control is one call of `autopilotAction` with a single-use token, so central safety judges it and a confirmation covers exactly that action. The tool is offered to no model, bridge, extension or routine, and does nothing without the token of the action being taken. Launches use their usual tools. Waiting sends no input.
+
+If a tool reports an unknown outcome, the request ends with the Windows unknown-outcome message. This includes a UI Automation action whose deadline expires after dispatch, including after approval. Windows may still finish the action. No further action or model call follows in this request.
 
 An action is judged by the control Windows reports at the point or with the focus at that moment. What the model or the look called it can only make it riskier. It is judged once more right before it is done, and nothing is done if the control or the verdict is another one by then.
 

@@ -15,6 +15,8 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
+from ..platform.windows._bounded import ActionOutcomeUnknown
+from ..tools.types import OUTCOME_UNKNOWN_REPLY
 from .brains import BrainError
 from .control import APP, CONFIRM, DENY, SAFE, SITE, WAIT, Act, CannotAct, Changed, Judgement
 from .observer import CannotLook, Glance, Observation, changed_share
@@ -271,6 +273,9 @@ class ControlLoop:
             check()
             try:
                 outcome = self._do(session, task, work, act, seen, looked)
+            except ActionOutcomeUnknown:
+                debug_log("action outcome unknown, ending the request", "autopilot")
+                return OUTCOME_UNKNOWN_REPLY
             except Changed:
                 if self._user_at >= looked:
                     work.history.append("the user took over during the action, check what happened before continuing")
@@ -345,6 +350,8 @@ class ControlLoop:
             tool, args = (("appControl", {"action": "open", "target": act.text}) if act.kind == APP
                           else ("openWebsite", {"target": act.text}))
             result = self._run_tool(tool, args, task, None)
+            if result.outcome_unknown:
+                raise ActionOutcomeUnknown()
             if not result.success:
                 raise CannotAct(result.error_message or result.reply_text or "I could not open that.")
             return "opened"
@@ -352,6 +359,9 @@ class ControlLoop:
         with self._lock:
             self._pending = pending
         result = self._run_tool(ACTION_TOOL, {"token": pending.token}, task, pending.token)
+        if result.outcome_unknown:
+            self._forget(pending)
+            raise ActionOutcomeUnknown()
         if pending.problem is not None:
             self._forget(pending)
             raise pending.problem
@@ -420,6 +430,16 @@ class ControlLoop:
                                                   "action": act.cursor}, task)
                 check()
                 pending.done = self._executor.perform(act, pending.seen, stop)
+            except ActionOutcomeUnknown:
+                # Windows might still act. Never send this back to the planner as a failed attempt.
+                self._forget(pending)
+                with self._lock:
+                    work = self._work.get(id(task))
+                if work is not None and work.asked == token:
+                    work.asked = None
+                    self._rest(session, work)
+                    debug_log("approved action outcome unknown, ending the request", "autopilot")
+                raise
             except (Changed, CannotAct) as exc:
                 pending.problem = exc
             except RequestCancelled:

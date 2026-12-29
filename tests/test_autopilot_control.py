@@ -12,9 +12,11 @@ from jarvis.autopilot.control import Act, CannotAct, Changed, Executor
 from jarvis.autopilot.observer import Glance, Observation, Observer, Target
 from jarvis.autopilot.planner import Step
 from jarvis.llm.errors import RequestCancelled
+from jarvis.platform.windows._bounded import ActionOutcomeUnknown
 from jarvis.platform.windows.control_actions import Element, Hit
 from jarvis.platform.windows.visible_controls import Control, VisibleControls
 from jarvis.tools.confirmation import get_confirmation_store
+from jarvis.tools.types import OUTCOME_UNKNOWN_REPLY, ToolExecutionResult
 from tests.test_autopilot_session import Brain, Overlay
 
 WINDOW = (0, 0, 800, 600)
@@ -444,7 +446,7 @@ def rig(monkeypatch, mock_config):
         if name != loops.ACTION_TOOL:
             r.opened.append((name, args["target"]))
             r.screen.version += 1
-            return SimpleNamespace(success=True, reply_text="", error_message=None)
+            return ToolExecutionResult(True, "")
         return run_tool_with_retries(None, cfg, name, args, "", "", "", 1, language=task.language, quiet=task.typed,
                                      request_ref=ref, silent=True)
     r.service = sessions.AutopilotService(cfg, r.screen, r.planner, executor=Executor(cfg, r.hands),
@@ -609,6 +611,38 @@ class TestTransitions:
         rig.service.instruct("Enter A5 as reference")
         wait(lambda: rig.said)
         assert rig.hands.done == [("mouse", "left", 1)] and rig.said == ["The field changed."]
+
+    @pytest.mark.parametrize("approved", [False, True])
+    def test_a_timeout_after_dispatch_never_replays_or_continues_the_request(self, rig, surface, approved):
+        def late():
+            rig.hands.done.append("dispatched")
+            raise ActionOutcomeUnknown()
+
+        rig.hands.during = late
+        rig.planner.steps = [risky(rig) if approved else act(), act()]
+        reply = rig.service.instruct("Send this" if approved else "Save this")
+        if approved:
+            assert "Send" in reply
+            store = get_confirmation_store()
+            store.handle_voice_response("yes")
+            result = store.run_approved(store.claim_approved(), cfg=rig.cfg)
+            assert result.outcome_unknown and not result.success
+            reply = result.reply_text
+        assert reply == OUTCOME_UNKNOWN_REPLY
+        assert rig.overlay.last("phase")["phase"] == "listening"
+        assert len(rig.planner.asked) == 1 and rig.hands.done == ["dispatched"]
+
+    def test_an_uncertain_launch_never_starts_a_second_instance(self, rig, surface):
+        launched = []
+
+        def launch(tool, args, task, ref):
+            launched.append(tool)
+            return ToolExecutionResult(False, OUTCOME_UNKNOWN_REPLY, outcome_unknown=True)
+
+        rig.service.loop._run_tool = launch
+        rig.planner.steps = [act(Act("app", text="Editor"))] * 2
+        assert rig.service.instruct("Open Editor") == OUTCOME_UNKNOWN_REPLY
+        assert launched == ["appControl"] and len(rig.planner.asked) == 1
 
 
 def test_a_simple_request_is_done_with_one_question_to_the_model(rig):
