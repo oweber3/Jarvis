@@ -13,6 +13,13 @@ def contrast(a, b):
     return (high + .05) / (low + .05)
 
 
+def choose(mode):
+    """Save before applying, as Settings does. The app re-reads the saved choice whenever the config folder changes."""
+    from jarvis.config import update_config_values
+    assert update_config_values({"appearance": mode})
+    themes.set_appearance(mode)
+
+
 @pytest.mark.parametrize("mode", ["light", "dark"])
 def test_every_surface_supports_readable_text_and_identifiable_controls(mode):
     palette = themes.PALETTES[mode]
@@ -35,7 +42,7 @@ def test_open_windows_follow_live_changes_without_changing_orb(qapp):
             themes.apply_theme(window)
             window.show()
         for mode in ("light", "dark", "light"):
-            themes.set_appearance(mode)
+            choose(mode)
             qapp.processEvents()
             for window in windows:
                 assert window.grab().toImage().pixelColor(3, 3).name() == themes.PALETTES[mode]["bg_primary"]
@@ -43,7 +50,7 @@ def test_open_windows_follow_live_changes_without_changing_orb(qapp):
     finally:
         for window in windows:
             window.close()
-        themes.set_appearance("dark")
+        choose("dark")
 
 
 def test_match_system_treats_unreported_preference_as_dark():
@@ -65,7 +72,7 @@ def test_dropdown_menu_and_orb_menu_have_clear_outer_corners(qapp):
     menu = QMenu()
     menu.addAction("Settings")
     for mode in ("dark", "light"):
-        themes.set_appearance(mode)
+        choose(mode)
         combo.showPopup()
         qapp.processEvents()
         popup = combo.view().window()
@@ -76,7 +83,7 @@ def test_dropdown_menu_and_orb_menu_have_clear_outer_corners(qapp):
             qapp.processEvents()
             assert current.grab().toImage().pixelColor(0, 0).alpha() == 0
             current.hide()
-    themes.set_appearance("dark")
+    choose("dark")
     combo.close()
     face.close()
 
@@ -89,7 +96,7 @@ def test_setup_links_retain_text_contrast_across_live_changes(qapp):
     label.show()
     try:
         for mode in ("dark", "light", "dark"):
-            themes.set_appearance(mode)
+            choose(mode)
             qapp.processEvents()
             for role in (QPalette.ColorRole.Link, QPalette.ColorRole.LinkVisited):
                 ink = label.palette().color(role).name()
