@@ -55,6 +55,12 @@ def test_virtual_pixels_and_gap(desktop):
     assert desktop.position == (-600, 200)
 
 
+@pytest.mark.parametrize("operation", [p.click, p.scroll])
+def test_taking_over_during_movement_cancels_the_click_or_wheel(desktop, operation):
+    operation(50, 70, stop=desktop.stop, **({"notches_down": 2} if operation is p.scroll else {}))
+    assert len(desktop.events) == 1 and desktop.position == (0, 0)
+
+
 def test_partial_chord_releases_in_reverse(desktop):
     desktop.limit = 2
     with pytest.raises(p.InputBlocked):

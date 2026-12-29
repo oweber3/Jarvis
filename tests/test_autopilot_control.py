@@ -69,13 +69,13 @@ class Hands:
     def own_processes(self):
         return {OWN_PID}
 
-    def click(self, x, y, button, count):
+    def click(self, x, y, button, count, stop):
         self.done.append(("mouse", button, count))
 
     def drag(self, start, end, stop):
         self.done.append(("drag", start, end))
 
-    def scroll(self, x, y, notches):
+    def scroll(self, x, y, notches, stop):
         self.done.append(("wheel", notches))
 
     def type_text(self, text, stop):
@@ -508,6 +508,25 @@ class TestTransitions:
         rig.service.instruct("Save this")
         wait(lambda: rig.said)
         assert rig.hands.done == [] and rig.said == ["You have taken over."]
+
+    def test_user_takes_over_before_the_pattern_can_fall_back_to_real_input(self, rig, surface):
+        rig.hands.pattern = "unsupported"
+        rig.hands.during = rig.hands.on_user
+        rig.planner.steps = [act(), Step("say", "I have checked again.")]
+        rig.service.instruct("Save this")
+        wait(lambda: rig.said)
+        assert not rig.hands.done and rig.said == ["I have checked again."]
+        assert any(e.get("phase") == "paused" for e in rig.overlay.events)
+
+    def test_taking_over_while_approval_is_pending_invalidates_the_previous_look(self, rig, surface):
+        rig.planner.steps = [risky(rig), Step("say", "The window changed.")]
+        assert "Send" in rig.service.instruct("Send this")
+        rig.hands.on_user()
+        store = get_confirmation_store()
+        store.handle_voice_response("yes")
+        store.schedule(store.claim_approved(), cfg=rig.cfg)
+        wait(lambda: rig.said)
+        assert not rig.hands.done and rig.said == ["The window changed."]
 
     def test_a_dialog_in_the_same_application_cannot_take_the_next_action(self, rig, surface):
         def dialog():

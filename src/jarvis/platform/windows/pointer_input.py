@@ -121,29 +121,34 @@ def _balanced(events):
             release_all()
 
 
-def _position(x, y, bounds):
+def _position(x, y, bounds, stop=None):
     left, top, width, height = bounds
     # Aim at each pixel's centre in the 16-bit absolute coordinate space.
     dx = ((x - left) * 65536 + 32768) // width
     dy = ((y - top) * 65536 + 32768) // height
+    if stop is not None and stop.is_set():
+        return
     _send([_mouse(_MOVE, dx, dy)])
     if math.dist(_backend.cursor(), (x, y)) > 1:
+        if stop is not None and stop.is_set():
+            return
         _backend.correct(x, y)
         if math.dist(_backend.cursor(), (x, y)) > 1:
             raise InputBlocked('Pointer position is constrained.')
 
 
-def move(x, y):
+def move(x, y, stop=None):
     with displays.per_monitor_dpi():
-        _position(x, y, _backend.bounds(x, y))
+        _position(x, y, _backend.bounds(x, y), stop)
 
 
-def click(x, y, button='left', count=1):
+def click(x, y, button='left', count=1, *, stop=None):
     if button not in _BUTTONS or type(count) is not int or not 1 <= count <= 3:
         raise ValueError('Invalid mouse button or click count.')
     down = _BUTTONS[button]
-    move(x, y)
-    _balanced([_mouse(down), _mouse(down << 1)] * count)
+    move(x, y, stop)
+    if stop is None or not stop.is_set():
+        _balanced([_mouse(down), _mouse(down << 1)] * count)
 
 
 def drag(x1, y1, x2, y2, stop=None):
@@ -152,23 +157,23 @@ def drag(x1, y1, x2, y2, stop=None):
         end = _backend.bounds(x2, y2)
         if stop is not None and stop.is_set():
             return
-        _position(x1, y1, start)
+        _position(x1, y1, start, stop)
         try:
             if stop is not None and stop.is_set():
                 return
             _send([_mouse(2)])
             if stop is None or not stop.is_set():
-                _position(x2, y2, end)
+                _position(x2, y2, end, stop)
             _send([_mouse(4)])
         finally:
             release_all()
 
 
-def scroll(x, y, notches_down=0, notches_right=0):
-    move(x, y)
+def scroll(x, y, notches_down=0, notches_right=0, *, stop=None):
+    move(x, y, stop)
     events = [_mouse(flag, data=120 * amount)
               for flag, amount in ((0x800, -notches_down), (0x1000, notches_right)) if amount]
-    if events:
+    if events and (stop is None or not stop.is_set()):
         _send(events)
 
 

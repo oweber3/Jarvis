@@ -58,11 +58,23 @@ class _Pending:
     task: Any
     act: Act
     seen: Observation
+    looked: float
     judgement: Optional[Judgement] = None
     problem: Optional[Exception] = None
     done: Optional[str] = None
     running: bool = False
     missing: int = 0             # looks in a row at which its question was gone
+
+
+@dataclass(frozen=True)
+class _ActionStop:
+    """User input invalidates this action, including during a Windows lookup, without cancelling the task."""
+    cancel: Any
+    loop: "ControlLoop"
+    looked: float
+
+    def is_set(self) -> bool:
+        return self.cancel.is_set() or self.loop._user_at >= self.looked or not self.loop._watcher.alive
 
 
 def _seems_changed(before: Optional[Glance], after: Optional[Glance]) -> bool:
@@ -201,6 +213,8 @@ class ControlLoop:
             check()
             if task.steps >= int(getattr(self._service._cfg, "autopilot_max_steps", 25)):
                 return Step("say", STEP_LIMIT), None, 0.0
+            self._wait_for_the_user(session, check)
+            check()
             self._service._phase(session, "looking")
             looked = self._clock()
             sees = brain.sees_images
@@ -238,8 +252,11 @@ class ControlLoop:
                 return None  # look again with their change in it
             check()
             try:
-                outcome = self._do(session, task, work, act, seen)
+                outcome = self._do(session, task, work, act, seen, looked)
             except Changed:
+                if self._user_at >= looked:
+                    work.history.append("the user took over during the action, check what happened before continuing")
+                    return None
                 debug_log("the target changed before the action; looking again", "autopilot")
                 work.history.append(f"{told(act)}: not done, the control had moved or gone")
                 complete = False
@@ -261,7 +278,7 @@ class ControlLoop:
                                _FIRST_CHANGE_SEC)
         if changed:
             work.idle = 0
-            return step.say if step.last and complete else None
+            return step.say if step.last and complete and self._user_at < looked else None
         if complete and step.actions[-1].kind != WAIT:
             work.history.append("nothing changed on the screen after that")
         return self._stuck(work)
@@ -292,7 +309,7 @@ class ControlLoop:
 
     # -- one action -----------------------------------------------------------------------------------------------
 
-    def _do(self, session: Any, task: Any, work: _Work, act: Act, seen: Observation) -> str:
+    def _do(self, session: Any, task: Any, work: _Work, act: Act, seen: Observation, looked: float) -> str:
         """Take one action through central safety. Returns what came of it, or the question to ask with
         ``work.asked`` set. Raises ``Changed`` and ``CannotAct``."""
         if act.kind == WAIT:
@@ -306,7 +323,7 @@ class ControlLoop:
             if not result.success:
                 raise CannotAct(result.error_message or result.reply_text or "I could not open that.")
             return "opened"
-        pending = _Pending(uuid.uuid4().hex, session, task, act, seen)
+        pending = _Pending(uuid.uuid4().hex, session, task, act, seen, looked)
         with self._lock:
             self._pending = pending
         result = self._run_tool(ACTION_TOOL, {"token": pending.token}, task, pending.token)
@@ -366,19 +383,25 @@ class ControlLoop:
         pending.running = True
         session, task, act = pending.session, pending.task, pending.act
         signal, check = self._checker(session, task)
+        stop = _ActionStop(signal, self, pending.looked)
         if pending.problem is None:
             try:
                 self._wait_for_the_user(session, check)
+                if stop.is_set():
+                    raise RequestCancelled()
                 self._service._phase(session, "acting")
                 if act.point:
                     self._service._show(session, {"type": "cursor", "x": act.point[0], "y": act.point[1],
                                                   "action": act.cursor}, task)
                 check()
-                pending.done = self._executor.perform(act, pending.seen, signal)
+                pending.done = self._executor.perform(act, pending.seen, stop)
             except (Changed, CannotAct) as exc:
                 pending.problem = exc
             except RequestCancelled:
-                raise
+                check()  # session or request cancelled: leave at once
+                if not stop.is_set():
+                    raise
+                pending.problem = Changed()  # user takeover or watcher loss: discard the batch
             except Exception as exc:  # noqa: BLE001 - Windows refused it
                 debug_log(f"action failed ({type(exc).__name__})", "autopilot")
                 pending.problem = CannotAct("Windows did not let me do that.")
@@ -388,7 +411,7 @@ class ControlLoop:
         if goes_on:
             self._forget(pending)
             work.asked = None
-            if pending.judgement is not None and pending.judgement.blind:
+            if pending.done is not None and pending.judgement is not None and pending.judgement.blind:
                 work.blind.add(pending.judgement.hwnd)
             work.history.append(f"{told(act)}: " + (pending.done or "not done, the screen had changed"))
             self._spawn(session, task, work)

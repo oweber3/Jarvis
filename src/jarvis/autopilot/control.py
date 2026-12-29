@@ -116,17 +116,17 @@ class Hands:
         from ..platform.windows import ui_automation
         return ui_automation._own_pids()
 
-    def click(self, x: int, y: int, button: str, count: int) -> None:
+    def click(self, x: int, y: int, button: str, count: int, stop: Any) -> None:
         from ..platform.windows import pointer_input
-        pointer_input.click(x, y, button, count)
+        pointer_input.click(x, y, button, count, stop=stop)
 
     def drag(self, start: Tuple[int, int], end: Tuple[int, int], stop: Any) -> None:
         from ..platform.windows import pointer_input
         pointer_input.drag(*start, *end, stop)
 
-    def scroll(self, x: int, y: int, notches: int) -> None:
+    def scroll(self, x: int, y: int, notches: int, stop: Any) -> None:
         from ..platform.windows import pointer_input
-        pointer_input.scroll(x, y, notches)
+        pointer_input.scroll(x, y, notches, stop=stop)
 
     def type_text(self, text: str, stop: Any) -> int:
         from ..platform.windows import pointer_input
@@ -416,7 +416,8 @@ class Executor:
         if act.kind == "click" and self._pattern(act, hit, "click", stop):
             return "done"
         self._need_input()
-        self.hands.click(*act.point, button, count)
+        self.hands.click(*act.point, button, count, stop)
+        _check(stop)
         return "clicked"
 
     def _do_type(self, act: Act, hit: Any, stop: Any) -> str:
@@ -428,7 +429,8 @@ class Executor:
                 raise CannotAct("That field takes one line at a time.")
             self._need_input()
         if act.point:
-            self.hands.click(*act.point, "left", 1)
+            self.hands.click(*act.point, "left", 1, stop)
+            _check(stop)
             focus = self.hands.focused()
             # Text goes to whatever has the focus, so the click must have put it where it was judged to go.
             if (focus is None or not focus.chain or focus.hwnd != hit.hwnd or focus.pid != hit.pid
@@ -448,7 +450,8 @@ class Executor:
 
     def _do_scroll(self, act: Act, hit: Any, stop: Any) -> str:
         if self.input_allowed:
-            self.hands.scroll(*(act.point or _centre(hit.chain[0].rect)), act.notches)
+            self.hands.scroll(*(act.point or _centre(hit.chain[0].rect)), act.notches, stop)
+            _check(stop)
             return "scrolled"
         for _ in range(max(1, abs(act.notches) // 3)):
             if not self._pattern(act, hit, "scroll_down" if act.notches > 0 else "scroll_up", stop):
