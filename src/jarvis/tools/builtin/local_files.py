@@ -25,6 +25,40 @@ OPERATIONS = ('find', 'list', 'read', 'write', 'append', 'delete', 'move', 'copy
 # A copy, or a move to another drive, larger than this is refused so a reply never waits on a long transfer.
 MAX_TRANSFER_BYTES = 2 * 1024 ** 3
 MAX_TRANSFER_ITEMS = 10_000
+MAX_LIST_ITEMS = 50
+MAX_LIST_SCAN = 500
+_SENSITIVE_READ_DIRS = {'.ssh', '.aws', '.gnupg'}
+_BROWSER_PROFILE_PARTS = (
+    ('google', 'chrome', 'user data'),
+    ('microsoft', 'edge', 'user data'),
+    ('bravesoftware', 'brave-browser', 'user data'),
+    ('vivaldi', 'user data'),
+    ('chromium', 'user data'),
+    ('mozilla', 'firefox', 'profiles'),
+    ('opera software', 'opera stable'),
+    ('opera software', 'opera gx stable'),
+    ('.config', 'google-chrome'),
+    ('.config', 'chromium'),
+    ('.mozilla', 'firefox'),
+)
+
+
+def _is_sensitive_read_location(path: Path) -> bool:
+    """Whether reading ``path`` could expose keys, credentials, browser profiles or dotenv secrets."""
+    parts = tuple(part.rstrip('. ').casefold() if sys.platform == 'win32' else part.casefold()
+                  for part in path.parts)
+    if not parts:
+        return False
+    name = parts[-1]
+    if name == '.env' or name.startswith('.env.'):
+        return True
+    if any(part in _SENSITIVE_READ_DIRS for part in parts):
+        return True
+    for marker in _BROWSER_PROFILE_PARTS:
+        size = len(marker)
+        if any(parts[i:i + size] == marker for i in range(len(parts) - size + 1)):
+            return True
+    return False
 
 _INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_NAMES = {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in range(1, 10)), *(f'lpt{i}' for i in range(1, 10))}
@@ -296,6 +330,9 @@ class LocalFilesTool(Tool):
                 return request(SafetyTier.CONFIRM_VOICE, "overwrite file", str(target_path), mutates=True,
                                consequence="The existing file will be overwritten with new content.")
             return request(action="write file", target=str(target_path), mutates=True)
+        if operation == "read" and _is_sensitive_read_location(target_path):
+            return request(SafetyTier.CONFIRM_DIALOG, "read sensitive file", str(target_path),
+                           consequence="This file may contain passwords, keys or saved sign-ins.")
         return request(action=f"{operation} file", target=str(target_path), mutates=operation == "append")
 
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
@@ -333,24 +370,45 @@ class LocalFilesTool(Tool):
                         "glob must be a pattern inside the folder, without '..' or a drive."))
 
                 try:
-                    if recursive:
-                        files = list(target.rglob(glob_pattern))
-                    else:
-                        files = list(target.glob(glob_pattern))
-                    files = [f for f in files if inside_home(f.resolve())]
+                    iterator = target.rglob(glob_pattern) if recursive else target.glob(glob_pattern)
+                    files = []
+                    seen = 0
+                    truncated = False
+                    for entry in iterator:
+                        seen += 1
+                        if seen > MAX_LIST_SCAN:
+                            truncated = True
+                            break
+                        try:
+                            if inside_home(entry.resolve()):
+                                files.append(entry)
+                        except OSError:
+                            continue
 
                     if not files:
+                        if truncated:
+                            return ToolExecutionResult(
+                                success=True,
+                                reply_text=(f"No files found matching '{glob_pattern}' in {target} "
+                                            f"(listing stopped after scanning {MAX_LIST_SCAN} entries)"))
                         return ToolExecutionResult(success=True, reply_text=f"No files found matching '{glob_pattern}' in {target}")
 
                     file_list = []
-                    for f in sorted(files)[:50]:  # Limit to 50 files
+                    for f in sorted(files)[:MAX_LIST_ITEMS]:
                         relative_path = f.relative_to(target)
                         file_type = "DIR" if f.is_dir() else "FILE"
                         file_list.append(f"  {file_type}: {relative_path}")
 
                     result = f"Contents of {target}:\n" + "\n".join(file_list)
-                    if len(files) > 50:
-                        result += f"\n... and {len(files) - 50} more files"
+                    remaining = len(files) - MAX_LIST_ITEMS
+                    if truncated:
+                        if remaining > 0:
+                            result += (f"\n... and more than {remaining} more files "
+                                       f"(listing stopped after scanning {MAX_LIST_SCAN} entries)")
+                        else:
+                            result += f"\n... (listing stopped after scanning {MAX_LIST_SCAN} entries)"
+                    elif remaining > 0:
+                        result += f"\n... and {remaining} more files"
 
                     return ToolExecutionResult(success=True, reply_text=result)
                 except Exception as e:
@@ -361,8 +419,9 @@ class LocalFilesTool(Tool):
                 if not target.exists() or not target.is_file():
                     return ToolExecutionResult(success=False, reply_text=f"File not found: {target}")
                 try:
-                    data = target.read_text(encoding="utf-8", errors="replace")
                     max_chars = 10000
+                    with target.open("r", encoding="utf-8", errors="replace") as handle:
+                        data = handle.read(max_chars + 1)
                     if len(data) > max_chars:
                         data = data[:max_chars] + f"\n... (truncated, showing first {max_chars} chars)"
                     return ToolExecutionResult(success=True, reply_text=data)

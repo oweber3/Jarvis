@@ -48,8 +48,9 @@ uses radians unless degrees are asked for, and results within 1e-12 of zero are 
 scientific notation.
 
 Limits keep every call cheap: at most 300 characters and 120 syntax nodes, integers of at most 13,000 bits
-(checked before a multiplication or power is computed), `factorial` up to 1000. Division by zero, domain
-errors (`sqrt(-1)`, `log(0)`), non-real results, overflow and results over the limits are refusals.
+(checked before a multiplication or power is computed), `factorial` up to 1000, and `round` precision between
+-1000 and 1000 digits. Division by zero, domain errors (`sqrt(-1)`, `log(0)`), non-real results, overflow
+and results over the limits are refusals.
 
 ## Units
 

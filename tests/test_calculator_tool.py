@@ -74,3 +74,18 @@ def test_every_call_is_safe(mock_config):
     tool = BUILTIN_TOOLS['calculator']
     for args in ({'action': 'evaluate', 'expression': '1+1'}, {'action': 'convert', 'from_unit': 'm', 'to_unit': 'ft'}):
         assert evaluate_safety('calculator', args, mock_config, tool=tool).tier == SafetyTier.SAFE
+
+
+@pytest.mark.parametrize('expr', ['round(5,-10000000)', 'round(5,10000000)'])
+def test_round_with_extreme_digits_fails_quickly(mock_config, expr):
+    import time
+    start = time.perf_counter()
+    result = run(mock_config, action='evaluate', expression=expr)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert not result.success and result.reply_text
+    assert elapsed_ms < 50, f'{expr} took {elapsed_ms:.1f} ms'
+
+
+def test_round_within_limits_still_works(mock_config):
+    assert run(mock_config, action='evaluate', expression='round(3.14159, 2)').reply_text.endswith('= 3.14')
+    assert run(mock_config, action='evaluate', expression='round(1234, -2)').reply_text.endswith('= 1200')

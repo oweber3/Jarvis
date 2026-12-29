@@ -167,3 +167,112 @@ def test_a_key_written_to_dot_ssh_in_upper_case_is_not_written_without_confirmat
 def test_network_and_device_paths_are_recognised_from_their_text(path, network):
     from jarvis.utils.path_safety import is_network_or_device_path
     assert is_network_or_device_path(path) is network
+
+
+# --- 4. bounded read, bounded list, and sensitive read confirmation --------------------------
+
+def test_read_only_loads_needed_prefix_of_a_large_file(home, monkeypatch):
+    """Reading a huge file must not load the whole file before trimming to 10,000 characters."""
+    big = home / 'Downloads' / 'huge.txt'
+    big.write_text('A' * 2_000_000, encoding='utf-8')
+    calls = []
+    real_open = open
+
+    def tracking_open(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        if os.fspath(file) == str(big.resolve()):
+            real_read = handle.read
+
+            def limited_read(size=-1):
+                calls.append(size)
+                return real_read(size)
+
+            class _Proxy:
+                def read(self, size=-1):
+                    return limited_read(size)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return handle.__exit__(*exc)
+
+            return _Proxy()
+        return handle
+
+    from pathlib import Path
+    real_path_open = Path.open
+
+    def tracking_path_open(self, *args, **kwargs):
+        handle = real_path_open(self, *args, **kwargs)
+        if self.resolve() == big.resolve():
+            real_read = handle.read
+
+            class _Proxy:
+                def read(self, size=-1):
+                    calls.append(size)
+                    return real_read(size)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return handle.__exit__(*exc)
+
+            return _Proxy()
+        return handle
+
+    monkeypatch.setattr(Path, 'open', tracking_path_open)
+    monkeypatch.setattr('builtins.open', tracking_open)
+    monkeypatch.setattr(Path, 'read_text', lambda *a, **kw: (_ for _ in ()).throw(AssertionError('read_text loads whole file')))
+    result = run({'operation': 'read', 'path': 'Downloads/huge.txt'})
+    assert result.success is True
+    assert 'truncated, showing first 10000 chars' in result.reply_text
+    assert calls and all(0 < size <= 10001 for size in calls), f'unexpected read sizes: {calls}'
+
+
+def test_list_stops_at_its_scan_limit_for_a_huge_folder(home):
+    folder = home / 'Downloads' / 'many'
+    folder.mkdir()
+    for idx in range(700):
+        (folder / f'file_{idx:04d}.txt').write_text('', encoding='utf-8')
+    result = run({'operation': 'list', 'path': 'Downloads/many'})
+    assert result.success is True
+    assert 'stopped' in result.reply_text.casefold()
+    assert len([line for line in result.reply_text.splitlines() if line.strip().startswith('FILE:')]) == 50
+
+
+@pytest.mark.parametrize('rel_path', [
+    '.ssh/id_rsa',
+    '.aws/credentials',
+    '.gnupg/secring.gpg',
+    '.env',
+    'Projects/app/.env.local',
+    'AppData/Local/Google/Chrome/User Data/Default/Cookies',
+    'AppData/Local/Microsoft/Edge/User Data/Default/Login Data',
+    'AppData/Local/BraveSoftware/Brave-Browser/User Data/Default/Cookies',
+    'AppData/Roaming/Mozilla/Firefox/Profiles/abc.default/logins.json',
+])
+def test_reading_credential_and_browser_profile_files_requires_confirmation(home, rel_path):
+    target = home / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('FAKE_SECRET=123', encoding='utf-8')
+    assert tier({'operation': 'read', 'path': rel_path}) == SafetyTier.CONFIRM_DIALOG
+    result = run({'operation': 'read', 'path': rel_path})
+    assert result.success is False
+    assert 'FAKE_SECRET' not in (result.reply_text or '')
+
+
+@windows_only
+@pytest.mark.parametrize('rel_path', ['.SSH/id_rsa', '.ssh./config', 'Projects/app/.ENV'])
+def test_reading_sensitive_files_in_other_case_or_trailing_dots_requires_confirmation(home, rel_path):
+    target = home / rel_path.lower().replace('.ssh./', '.ssh/')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('FAKE_SECRET=123', encoding='utf-8')
+    assert tier({'operation': 'read', 'path': rel_path}) == SafetyTier.CONFIRM_DIALOG
+
+
+def test_reading_ordinary_document_stays_safe(home):
+    doc = home / 'Downloads' / 'environment_notes.txt'
+    doc.write_text('hello', encoding='utf-8')
+    assert tier({'operation': 'read', 'path': 'Downloads/environment_notes.txt'}) == SafetyTier.SAFE

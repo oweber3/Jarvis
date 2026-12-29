@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from ...debug import debug_log
+from ...utils.path_safety import is_network_or_device_path
 from ..path_match import existing_variant
 from . import file_search
 
@@ -101,6 +102,18 @@ def is_reserved_name(name: str) -> bool:
     return not name or name.casefold() in KNOWN_FOLDERS or _looks_like_path(name) or bool(urlsplit(name).scheme)
 
 
+def _reject_non_local(target: str) -> None:
+    """Refuse web addresses, other URI schemes, and network/device paths from text alone."""
+    if is_network_or_device_path(target):
+        raise PermissionError('Network and device paths are not allowed.')
+    parsed = urlsplit(target)
+    if parsed.scheme.casefold() in ('http', 'https') or target.casefold().startswith('www.'):
+        raise ValueError('Web addresses open with openWebsite, not openPath.')
+    # Drive letters are paths; other URI schemes are not path-opening operations.
+    if parsed.scheme and not (len(parsed.scheme) == 1 and len(target) > 2 and target[1] == ':'):
+        raise ValueError('Only local files and folders are supported.')
+
+
 def resolve_path(target: str, searcher=None, aliases=None, saved=None) -> tuple:
     """The existing file or folder ``target`` names: ``(path, kind, source)``. Nothing is opened.
 
@@ -110,13 +123,8 @@ def resolve_path(target: str, searcher=None, aliases=None, saved=None) -> tuple:
     if not isinstance(target, str) or not target.strip():
         raise ValueError('A file or folder is required.')
     target = target.strip()
-    parsed = urlsplit(target)
+    _reject_non_local(target)
     source = 'path'
-    if parsed.scheme.casefold() in ('http', 'https') or target.casefold().startswith('www.'):
-        raise ValueError('Web addresses open with openWebsite, not openPath.')
-    # Drive letters are paths; other URI schemes are not path-opening operations.
-    if parsed.scheme and not (len(parsed.scheme) == 1 and len(target) > 2 and target[1] == ':'):
-        raise ValueError('Only local files and folders are supported.')
     if target.casefold() in KNOWN_FOLDERS:
         target = known_folder(target.casefold())
     elif not _looks_like_path(target):
@@ -128,7 +136,14 @@ def resolve_path(target: str, searcher=None, aliases=None, saved=None) -> tuple:
             target, source = remembered, 'saved'
         else:
             target, source = _search(target, searcher), 'search'
-    path = Path(os.path.expandvars(target)).expanduser()
+        if isinstance(target, str):
+            target = target.strip()
+        _reject_non_local(target)
+    expanded = os.path.expandvars(target).strip()
+    _reject_non_local(expanded)
+    path = Path(expanded).expanduser()
+    if is_network_or_device_path(path):
+        raise PermissionError('Network and device paths are not allowed.')
     if not path.exists():
         variant = existing_variant(path)
         if variant is None:
