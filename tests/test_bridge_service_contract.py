@@ -1,6 +1,7 @@
 """The service contract at the wire boundaries, with no real provider or device."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 import pytest
 
@@ -163,6 +164,15 @@ def bridge(request):
             instance.gate.release.set()
             instance.service.close()
     assert not instance.children_survive()
+
+
+def test_the_request_says_the_local_date_and_time_so_relative_times_resolve(bridge):
+    bridge.ask("what was I doing yesterday afternoon?")
+
+    now = datetime.now().astimezone()
+    stamp = datetime.fromisoformat(bridge.models[0].request["local_time"])
+    assert stamp.utcoffset() == now.utcoffset()  # "yesterday afternoon" means the user's afternoon
+    assert abs((now - stamp).total_seconds()) < 120
 
 
 @pytest.mark.parametrize("stage", ["preflight", "session"])

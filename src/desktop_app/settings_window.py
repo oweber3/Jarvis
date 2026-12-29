@@ -82,7 +82,7 @@ SHARING = {
     "share_calendar": ("Calendar", "Read events, times and locations."),
     "share_email": ("Email", "Read senders, subjects and message text."),
     "share_document_search": ("Documents", "Search passages, including file names and paths."),
-    "share_activity_log": ("Activity log", "Read app names, redacted window titles and times."),
+    "share_activity_log": ("Activity log", "Read app names, window titles, times and opened file names and paths."),
     "share_smarthome": ("Smart home", "See device names, rooms and states and control devices."),
 }
 SEARCH_ALIASES = {
@@ -585,8 +585,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Off by default. When on, Jarvis records which application is in the foreground and its window "
       "title (with emails, tokens and similar secrets removed), and when you are idle, so you can ask "
       "what you were working on. It is stored only in Jarvis's database on this computer. It never records "
-      "keystrokes, screen contents, files, or password managers and private browsing windows. Pause "
-      "recording from the tray, or delete the history here. Takes effect after Jarvis restarts.",
+      "keystrokes, screen contents, file contents, or password managers and private browsing windows. It "
+      "can also name files you opened while it was recording, read from Windows' recent items when you "
+      "ask. Pause recording from the tray, or delete the history here. Takes effect after Jarvis restarts.",
       "privacy", "bool")
     f("activity_log_paused", "Paused",
       "Stop recording without turning the log off. Also available from the tray.",
@@ -1202,7 +1203,7 @@ _SUMMARIES = {
     "brave_search_api_key": "Allow Brave to receive fallback searches. Usage limits or charges may apply.",
     "apple_music_enabled": "Send song, album and artist searches to Apple. Playlist names stay on this computer.",
     "low_power_mode": "Unload idle models sooner. The next reply may take longer.",
-    "activity_log_enabled": "Keep a local history of apps, redacted window titles and idle time.",
+    "activity_log_enabled": "Keep a local history of apps, redacted window titles and idle time, and recall opened files.",
     "document_search_enabled": "Index text, PDF and Word files from selected folders on this computer.",
     "location_cgnat_resolve_public_ip": "Contact a public address service to discover this computer’s public IP address.",
     "smarthome_enabled": "Share device commands with your local Home Assistant or MQTT hub. Sensitive changes need confirmation.",

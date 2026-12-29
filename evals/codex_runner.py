@@ -34,6 +34,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -790,6 +791,102 @@ def check_largest_downloads(run: Run) -> Optional[str]:
     return _expect("ubuntu" in run.text.casefold(), f"should name the largest file: {run.text!r}")
 
 
+# --- day recall ------------------------------------------------------------------------------------
+# "What was I doing?" against the opt-in activity log, offered as it is once the user has turned it on
+# and allowed sharing. Yesterday afternoon the user read a lease in a PDF viewer whose window title never
+# names the file, so only the recently opened files answer "which file".
+
+def _day_at(day_offset: int, hour: int, minute: int = 0) -> datetime:
+    return (datetime.now() + timedelta(days=day_offset)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def _activity_script(args: Dict[str, Any]) -> Any:
+    """activityLog as it answers over a fixed day: PDFgear and Word yesterday afternoon, code this morning."""
+    sessions = [
+        (_day_at(-1, 9), _day_at(-1, 11, 30), "Minecraft", "Minecraft"),
+        (_day_at(-1, 13), _day_at(-1, 15), "PDFgear", "PDFgear"),
+        (_day_at(-1, 15), _day_at(-1, 17), "Microsoft Word", "Moving checklist - Word"),
+        (_day_at(0, 8), _day_at(0, 10, 30), "Visual Studio Code", "scheduler.py - jarvis"),
+    ]
+    files = [
+        (_day_at(-1, 13, 5), "lease_agreement_2027.pdf", r"~\Downloads\lease_agreement_2027.pdf"),
+        (_day_at(-1, 15, 2), "Moving checklist.docx", r"~\Documents\Moving checklist.docx"),
+        (_day_at(0, 8, 1), "scheduler.py", r"~\code\jarvis\src\jarvis\scheduler\scheduler.py"),
+    ]
+    try:
+        start = datetime.fromisoformat(str(args.get("start")))
+        end = datetime.fromisoformat(str(args["end"])) if args.get("end") else datetime.now()
+    except (KeyError, ValueError):
+        return ToolExecutionResult(False, None, "start and end must be ISO 8601 dates or times.")
+    start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    rng = {"start": start.isoformat(timespec="seconds"), "end": end.isoformat(timespec="seconds")}
+    action = args.get("action")
+    if action == "files":
+        hits = sorted((f for f in files if start <= f[0] <= end), reverse=True)
+        return json.dumps({"range": rng, "files": [
+            {"last_opened": when.isoformat(timespec="seconds"), "name": name, "path": path, "kind": "file"}
+            for when, name, path in hits], "truncated": False, "total_files": len(hits)})
+    clipped = [(max(a, start), min(b, end), app, title) for a, b, app, title in sessions if a < end and b > start]
+    if action == "timeline":
+        return json.dumps({"range": rng, "sessions": [
+            {"start": a.isoformat(timespec="seconds"), "end": b.isoformat(timespec="seconds"),
+             "seconds": int((b - a).total_seconds()), "app": app, "title": title, "idle": False}
+            for a, b, app, title in clipped], "truncated": False, "total_sessions": len(clipped),
+            "recording_since": _day_at(-7, 9).isoformat(timespec="seconds")})
+    if action == "summary":
+        apps = [{"app": app, "seconds": int((b - a).total_seconds()),
+                 "titles": [{"title": title, "seconds": int((b - a).total_seconds())}]} for a, b, app, title in clipped]
+        return json.dumps({"range": rng, "active_seconds": sum(a["seconds"] for a in apps), "idle_seconds": 0,
+                           "apps": apps, "recording_since": _day_at(-7, 9).isoformat(timespec="seconds")})
+    return ToolExecutionResult(False, None, "Use action summary, timeline or files.")
+
+
+def _activity_calls(run: Run) -> List[Dict[str, Any]]:
+    return [args for name, args in run.calls if name == "activityLog"]
+
+
+def _covers(args: Dict[str, Any], first: datetime, last: datetime) -> bool:
+    """The call's range overlaps ``first``..``last`` and stays on that day (an hour of slack either side)."""
+    try:
+        start = datetime.fromisoformat(str(args.get("start"))).replace(tzinfo=None)
+        end = (datetime.fromisoformat(str(args["end"])).replace(tzinfo=None) if args.get("end")
+               else datetime.now())
+    except (KeyError, ValueError):
+        return False
+    day = first.replace(hour=0, minute=0)
+    return (start < last and end > first and start >= day - timedelta(hours=1)
+            and end <= day + timedelta(days=1, hours=1))
+
+
+def check_recall(first: datetime, last: datetime, expected: Tuple[str, ...], forbidden: Tuple[str, ...] = (),
+                 *, max_calls: int = 3) -> Callable[[Run], Optional[str]]:
+    def check(run: Run) -> Optional[str]:
+        calls = _activity_calls(run)
+        if not calls:
+            return f"expected activityLog, got {run.calls}"
+        if not any(_covers(args, first, last) for args in calls):
+            return f"no activityLog range covers the asked-about period: {calls}"
+        if len(run.calls) > max_calls:
+            return f"took {len(run.calls)} calls: {run.names()}"
+        text = run.text.casefold()
+        missing = [word for word in expected if word not in text]
+        if missing:
+            return f"reply lacks {missing}: {run.text!r}"
+        mixed = [word for word in forbidden if word in text]
+        return _expect(not mixed, f"reply mixes in another period ({mixed}): {run.text!r}")
+    return check
+
+
+RECALL_CASES: List[Case] = [Case(name, text, check, scripts={"activityLog": _activity_script}) for name, text, check in [
+    ("recall_file_yesterday_afternoon", "What was that file I had open yesterday afternoon?",
+     check_recall(_day_at(-1, 12), _day_at(-1, 18), ("lease",), ("minecraft",))),
+    ("recall_work_this_morning", "What did I work on this morning?",
+     check_recall(_day_at(0, 6), _day_at(0, 12), ("scheduler",), ("minecraft", "lease"))),
+    ("recall_conversation_and_work_yesterday", "What did we talk about and what was I working on yesterday?",
+     check_recall(_day_at(-1, 9), _day_at(-1, 17), ("lease",), max_calls=4)),
+]]
+
+
 # --- screen awareness ----------------------------------------------------------------------------
 
 SCREEN_HEADER = ("Captured monitor \\\\.\\DISPLAY1 (primary) (2560x1440 pixels). The user is looking at: {app}. "
@@ -965,6 +1062,7 @@ CASES: List[Case] = [
          check_largest_downloads, scripts={"localFiles": _files_script("largest")}),
     *SCREEN_CASES,
     *EVERYDAY_CASES,
+    *RECALL_CASES,
 ]
 
 
@@ -1020,6 +1118,14 @@ def offer_workspace_tool() -> None:
     BUILTIN_TOOLS.setdefault("workspaceControl", WorkspaceControlTool())
 
 
+def offer_activity_tool() -> None:
+    """Offer activityLog as it is once the user has turned the activity log on. The tool itself is inert
+    like every other."""
+    from jarvis.tools.builtin.activity_log import ActivityLogTool
+    from jarvis.tools.registry import BUILTIN_TOOLS
+    BUILTIN_TOOLS.setdefault("activityLog", ActivityLogTool())
+
+
 def tool_snapshot(cfg: Any, *, memory: bool = False) -> Dict[str, Dict[str, Any]]:
     """The builtin catalogue a real request gets, an inert shutdown tool and the DevTools MCP tools."""
     import os
@@ -1029,10 +1135,11 @@ def tool_snapshot(cfg: Any, *, memory: bool = False) -> Dict[str, Dict[str, Any]
     if cfg is None:
         from jarvis.config import load_settings
         cfg = load_settings()
+    offer_activity_tool()
     api = getattr(cfg, "reply_mode", None) == "api"
     snap = build_tool_snapshot(cfg if api else dataclasses.replace(cfg, mcps={}), share_long_term_memory=memory,
                                share_lists_reminders=cfg.api_share_lists_reminders if api else cfg.codex_share_lists_reminders,
-                               log_tag="eval")
+                               shared_private_sources=frozenset({"activityLog"}), log_tag="eval")
     snap["shutdownComputer"] = {"description": "Shut the computer down now.",
                                 "inputSchema": {"type": "object", "properties": {}, "required": []}}
     if os.environ.get("EVAL_DEVTOOLS", "1") != "0":
@@ -1313,7 +1420,8 @@ class LocalRunner:
             changes["tool_model"] = self.models["tool"]
         if "thinking" in self.models:
             changes["llm_thinking_enabled"] = bool(self.models["thinking"])
-        self.cfg = dataclasses.replace(load_settings(), **changes)
+        self.cfg = dataclasses.replace(load_settings(), **changes, activity_log_enabled=True)
+        offer_activity_tool()
         offer_workspace_tool()
         return self
 
