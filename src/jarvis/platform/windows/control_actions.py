@@ -121,8 +121,8 @@ def _inspect(client, point):
     return Hit(*window, tuple(chain), complete), nodes
 
 
-def _perform(client, hit, nodes, kind, name, action, text, send):
-    if hit is None:
+def _perform(client, hit, nodes, expected, kind, name, action, text, send):
+    if hit is None or hit != expected:
         return 'changed'
     if hit.elevated or any(e.password for e in hit.chain):
         raise ValueError('Protected control or elevated window.')
@@ -230,7 +230,7 @@ def focused() -> Hit | None:
     return _run(None)
 
 
-def act(x, y, kind, name, action, text=None, stop=None) -> str:
+def act(x, y, expected: Hit, kind, name, action, text=None, stop=None) -> str:
     """``done``, ``changed`` (no such control there any more), ``unsupported`` or ``stopped`` (``stop`` was set
     before anything was done)."""
-    return _run((x, y), (kind, name, action, text), stop)
+    return _run((x, y), (expected, kind, name, action, text), stop)

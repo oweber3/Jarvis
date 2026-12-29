@@ -13,7 +13,7 @@
 - Results pass through the shared redaction function before model consumption. Debug logs carry actions, counts, control types and exception types, never names, values, titles, paths or page text.
 - `with_session(fn)` gives another OS module that drives one application (`apple_music.py`, `apple_music/apple_music.spec.md`) an `AppSession` on the calling worker: a bounded walk of a window's controls (refused for elevated or blocked windows, as for snapshots) and the Invoke, SelectionItem, ExpandCollapse and Scroll patterns on the controls it returned. The same pattern-only rules apply.
 - `visible_controls.py` reads a whole window's control list in one cached subtree call for Autopilot (`autopilot/autopilot.spec.md`, Looking). It is read-only, refuses elevated windows as snapshots do, skips password fields and everything in them, and leaves the ids of `uiControl`'s latest snapshot alone. It is adapted from OpenSky (`THIRD_PARTY_NOTICES.md`).
-- `control_actions.py` tells which control is at a point or has the focus, with its parents, window, process and whether it runs as administrator (`hit_test`, `focused`), and uses the pattern of exactly the control named (`act`), which it finds again first and leaves alone when it changed. It serves Autopilot's Control and is offered to no model.
+- `control_actions.py` tells which control is at a point or has the focus, with its parents, window, process and whether it runs as administrator (`hit_test`, `focused`). The pattern operation (`act`) takes that expected hit and checks the window, process and control chain again before using the pattern. Any mismatch returns `changed` without dispatch. It serves Autopilot's Control and is offered to no model.
 
 ## Which window
 

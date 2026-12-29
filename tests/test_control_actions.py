@@ -50,18 +50,41 @@ def test_password_refusal(target, password):
     target.props[30019] = password
     assert c.focused().chain[0].name == ''
     with pytest.raises(ValueError):
-        c.act(1, 2, 'button', 'Save', 'click')
+        c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click')
 
 
 def test_elevated(target, monkeypatch):
     monkeypatch.setattr(c, '_window', lambda hwnd: (hwnd, 55, '', True))
     with pytest.raises(ValueError):
-        c.act(1, 2, 'button', 'Save', 'click')
+        c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click')
 
 
 def test_changed_and_unsupported(target):
-    assert c.act(1, 2, 'button', 'Exit', 'click') == 'changed'
-    assert c.act(1, 2, 'button', 'Save', 'click') == 'unsupported'
+    assert c.act(1, 2, c.hit_test(1, 2), 'button', 'Exit', 'click') == 'changed'
+    assert c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click') == 'unsupported'
+
+
+def test_the_pattern_must_belong_to_the_window_that_was_judged(target, monkeypatch):
+    from jarvis.autopilot.control import Act, Changed, Executor, Hands
+    from jarvis.autopilot.observer import Observation
+    hands = Hands()
+    monkeypatch.setattr(hands, "own_processes", lambda: set())
+    executor = Executor(SimpleNamespace(autopilot_input_enabled=False), hands)
+    invoked = []
+    target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: invoked.append(True))
+    action = Act("click", (1, 2))
+    seen = Observation(42, "Editor", (-100, 0, 100, 100), ())
+    assert executor.judge(action, seen).tier == "SAFE"
+    dispatch = hands.act
+
+    def dialog_opens(*args, **kwargs):
+        target.parent.parent.props[30020] = 43
+        return dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(hands, "act", dialog_opens)
+    with pytest.raises(Changed):
+        executor.perform(action, seen, threading.Event())
+    assert not invoked
 
 
 def test_patterns(target):
@@ -72,17 +95,17 @@ def test_patterns(target):
                            value=SimpleNamespace(CurrentIsReadOnly=False, SetValue=results.append))
     target.parent.patterns['scroll'] = SimpleNamespace(Scroll=lambda h, v: results.append((h, v)))
     for action in ('click', 'set_text', 'scroll_down'):
-        assert c.act(1, 2, 'tabitem', 'Save', action, 'abc') == 'done'
+        assert c.act(1, 2, c.hit_test(1, 2), 'tabitem', 'Save', action, 'abc') == 'done'
     assert results == ['selected', 'abc', (2, 3)]
     target.patterns['value'].CurrentIsReadOnly = True
-    assert c.act(1, 2, 'tabitem', 'Save', 'set_text', 'x') == 'unsupported'
+    assert c.act(1, 2, c.hit_test(1, 2), 'tabitem', 'Save', 'set_text', 'x') == 'unsupported'
 
 
 def test_a_stop_during_the_lookup_means_nothing_is_done(target):
     done, stop = [], threading.Event()
     target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: done.append(1))
     stop.set()
-    assert c.act(1, 2, 'button', 'Save', 'click', stop=stop) == 'stopped' and not done
+    assert c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click', stop=stop) == 'stopped' and not done
     assert c.hit_test(1, 2).complete
 
 
@@ -91,7 +114,7 @@ def test_modal_invoke(target):
     target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: closed.wait(3))
     start = time.monotonic()
     try:
-        assert c.act(1, 2, 'button', 'Save', 'click') == 'done'
+        assert c.act(1, 2, c.hit_test(1, 2), 'button', 'Save', 'click') == 'done'
         assert 0.35 <= time.monotonic() - start < 1.5
     finally:
         closed.set()

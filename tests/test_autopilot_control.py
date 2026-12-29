@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -53,14 +54,11 @@ class Hands:
     def focused(self):
         return self.focus
 
-    def act(self, x, y, kind, name, action, text=None, stop=None):
+    def act(self, x, y, expected, kind, name, action, text=None, stop=None):
         self.during()
         if self.pattern == "done":
             self.done.append((action, name) if text is None else (action, name, text))
         return self.pattern
-
-    def process_of(self, hwnd):
-        return APP_PID
 
     def bring_front(self, hwnd):
         pass
@@ -220,6 +218,22 @@ def test_another_window_at_the_place_means_looking_again():
         judge(click(), element("button", "Save"), pid=99, hwnd=8)
 
 
+def test_a_button_with_the_same_name_but_a_different_rectangle_is_not_the_target():
+    with pytest.raises(Changed):
+        judge(click(), replace(element("button", "Save"), rect=(15, 10, 65, 30)))
+
+
+def test_a_control_that_moved_during_approval_is_not_activated():
+    hands = Hands(element("button", "Send"))
+    executor = Executor(SimpleNamespace(autopilot_input_enabled=True), hands)
+    action = Act("click", (35, 20))
+    assert executor.judge(action, SEEN).tier == "CONFIRM_VOICE"
+    hands.at = hit(replace(element("button", "Send"), rect=(15, 10, 65, 30)))
+    with pytest.raises(Changed):
+        executor.perform(action, SEEN, threading.Event())
+    assert not hands.done
+
+
 def test_text_goes_only_into_a_field():
     for kind in ("button", "hyperlink", "menuitem"):
         with pytest.raises(CannotAct):
@@ -342,22 +356,31 @@ def test_nothing_is_typed_when_the_click_moved_the_focus_somewhere_unexpected():
     assert ("keys", "Ada") not in hands.done
 
 
+def test_a_second_field_with_the_same_name_is_still_another_field():
+    hands = Hands(element("edit", "Name", ident="first"))
+    hands.focus = hit(element("edit", "Name", ident="second"))
+    with pytest.raises(Changed):
+        do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"))
+    assert hands.done == [("mouse", "left", 1)]
+
+
 # -- the loop --------------------------------------------------------------------------------------------------
 
 class Screen:
     def __init__(self, hands):
         self.hands, self.version, self.captures = hands, 0, []
+        self.hwnd = APP_WINDOW
         self.targets = (target("Save"), target("Name", "edit", "e2"))
         self.is_locked, self.captures_allowed = False, True
         self.follows = True     # every action shows
 
     def look(self, *, capture=False, read_text=True, cancel=None):
         self.captures.append(capture)
-        return Observation(APP_WINDOW, "Editor", WINDOW, self.targets, captured=capture, image_size=(400, 300))
+        return Observation(self.hwnd, "Editor", WINDOW, self.targets, captured=capture, image_size=(400, 300))
 
     def glance(self, *, picture=False):
         shown = (len(self.hands.done) if self.follows else 0, self.version)
-        return Glance(APP_WINDOW, WINDOW, frozenset({("text", str(shown), "")}), frozenset())
+        return Glance(self.hwnd, WINDOW, frozenset({("text", str(shown), "")}), frozenset())
 
     def locked(self):
         return self.is_locked
@@ -581,6 +604,7 @@ def test_one_yes_covers_what_has_no_name_in_that_window_but_never_a_risky_contro
     store.schedule(store.claim_approved(), cfg=rig.cfg)
     wait(lambda: any("Delete" in words for words in rig.said))
     assert len(rig.hands.done) == 3
+    rig.screen.hwnd = APP_WINDOW + 1
     rig.hands.at = hit(element("pane"), hwnd=APP_WINDOW + 1)
     rig.planner.steps = [blind]
     assert "cannot identify" in rig.service.instruct("play another"), "a new request asks again"
@@ -590,9 +614,11 @@ def test_one_yes_does_not_reach_another_window_of_the_application(rig):
     rig.hands.at = hit(element("pane"))
 
     def covered():
-        rig.hands.at = hit(element("pane"), hwnd=APP_WINDOW + 1)
-        return act(Act("click", (35, 20)))
-    rig.planner.steps = [act(Act("click", (35, 20))), covered]
+        rig.screen.hwnd = APP_WINDOW + 1
+        rig.hands.at = hit(element("pane"), hwnd=rig.screen.hwnd)
+        return blind
+    blind = act(Act("click", (35, 20)))
+    rig.planner.steps = [blind, covered, blind]  # a fresh look at the second window still needs its own yes
     rig.service.instruct("play the game")
     store = get_confirmation_store()
     store.handle_voice_response("yes")

@@ -12,7 +12,7 @@ from typing import Any, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
-from .observer import Observation, Target
+from .observer import Observation, Target, overlaps
 
 CLICKS = {"click": ("left", 1), "double": ("left", 2), "right": ("right", 1)}
 APP, SITE, WAIT = "app", "site", "wait"
@@ -96,14 +96,10 @@ class Hands:
         from ..platform.windows import control_actions
         return control_actions.focused()
 
-    def act(self, x: int, y: int, kind: str, name: str, action: str, text: Optional[str],
+    def act(self, x: int, y: int, expected: Any, kind: str, name: str, action: str, text: Optional[str],
             stop: Any) -> str:
         from ..platform.windows import control_actions
-        return control_actions.act(x, y, kind, name, action, text, stop)
-
-    def process_of(self, hwnd: int) -> int:
-        from ..platform.windows import ui_automation
-        return ui_automation._window_pid_of(hwnd)
+        return control_actions.act(x, y, expected, kind, name, action, text, stop)
 
     def bring_front(self, hwnd: int) -> None:
         """Give the window the focus when one of Jarvis's own has it, as after a request typed in the chat."""
@@ -235,7 +231,7 @@ class Executor:
             return Judgement(DENY, reason="That is one of my own windows.")
         if hit.elevated or process in _SECURITY:
             return Judgement(DENY, reason="Windows protects that window, so you have to do that yourself.")
-        if hit.hwnd != observation.hwnd and hit.pid != self.hands.process_of(observation.hwnd):
+        if hit.hwnd != observation.hwnd:
             raise Changed()  # something else covers the point or has taken the focus
         if any(e.password for e in hit.chain):
             return Judgement(DENY, reason="That is a password field, so you have to fill it in yourself.")
@@ -254,20 +250,17 @@ class Executor:
         if act.point is None:
             self.hands.bring_front(observation.hwnd)
         judgement, hit = self._judge_now(act, observation)
-        self._judged = (act, self._seen(judgement, hit))
+        self._judged = (act, (judgement, hit))
         return judgement
-
-    @staticmethod
-    def _seen(judgement: Judgement, hit: Any) -> tuple:
-        """What must still hold when the action is done."""
-        inner = hit.chain[0]
-        return judgement, hit.hwnd, inner.kind, inner.name, inner.automation_id
 
     def _judge_now(self, act: Act, observation: Observation) -> Tuple[Judgement, Any]:
         hit = self._look(act)
         refused = self._where(act, observation, hit)
         if refused is not None:
             return refused, hit
+        element = self._element(act, hit)
+        if element is not None and (not element.enabled or overlaps(element.rect, observation.rect) != act.target.rect):
+            raise Changed()
         where = f" in {_clip(observation.application)}" if observation.application else ""
         if act.kind in CLICKS:
             judgement = self._judge_click(act, observation, hit, where)
@@ -394,7 +387,7 @@ class Executor:
             return "waited"
         (judged, before), self._judged = self._judged, (None, None)
         judgement, hit = self._judge_now(act, observation)
-        if judged is not act or before != self._seen(judgement, hit):
+        if judged is not act or before != (judgement, hit):
             raise Changed()  # another control, or a riskier one, than the one that was judged
         _check(stop)
         done = getattr(self, "_do_" + ("click" if act.kind in CLICKS else act.kind))(act, hit, stop)
@@ -410,7 +403,7 @@ class Executor:
             return False
         x, y = act.point or _centre(element.rect)
         try:
-            outcome = self.hands.act(x, y, element.kind, element.name, action, text, stop)
+            outcome = self.hands.act(x, y, hit, element.kind, element.name, action, text, stop)
         except ValueError:
             raise CannotAct("Windows protects that control.") from None
         if outcome == "changed":
@@ -438,8 +431,9 @@ class Executor:
             self.hands.click(*act.point, "left", 1)
             focus = self.hands.focused()
             # Text goes to whatever has the focus, so the click must have put it where it was judged to go.
-            if (focus is None or not focus.chain or focus.hwnd != hit.hwnd or any(e.password for e in focus.chain)
-                    or _field(hit) is not None and _field(focus) is None):
+            if (focus is None or not focus.chain or focus.hwnd != hit.hwnd or focus.pid != hit.pid
+                    or focus.elevated or any(e.password for e in focus.chain)
+                    or (_field(hit) or hit.chain[0]) != (_field(focus) or focus.chain[0])):
                 raise Changed()
             _check(stop)
         if act.clear:
