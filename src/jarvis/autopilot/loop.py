@@ -292,8 +292,7 @@ class ControlLoop:
             self._closed.wait(_GAP_SEC)
         check()
         self._service._phase(session, "looking")
-        changed, after = self._settle(before, signal, check, _WINDOW_SEC if step.actions[-1].kind in (APP, SITE)
-                                      else _FIRST_CHANGE_SEC)
+        changed, after = self._settle(before, signal, check, step.actions[-1].kind)
         if changed:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
@@ -310,13 +309,17 @@ class ControlLoop:
         work.idle += 1
         return NO_PROGRESS if work.idle >= MAX_IDLE else None
 
-    def _settle(self, before: Glance, signal: Any, check: Callable[[], None], first_change: float
+    def _settle(self, before: Glance, signal: Any, check: Callable[[], None], kind: str
                 ) -> Tuple[bool, Optional[Glance]]:
         """Report progress and the settled screen. An animation at the deadline proves no outcome."""
+        first_change = _WINDOW_SEC if kind in (APP, SITE) else _FIRST_CHANGE_SEC
+        if kind == WAIT:
+            first_change += _WAIT_SEC
         began = time.monotonic()
         last, changed = before, False
         while True:
-            self._closed.wait(_POLL_SEC)
+            # A requested wait can end as soon as the new screen settles. Poll less often while it is loading.
+            self._closed.wait(4 * _POLL_SEC if kind == WAIT and not changed else _POLL_SEC)
             check()
             now = self._observer.glance(picture=True, cancel=signal)
             check()
@@ -336,8 +339,7 @@ class ControlLoop:
         """Take one action through central safety. Returns what came of it, or the question to ask with
         ``work.asked`` set. Raises ``Changed`` and ``CannotAct``."""
         if act.kind == WAIT:
-            self._closed.wait(_WAIT_SEC)
-            return "waited"
+            return "waited"  # the normal settle loop watches for readiness
         self._service._phase(session, "acting")
         if act.kind in (APP, SITE):
             tool, args = (("appControl", {"action": "open", "target": act.text}) if act.kind == APP

@@ -139,6 +139,11 @@ def test_nothing_follows_the_opening_of_an_app():
     assert [a.kind for a in step.actions] == ["app"] and not step.last
 
 
+def test_an_action_depending_on_a_wait_needs_a_fresh_look():
+    step = answer({"a": "wait"}, {"a": "click", "t": "e1"}, last=True, say="Saved.")
+    assert [a.kind for a in step.actions] == ["wait"] and not step.last
+
+
 def test_words_are_needed_where_the_user_should_hear_some():
     assert answer(kind="done") is None and answer(kind="say") is None
     assert answer(kind="done", say="It is saved.").say == "It is saved."
@@ -590,6 +595,40 @@ def test_a_simple_request_is_done_with_one_question_to_the_model(rig):
     assert rig.service.instruct("save this") == "Saved."
     assert rig.hands.done == [("click", "Save")] and len(rig.planner.asked) == 1
     assert rig.overlay.last("cursor")["x"] == 35
+
+
+_NORMAL_TIMES = {key: getattr(loops, key) for key in (
+    "_POLL_SEC", "_FIRST_CHANGE_SEC", "_SETTLE_SEC", "_WAIT_SEC", "_GAP_SEC")}
+
+
+@pytest.mark.slow
+def test_loading_window_advances_as_soon_as_it_is_ready(rig, monkeypatch):
+    """Measure from the wait decision to the next decision, with production timings and a 120 ms load."""
+    for name, seconds in _NORMAL_TIMES.items():
+        monkeypatch.setattr(loops, name, seconds)
+    delay = 0.12
+    times = []
+
+    def loading():
+        times.append(time.perf_counter())
+        timer.start()
+        return act(Act("wait"))
+
+    def finished():
+        times.append(time.perf_counter())
+        return Step("done", "Ready." if rig.screen.version else "Still loading.")
+
+    timer = threading.Timer(delay, lambda: setattr(rig.screen, "version", 1))
+    rig.planner.steps = [loading, finished]
+    try:
+        rig.service.instruct("Wait for the preview")
+        wait(lambda: rig.said)
+    finally:
+        timer.cancel()
+    elapsed = times[1] - times[0]
+    print(f"⏱️ Loading window ready after {delay:.2f} s, next decision at {elapsed:.3f} s")
+    assert rig.said == ["Ready."] and not rig.hands.done
+    assert elapsed < delay + loops._WAIT_SEC / 2
 
 
 def test_a_longer_request_goes_on_by_itself_and_says_how_it_ended(rig):

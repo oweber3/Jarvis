@@ -274,8 +274,8 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
             actions += [replace(act, text=act.text.rstrip("\n")), Act("key", text="enter")]
             continue
         actions.append(act)
-        if act.kind in (APP, SITE):
-            whole = item is items[-1]
+        if act.kind in (APP, SITE, WAIT):
+            whole = act.kind != WAIT and item is items[-1]
             break
     if not actions:
         return None
