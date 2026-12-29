@@ -16,6 +16,7 @@ class BridgeSettings:
     recent_dialogue_messages: int = 6
     share_desktop_referents: bool = True
     share_foreground_window: bool = True
+    share_selected_text: bool = False
     share_long_term_memory: bool = False
     # Timers, reminders, lists and notes: offered to the mode independently of long-term memory.
     share_lists_reminders: bool = True
@@ -75,6 +76,7 @@ def bridge_settings(cfg: Any, mode: str) -> BridgeSettings:
         recent_dialogue_messages=_message_limit(get("recent_dialogue_messages")),
         share_desktop_referents=get("share_desktop_referents") is True,
         share_foreground_window=get("share_foreground_window") is True,
+        share_selected_text=get("share_selected_text") is True,
         share_long_term_memory=memory,
         share_lists_reminders=get("share_lists_reminders") is True,
         shared_private_sources=sources,

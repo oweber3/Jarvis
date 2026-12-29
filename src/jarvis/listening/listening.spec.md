@@ -228,6 +228,8 @@ Pending confirmations precede matching, but only a wake-word utterance or hot-wi
 
 ### Collection Window
 
+At voice dispatch, a Windows desktop with Windows tools enabled pins a text-free editor target on a separate worker before the reply queues. A prepared request pins only at final dispatch. The selection editor keeps the request’s Stop signal through the preview and its decision worker. A spoken approval must begin after the desktop acknowledges the preview. Only the tool reads the selected text. See [Edit selected text](../selection_edit/selection_edit.spec.md).
+
 An accepted utterance starts a collection: the extracted query is held while the user may still be talking, and later fragments are appended to it. The pause that completes a collection is silence measured from the **end of speech** (the last voiced VAD frame), not from when Whisper or the judge finished, so transcription and judging time count towards it.
 
 - A collection with query text is dispatched after `voice_collect_seconds` (default 1.0 s) of silence. In practice the query is dispatched as soon as Whisper and the judge finish when they take longer than that.

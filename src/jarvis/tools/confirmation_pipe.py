@@ -2,13 +2,14 @@
 
 The desktop app owns the daemon's stdin and stdout. This presenter asks it to show the dialog with a
 ``__CONFIRM__:`` line on stdout and receives the answer as a ``__CONFIRM_ANSWER__:`` line on stdin, so
-the confirmation store works exactly as with the in-process dialog. Only a plain ``true`` approves;
-anything else, and no answer before the store's expiry, approves nothing. See ``desktop_app.spec.md``
+the confirmation store works exactly as with the in-process dialog. Only a plain ``true`` approves
+replacement. Selection previews also report visibility, copy and retry. See ``desktop_app.spec.md``
 (Action Confirmation Dialog).
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from typing import Any, Callable, Dict, Optional
@@ -18,7 +19,7 @@ from ..debug import debug_log
 # daemon -> desktop: {"type": "open", "data": {"id", "action", "target", "consequence"}}
 #                    {"type": "close", "data": {"id"}}
 CONFIRM_IPC_PREFIX = "__CONFIRM__:"
-# desktop -> daemon: {"id": "<request id>", "approved": true | false}
+# desktop -> daemon: approved is boolean, plus "shown", "retry" and "copy" for edit previews only.
 CONFIRM_ANSWER_IPC_PREFIX = "__CONFIRM_ANSWER__:"
 
 
@@ -42,18 +43,21 @@ class PipeDialogPresenter:
     def __init__(self, write_line: Callable[[str], None]) -> None:
         self._write_line = write_line
         self._lock = threading.Lock()
-        self._waiting: Dict[str, Callable[[bool], Any]] = {}
+        self._waiting: Dict[str, tuple[Callable[[bool | str], Any], bool]] = {}
 
-    def __call__(self, request: Any, resolve: Callable[[bool], Any]) -> Optional[_PipeDialogHandle]:
+    def __call__(self, request: Any, resolve: Callable[[bool | str], Any]) -> Optional[_PipeDialogHandle]:
         request_id = str(request.id)
         with self._lock:
-            self._waiting[request_id] = resolve
+            self._waiting[request_id] = (resolve, getattr(request, "preview", None) is not None)
         data = {
             "id": request_id,
             "action": str(request.action or ""),
             "target": str(request.target or ""),
             "consequence": str(request.consequence) if request.consequence else None,
         }
+        if getattr(request, "preview", None) is not None:
+            # Keep untrusted marker strings and line breaks out of the desktop's IPC demultiplexer.
+            data["preview"] = base64.b64encode(json.dumps(request.preview).encode()).decode("ascii")
         if not self._send("open", data):
             with self._lock:
                 self._waiting.pop(request_id, None)
@@ -72,15 +76,21 @@ class PipeDialogPresenter:
             payload = None
         request_id = payload.get("id") if isinstance(payload, dict) else None
         approved = payload.get("approved") if isinstance(payload, dict) else None
-        if not isinstance(request_id, str) or not isinstance(approved, bool):
+        if not isinstance(request_id, str) or not (isinstance(approved, bool) or approved in ("shown", "retry", "copy")):
             debug_log("Ignored a malformed desktop confirmation answer", "safety")
             return True
         with self._lock:
-            resolve = self._waiting.pop(request_id, None)
+            waiting = self._waiting.get(request_id)
+            if waiting and waiting[1] and approved == "shown":
+                resolve = waiting[0]
+            elif waiting and (isinstance(approved, bool) or waiting[1]):
+                resolve, _ = self._waiting.pop(request_id)
+            else:
+                resolve = None
         if resolve is None:
             debug_log("Ignored a desktop confirmation answer for no open dialog", "safety")
             return True
-        debug_log(f"Desktop confirmation answered: {'confirmed' if approved else 'cancelled'}", "safety")
+        debug_log("Desktop confirmation answered.", "safety")
         try:
             resolve(approved)
         except Exception as exc:

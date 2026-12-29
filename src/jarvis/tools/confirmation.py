@@ -58,6 +58,8 @@ class ConfirmationRequest:
     read_back: Optional[str] = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: float = field(default_factory=time.time)
+    # Only a local selection preview carries these fields. They never enter tool parameters.
+    preview: Optional[dict] = field(default=None, repr=False)
 
 
 class VoiceResponseStatus(str, enum.Enum):
@@ -84,6 +86,7 @@ class PendingConfirmation:
     execution_context: Dict[str, Any] = field(default_factory=dict)
     # Desktop dialog for CONFIRM_DIALOG requests; ``close()`` must not block.
     dialog_handle: Any = None
+    preview_shown_at: float = 0.0
     expiry_timer: Any = None
     # An outcome has been reported to the store's observers (once per request).
     notified: bool = False
@@ -553,6 +556,7 @@ class ConfirmationStore:
     def __init__(self, default_timeout_sec: float = 30.0):
         self._default_timeout_sec = default_timeout_sec
         self._pending: Optional[PendingConfirmation] = None
+        self._edit_worker: Optional[threading.Event] = None
         self._lock = threading.RLock()
         self._observers: List[Callable[[str, str], None]] = []
 
@@ -611,6 +615,9 @@ class ConfirmationStore:
 
     def _expired_locked(self, pending: PendingConfirmation) -> bool:
         """Expiry is judged when the user acted, so scheduling delay never voids an approval."""
+        cancel = pending.execution_context.get("cancel_event") if pending.request.preview is not None else None
+        if cancel is not None and cancel.is_set():
+            return True
         moment = pending.authorised_at if pending.authorised else time.time()
         return moment > pending.expires_at
 
@@ -629,7 +636,7 @@ class ConfirmationStore:
                 expires_at=time.time() + timeout,
                 execution_context=execution_context or {},
             )
-            if request.tier == SafetyTier.CONFIRM_DIALOG:
+            if request.tier == SafetyTier.CONFIRM_DIALOG or request.preview is not None:
                 timer = threading.Timer(timeout, self._expire, args=(request.id,))
                 timer.daemon = True
                 pending.expiry_timer = timer
@@ -660,7 +667,7 @@ class ConfirmationStore:
             if pending.consumed:
                 self._drop_locked("approved")
                 return None
-            if time.time() > pending.expires_at and not pending.authorised:
+            if self._expired_locked(pending):
                 debug_log(f"Pending confirmation expired ({pending.request.tool_name})", "safety")
                 self._drop_locked("expired")
                 return None
@@ -686,30 +693,49 @@ class ConfirmationStore:
         """Drop an unclaimed dialog request (the desktop layer is going away)."""
         with self._lock:
             pending = self._pending
-            if pending is not None and not pending.claimed and pending.request.tier == SafetyTier.CONFIRM_DIALOG:
+            if pending is not None and not pending.claimed and (
+                    pending.request.tier == SafetyTier.CONFIRM_DIALOG or pending.request.preview is not None):
                 debug_log("Dialog confirmation cancelled: desktop layer unavailable", "safety")
                 self._drop_locked()
 
     def has_pending(self) -> bool:
         return self.get_pending() is not None
 
+    def selection_stop_event(self) -> Optional[threading.Event]:
+        """A preview or its decision worker can outlive the spoken question."""
+        with self._lock:
+            pending = self._pending
+            if pending is not None and pending.request.preview is not None:
+                return pending.execution_context["cancel_event"]
+            return self._edit_worker
+
     def has_pending_voice(self) -> bool:
         """True only for requests that speech or typed text can answer."""
         pending = self.get_pending()
-        return pending is not None and pending.request.tier == SafetyTier.CONFIRM_VOICE
+        return pending is not None and self._can_answer_by_voice(pending)
+
+    @staticmethod
+    def _can_answer_by_voice(pending):
+        # Only the listener handles live speech outside a query. A queued "yes" may predate the preview.
+        from .request_scope import current_request
+        return (pending.request.tier == SafetyTier.CONFIRM_VOICE
+                and (pending.request.preview is None or (pending.preview_shown_at > 0 and current_request() is None)))
 
     # -- voice -------------------------------------------------------------
 
-    def handle_voice_response(self, transcript: str, language: Optional[str] = "en") -> VoiceResponseStatus:
+    def handle_voice_response(self, transcript: str, language: Optional[str] = "en", *,
+                              started_at: Optional[float] = None) -> VoiceResponseStatus:
         """Process spoken transcript against the active voice confirmation."""
         with self._lock:
             pending = self._pending
-            if pending is None or pending.claimed or pending.request.tier != SafetyTier.CONFIRM_VOICE:
+            if pending is None or pending.claimed or not self._can_answer_by_voice(pending):
                 return VoiceResponseStatus.UNRELATED
-            if time.time() > pending.expires_at:
+            if self._expired_locked(pending):
                 self._drop_locked("expired")
                 return VoiceResponseStatus.EXPIRED
 
+            if pending.request.preview is not None and started_at is not None and started_at < pending.preview_shown_at:
+                return VoiceResponseStatus.UNRELATED
             status = match_voice_response(transcript, language)
             if status == VoiceResponseStatus.AFFIRMATIVE:
                 pending.authorised = True
@@ -734,7 +760,7 @@ class ConfirmationStore:
         self,
         request: ConfirmationRequest,
         execution_context: Dict[str, Any],
-        present: Callable[[ConfirmationRequest, Callable[[bool], Any]], Any],
+        present: DialogPresenter,
         timeout_sec: Optional[float] = None,
     ) -> bool:
         """Register a dialog request and ask the desktop layer to show it.
@@ -743,15 +769,18 @@ class ConfirmationStore:
         whose ``close()`` is safe from any thread, or ``None`` if it cannot
         show the dialog (the request is then dropped).
         """
-        pending = self.set_pending(
-            request, execution_context,
-            timeout_sec if timeout_sec is not None else DIALOG_TIMEOUT_SEC,
-        )
+        with self._lock:
+            if request.preview is not None and self.get_pending() is not None:
+                return False  # a slow edit must not replace another pending decision
+            pending = self.set_pending(
+                request, execution_context,
+                timeout_sec if timeout_sec is not None else DIALOG_TIMEOUT_SEC,
+            )
         request_id = request.id
         try:
-            handle = present(request, lambda approved: self.resolve_dialog(request_id, bool(approved)))
+            handle = present(request, lambda answer: self.resolve_dialog(request_id, answer))
         except Exception as exc:
-            debug_log(f"Presenting confirmation dialog failed: {exc}", "safety")
+            debug_log(f"Presenting confirmation dialog failed: {type(exc).__name__}", "safety")
             handle = None
         if handle is None:
             with self._lock:
@@ -769,7 +798,7 @@ class ConfirmationStore:
             pass
         return True
 
-    def resolve_dialog(self, request_id: str, approved: bool) -> bool:
+    def resolve_dialog(self, request_id: str, approved: bool | str) -> bool:
         """Apply the user's dialog answer; schedule the action when approved.
 
         Stale answers (expired, replaced, already answered) change nothing.
@@ -777,10 +806,19 @@ class ConfirmationStore:
         with self._lock:
             pending = self._pending
             if (pending is None or pending.request.id != request_id or pending.claimed
-                    or pending.request.tier != SafetyTier.CONFIRM_DIALOG):
+                    or (pending.request.tier != SafetyTier.CONFIRM_DIALOG and pending.request.preview is None)):
                 debug_log("Ignored stale dialog confirmation answer", "safety")
                 return False
-            if time.time() > pending.expires_at or not approved:
+            if pending.request.preview is not None:
+                if approved == "shown":
+                    pending.preview_shown_at = pending.preview_shown_at or time.time()
+                    return False
+                if not pending.preview_shown_at:
+                    approved = False
+                elif approved in ("copy", "retry"):
+                    pending.execution_context["edit_choice"] = approved
+                    approved = True
+            if self._expired_locked(pending) or approved is not True:
                 debug_log(f"Dialog confirmation {'expired' if approved else 'cancelled'}", "safety")
                 self._drop_locked("denied" if not approved else "expired")
                 return False
@@ -855,6 +893,9 @@ class ConfirmationStore:
             self._drop_locked("expired")
             return None
         pending.claimed = True
+        if pending.request.preview is not None:
+            self._edit_worker = pending.execution_context["cancel_event"]
+            self._pending = None  # the worker alone owns the two texts after the decision
         self._notify_locked(pending, "approved")
         if pending.expiry_timer is not None:
             pending.expiry_timer.cancel()
@@ -876,6 +917,14 @@ class ConfirmationStore:
         """Execute an approved action in the calling thread (never the listener's)."""
         from .registry import run_tool_with_retries
         ctx = action.execution_context
+        if action.request.preview is not None:
+            from ..selection_edit.service import finish
+            try:
+                return finish(action)
+            finally:
+                with self._lock:
+                    if self._edit_worker is ctx["cancel_event"]:
+                        self._edit_worker = None
         return run_tool_with_retries(
             db=db or ctx.get("db"),
             cfg=cfg or ctx.get("cfg"),
@@ -915,6 +964,8 @@ class ConfirmationStore:
             # The action ran on this thread, so a private source it quoted (a briefing's calendar step) marked
             # this thread: its outcome is a private turn, as the same reply from the engine would be.
             private = consume_turn_private()
+            if action.request.preview is not None and action.execution_context["cancel_event"].is_set():
+                return
             deliver_result(reply, success, origin=action.execution_context.get("origin", ORIGIN_VOICE),
                            private_sources=private)
 
@@ -945,7 +996,7 @@ def get_confirmation_store() -> ConfirmationStore:
 # Desktop dialog and result delivery registration
 # ---------------------------------------------------------------------------
 
-DialogPresenter = Callable[[ConfirmationRequest, Callable[[bool], Any]], Any]
+DialogPresenter = Callable[[ConfirmationRequest, Callable[[bool | str], Any]], Any]
 
 _dialog_callback: Optional[DialogPresenter] = None
 _dialog_callback_lock = threading.Lock()
@@ -954,10 +1005,10 @@ _dialog_callback_lock = threading.Lock()
 def set_dialog_callback(callback: Optional[DialogPresenter]) -> None:
     """Register the desktop presenter ``callback(request, resolve) -> handle``.
 
-    The presenter shows the dialog without blocking, calls ``resolve(True)`` or
-    ``resolve(False)`` once the user answers, and returns a handle whose
-    ``close()`` dismisses the dialog from any thread. Unregistering drops any
-    dialog request still waiting.
+    The presenter shows the dialog without blocking and returns a handle whose
+    ``close()`` dismisses it from any thread. Ordinary dialogs report a boolean.
+    Selection previews first report "shown" and also allow "copy" and "retry"
+    as final answers. Unregistering drops any dialog request still waiting.
     """
     global _dialog_callback
     with _dialog_callback_lock:

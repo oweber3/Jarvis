@@ -165,7 +165,7 @@ def test_initial_grants_are_off_and_the_privacy_table_names_the_destinations(win
     window._sidebar.setCurrentRow(3)
     heading = " ".join(label.text() for label in window.findChildren(QLabel) if label.isVisible())
     assert "OpenAI" in heading and "Anthropic" in heading and "API provider" in heading
-    for source in ("activity_log", "calendar", "email", "document_search", "smarthome"):
+    for source in ("activity_log", "calendar", "email", "document_search", "smarthome", "selected_text"):
         box = window._widgets.get(f"{mode}_share_{source}")
         if box is not None:
             assert box.isVisible() and not box.isChecked() and sw.PROVIDERS[mode] in box.accessibleName()

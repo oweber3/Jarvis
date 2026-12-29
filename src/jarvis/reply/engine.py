@@ -1049,7 +1049,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     addressed: bool = True,
                     origin: Optional[str] = None,
                     attachments: tuple = (),
-                    voice: Optional[VoiceReply] = None) -> Optional[str]:
+                    voice: Optional[VoiceReply] = None,
+                    selection_request=None) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1087,6 +1088,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
         voice: Speaks an eligible reply, starting before the model has finished
             (``streaming.spec.md``). A reply it has not ``opened`` by then is
             only returned, for the caller to speak.
+        selection_request: Text-free foreground identity pinned at voice dispatch, before queueing.
 
     Returns:
         Generated reply text or None
@@ -1096,7 +1098,9 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
     def generate():
         confirmation_ref = f"reply-{uuid.uuid4().hex}"
         try:
-            with request_scope(origin, text or ""):
+            with request_scope(origin or ("chat" if quiet else "voice"), text or "") as scope:
+                if scope.origin == "voice" and not quiet and not attachments:
+                    scope.selection_target = selection_request
                 check_cancelled()
                 try:
                     return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
@@ -1309,6 +1313,14 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     _foreground_target = _foreground_window(cfg, origin)
     _live_windows, _live_others = live_referents(cfg), live_others(cfg)
     _referent_block = format_for_model(_live_windows, _live_others, _foreground_target)
+    from ..tools.request_scope import selection_target
+    _edit_target = selection_target() if "editSelection" in BUILTIN_TOOLS else None
+    _has_range = False
+    if _edit_target:
+        from ..tools.builtin.windows.edit_selection import voice_edit_hint
+        _offsets = _edit_target.offsets
+        _has_range = bool(_offsets and _offsets[0] < _offsets[1])
+        _referent_block = f"{_referent_block}\n{voice_edit_hint(_has_range)}".strip()
     if _referent_block:
         _dialogue_ctx = f"{_dialogue_ctx}\n{_referent_block}".strip()
 
@@ -1329,6 +1341,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # Hot-window cache: router output for the same redacted query, tool
     # catalogue and foreground application is reused within one conversation.
     _router_key = _router_cache_key(redacted, strategy, mcp_tools, _foreground)
+    if _edit_target:
+        _router_key += f":voice-edit:{_has_range}"
     _cached_routed = (
         dialogue_memory.hot_cache_get(_router_key)
         if dialogue_memory and hasattr(dialogue_memory, "hot_cache_get") else None
@@ -1412,6 +1426,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # router misses the reference. The foreground window alone widens nothing.
     _desktop_names = [n for n in carryover_tools(_live_windows, _live_others)
                       if n in _full_catalog_names and n not in routed_tools]
+    if _has_range and "editSelection" not in routed_tools:
+        # The selected range gives the reply model a candidate even if the router missed it.
+        _desktop_names.append("editSelection")
     if _desktop_names:
         routed_tools = routed_tools + _desktop_names
         _carryover_names = _carryover_names + _desktop_names

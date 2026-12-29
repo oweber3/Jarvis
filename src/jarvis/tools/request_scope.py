@@ -3,8 +3,8 @@
 - The request scope is set by ``run_reply_engine`` for each request. ``run_tool_with_retries`` notes in
   it when a tool that returns outside content has run, so a later call in the same request can tell
   (routine changes are refused after it, ``routines.spec.md``, Prompt-injection boundary). It also holds
-  where the request came from (the caller's origin, such as ``chat`` or ``phone``; ``None`` when the caller
-  names none, as the voice listener does), so a tool can refuse what only someone at the PC may do. An action approved in the desktop
+  where the request came from (voice, chat, phone or satellite) and the text-free target pinned by the listener,
+  so a tool can refuse what only someone at the PC may do. An action approved in the desktop
   dialog runs later on its own worker, in a fresh scope that keeps only the origin of the request it came
   from.
 - The call context is set by ``run_tool_with_retries`` for the duration of one call: the request's
@@ -27,6 +27,7 @@ class RequestScope:
     origin: Optional[str] = None
     # What the user said or typed, in memory for the request only and never logged.
     text: str = ""
+    selection_target: Any = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,17 @@ def request_origin() -> Optional[str]:
 def from_phone() -> bool:
     """Whether the current request came from a paired phone, whose user may not be at the PC."""
     return request_origin() == "phone"
+
+
+def selection_target():
+    """The text-free target pinned before routing this PC voice request."""
+    scope = _request.get()
+    if scope is not None and scope.selection_target is not None:
+        try:
+            return scope.selection_target.result(timeout=0.5)
+        except TimeoutError:
+            return None
+    return None
 
 
 @contextmanager

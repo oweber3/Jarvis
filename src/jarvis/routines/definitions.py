@@ -17,7 +17,7 @@ from ..utils import names
 MAX_STEPS = 20
 # Never a step and never recorded in the journal: routines do not nest, and conversation control and
 # tool routing are not actions.
-NEVER_STEPS = frozenset({"routineControl", "stop", "toolSearchTool", "refreshMCPTools", "savedPlaces"})
+NEVER_STEPS = frozenset({"routineControl", "stop", "toolSearchTool", "refreshMCPTools", "savedPlaces", "editSelection"})
 _SHORT_TEXT = 40
 
 

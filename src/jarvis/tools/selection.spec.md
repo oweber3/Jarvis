@@ -62,6 +62,8 @@ Note: embedding is **not** the default strategy because nomic-embed-text produce
 
 #### Context-aware routing
 
+For PC voice requests with a desktop edit target, the local context carries guidance on using `editSelection` and whether the native editor reported a selection, never the content. The router cache distinguishes these hints. A non-empty native selection keeps the edit tool available to the planner and chat model even when the router omits it. See [Edit selected text](../selection_edit/selection_edit.spec.md).
+
 When the reply engine passes a `context_hint`, it is split into two labelled semantic slots in the router system prompt:
 
 - **KNOWN FACTS** — things the assistant can already see (current time, detected location). If the query is answerable purely from these, the router should return `none`.
