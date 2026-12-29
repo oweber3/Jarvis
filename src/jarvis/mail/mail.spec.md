@@ -43,6 +43,8 @@ Lets the user ask "any new emails?", "anything from Sam?" or "read me the latest
 
 ### Handles
 
+Graph checks the same 100 newest messages for a sender whether reading one or listing several. A failed body fetch for a known handle reports a read failure, including when reading the latest matching message. Only a successful search without a match gives an empty result.
+
 A listed message gets a handle: 8 hexadecimal characters derived from its account name and the account's own id (IMAP UID, Outlook EntryID, Graph id). Handles are remembered in memory for the 300 most recent messages and resolve back to the account and id for `read`. They are never written anywhere.
 
 ## email tool

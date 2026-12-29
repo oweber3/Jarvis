@@ -65,6 +65,8 @@ The other mode's choice is untouched. The web chat's model picker is the interfa
 
 ## Per-mode settings
 
+The lists and reminders switch also controls recent dialogue from `listControl`, `noteControl` and `scheduleControl`, including due and missed announcements. The same check applies to reopened chats.
+
 Each bridge has the same bounds and sharing switches under its own prefix (`codex_*`, `claude_*`, `api_*`), one `FieldMeta` entry each, so the user can share differently with each provider.
 
 Calendar, email, documents, activity log and smart home each need their own explicit grant per provider. Configuration version 7 transfers a true source permission only to the Codex, Claude and API modes already allowed by the user. Unconfigured recipients and future modes inherit nothing. The bridge reads sharing settings for the request's recipient from the saved configuration on each request. It checks source grants again before execution and before returning data. A changed API address cannot grant a running connection access to the new recipient's sources.
@@ -85,6 +87,8 @@ Calendar, email, documents, activity log and smart home each need their own expl
 Size bounds are constants: utterance 4000 characters, context 4000 characters per message, tool arguments 8 KiB, tool result 4000 characters, final reply 2000 characters, protocol message 1 MiB. Anything longer is truncated with a marker (results, replies) or rejected (utterance, arguments, messages). A tool result that is a JSON object is shortened by dropping whole entries from the end of its longest list and adding `truncated: true`, so every path, name or handle the model sees is complete; other results are cut.
 
 ## Request lifecycle
+
+The start-up worker restores the request origin when choosing instructions and matching a spare. A shared speaker gets the default character in place of the owner's custom text, even when an owner session is already warm.
 
 States: `queued`, `submitted`, `active`, `awaiting_confirmation`, `completed`, `failed`, `cancelled`, `expired`. The last four are terminal.
 

@@ -15,7 +15,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..debug import debug_log
 from . import extract
-from .store import DocumentStore, remove_missing
+from .store import STATUS_OVERSIZE, DocumentStore, remove_missing
 
 MAX_FILES = 20_000
 MAX_TOTAL_CHUNKS = 50_000
@@ -237,13 +237,15 @@ class DocumentIndexer:
         for path in sorted(eligible):
             mtime, size = eligible[path]
             record = stored.get(path)
-            if record is not None and record.mtime == mtime and record.size == size:
+            oversize = size > self._max_file_bytes
+            if (record is not None and record.mtime == mtime and record.size == size
+                    and (record.status == STATUS_OVERSIZE) == oversize):
                 report.unchanged += 1
                 continue
             self._wait_until_quiet()
             previous = self.store.chunk_count(path) if record is not None else 0
-            if size > self._max_file_bytes:
-                self.store.mark_skipped(path, mtime, size)
+            if oversize:
+                self.store.replace_file(path, mtime, size, [], status=STATUS_OVERSIZE)
                 total -= previous
                 report.skipped += 1
                 continue

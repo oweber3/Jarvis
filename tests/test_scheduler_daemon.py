@@ -54,6 +54,29 @@ def test_a_private_announcement_reaches_a_cloud_mode_only_while_its_source_is_sh
     assert [m["content"] for m in shared] == ["The dentist is at nine.", "Your pasta timer is done."]
 
 
+def test_reminder_content_is_only_sent_to_modes_allowed_to_read_it(monkeypatch, tmp_path):
+    from jarvis.bridge.adapter import build_dialogue_context
+    from jarvis.bridge.settings import BridgeSettings
+    from jarvis.memory.conversation import DialogueMemory
+    from scheduler_fakes import FakeClock, make_service
+
+    memory = DialogueMemory()
+    _quiet_outputs(monkeypatch, memory)
+    clock = FakeClock(1800000000)
+    service = make_service(tmp_path, clock, daemon.deliver_announcement)
+    try:
+        service.add_reminder(clock() - 180, "missed label", "en")
+        service.add_reminder(clock() + 10, "due label", "en")
+        service.start(thread=False)
+        clock.advance(10)
+        service.tick()
+        assert len(build_dialogue_context(memory, BridgeSettings())) == 2
+        assert build_dialogue_context(memory, BridgeSettings(share_lists_reminders=False)) == []
+        assert memory.get_pending_chunks() == []
+    finally:
+        service.stop()
+
+
 def test_an_ordinary_announcement_reaches_the_diary(monkeypatch):
     from jarvis.memory.conversation import DialogueMemory
     memory = DialogueMemory()

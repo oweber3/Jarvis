@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 
 from ...debug import debug_log
 from ...mail import service
-from ...mail.messages import MailMessage, MailSummary
+from ...mail.messages import AccountResult, MailMessage, MailSummary
 from ..base import Tool, ToolContext
 from ..types import ToolExecutionResult
 from .web_fence import fence_json
@@ -31,6 +31,7 @@ NOTES = {
                    "Calendar & Email.",
     "unreachable": "The mail server did not answer (offline, or a wrong server name).",
     "server_error": "The mail server returned an error.",
+    "read_failed": "The message could not be read. It may have moved or the server may be unavailable.",
     "not_signed_in": "The Microsoft sign-in has expired or was removed. Sign in again in Settings > "
                      "Calendar & Email.",
     "outlook_not_installed": "Classic Outlook is not installed on this PC.",
@@ -131,12 +132,13 @@ class EmailTool(Tool):
                     return _fail("No listed message has that id. List the messages again, then read one by its id.")
             else:
                 message = service.read_latest(accounts, sender=sender, unread_only=unread_only)
+                if isinstance(message, service.Listing):
+                    return self._failure(message.statuses)
                 if message is None:
-                    listing_failed = self._failure(service.list_messages(accounts, limit=1).statuses)
-                    if listing_failed is not None:
-                        return listing_failed
                     return ToolExecutionResult(success=True, reply_text=json.dumps(
                         {"found": False, "note": "No message matches."}))
+            if isinstance(message, AccountResult):
+                return _fail(NOTES.get(message.error, NOTES["read_failed"]))
             header = {"found": True}
             payload = _full(message)
             context.user_print("📧 Email: read one message")

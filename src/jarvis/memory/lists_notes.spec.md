@@ -84,6 +84,9 @@ notes are changed through Jarvis, where the confirmations above apply.
 
 ## Privacy
 
+- The safety check, outside-content check and execution all trim the action and ignore case. Every whole-list change and note deletion that needs approval asks even if the model varies the spelling in this way.
+- Turns using these tools, including confirmation questions, keep their source in dialogue and chat history. They stay out of the diary and are shared as recent context only when the recipient may read lists and reminders.
+
 - List items and note text never appear in logs or console lines. Debug logs
   and progress lines carry only actions and counts.
 - A Codex or Claude reply mode gets both tools exactly when that mode's

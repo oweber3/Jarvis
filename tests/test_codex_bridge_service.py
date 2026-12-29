@@ -420,6 +420,7 @@ class TestProcessFailure:
         ({"start_error": "start_failed"}, "start_failed"),
         ({"start_error": "timeout"}, "start_failed"),
         ({"account": None}, "signed_out"),
+        ({"account": None, "fail": {"model/list": "login required"}}, "signed_out"),
         ({"account": "apiKey"}, "api_key_auth"),
         ({"models": []}, "model_unavailable"),
         ({"fail": {"model/list": "unknown method"}}, "unsupported"),

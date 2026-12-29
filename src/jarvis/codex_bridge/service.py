@@ -173,6 +173,10 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
             return reason
         try:
             account = client.request("account/read", {}, _RPC_TIMEOUT_SEC)
+            failure = account_failure(account)
+            if failure:
+                debug_log(f"app-server preflight refused ({failure})", "codex")
+                return failure
             models = self._list_models()
         except AppServerError as exc:
             debug_log(f"app-server preflight failed ({exc.reason})", "codex")
@@ -180,7 +184,7 @@ class BridgeService(BridgeServiceBase[_Session, _ThreadKey]):
         self._models = codex_models(models)
         save_reported_models("codex", self._models)
         self._selected_efforts = frozenset()
-        failure = account_failure(account) or self._check_model(models)
+        failure = self._check_model(models)
         if failure is not None:
             debug_log(f"app-server preflight refused ({failure})", "codex")
             return failure

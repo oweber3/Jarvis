@@ -62,6 +62,30 @@ def clean_turn_flag():
     al.consume_turn_private()
 
 
+@pytest.mark.parametrize("tool,args", [
+    ("noteControl", {"action": "add", "text": "project name"}),
+    ("listControl", {"action": "add", "list": "shopping", "items": ["milk"]}),
+    ("scheduleControl", {"action": "set_timer", "seconds": 60, "label": "project name"}),
+])
+def test_list_note_and_timer_replies_respect_each_recipients_setting(tool, args, tmp_path, mock_config, monkeypatch):
+    from jarvis.scheduler import runtime
+    from jarvis.tools.registry import run_tool_with_retries
+    from scheduler_fakes import Announcements, FakeClock, make_service
+
+    mock_config.db_path = str(tmp_path / "jarvis.db")
+    service = make_service(tmp_path, FakeClock(1800000000), Announcements())
+    monkeypatch.setattr(runtime, "_service", service)
+    try:
+        assert run_tool_with_retries(None, mock_config, tool, args, "", "", "", quiet=True).success
+        sources = al.consume_turn_private()
+        assert sources == {tool}
+        dm = memory_with(("private result", sources))
+        assert shared_contents(dm, cfg(codex_share_lists_reminders=False)) == {
+            "codex": [], "claude": ["private result"]}
+    finally:
+        service.stop()
+
+
 class TestTheTurnFlagRecordsSources:
     def test_a_marked_turn_reports_the_sources_it_quoted(self):
         al.mark_turn_private("calendar")

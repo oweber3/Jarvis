@@ -45,7 +45,7 @@ class GraphAccount:
         params["$filter"] = ("receivedDateTime ge 1900-01-01T00:00:00Z" +
                              (" and isRead eq false" if unread_only else ""))
         # The sender is matched here, across a wider page, the same way for every account kind.
-        params["$top"] = min(100, limit * 5) if sender else limit
+        params["$top"] = 100 if sender else limit
         try:
             data = self._get("/me/mailFolders/inbox/messages", params)
         except http.ApiError as exc:
@@ -58,14 +58,14 @@ class GraphAccount:
         debug_log(f"graph inbox: {len(found[:limit])} messages listed", "mail")
         return m.AccountResult(self.name, self.kind, True, found[:limit])
 
-    def read_message(self, native_id: str) -> Optional[m.MailMessage]:
+    def read_message(self, native_id: str) -> m.MailMessage | m.AccountResult | None:
         if not native_id:
             return None
         try:
             item = self._get(f"/me/messages/{quote(native_id, safe='')}", {"$select": _SELECT + ",body"},
                              {"Prefer": 'outlook.body-content-type="text"'})
-        except http.ApiError:
-            return None
+        except http.ApiError as exc:
+            return m.AccountResult(self.name, self.kind, False, error=exc.code)
         body = (item.get("body") or {})
         content = str(body.get("content") or "")
         if str(body.get("contentType", "")).lower() == "html":

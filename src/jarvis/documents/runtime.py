@@ -142,8 +142,12 @@ def search(cfg: Any, query: str, limit: int) -> SearchResult:
     """The passages that best match ``query``."""
     service = _service
     indexing = bool(service is not None and service.indexing)
-    if service is None and not index_exists(cfg.db_path):
-        return SearchResult(True, [], 0, 0, False)
+    if service is None:
+        if not index_exists(cfg.db_path):
+            return SearchResult(True)
+        if enabled(cfg) and not resolve_folders(getattr(cfg, "document_search_folders", None) or [])[0]:
+            debug_log("document search withheld: no eligible folders", "documents")
+            return SearchResult(True)
     store = service.store if service is not None else DocumentStore(cfg.db_path)
     try:
         stats = store.stats()

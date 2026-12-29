@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from ..debug import debug_log
 
+LISTS_REMINDERS_TOOLS = frozenset({"scheduleControl", "listControl", "noteControl"})
 NAME_MAX_CHARS = 80
 ITEM_MAX_CHARS = 200
 NOTE_MAX_CHARS = 2000

@@ -29,7 +29,9 @@ An opt-in, local semantic index of the user's own documents, so the user can ask
 - Extensions `.txt`, `.md`, `.pdf`, `.docx` (case-insensitive). Other files are ignored.
 - Skipped folders: names starting with `.`, folders with the Windows hidden or system attribute, reparse points, and the build and package folders `node_modules`, `__pycache__`, `$RECYCLE.BIN` and `System Volume Information`.
 - Skipped files: hidden or system files, names starting with `.` or `~$` (Office lock files), and **cloud-only placeholders** (OneDrive and similar: the offline, recall-on-open or recall-on-data-access attributes), so indexing never downloads a file the user keeps only in the cloud.
-- Files larger than `document_search_max_file_mb` (default 20 MB) are recorded as skipped and never opened.
+- Files larger than `document_search_max_file_mb` (default 20 MB) are recorded as oversize and never opened. A changed limit applies on the next pass even if the file is unchanged.
+- When search is enabled but no configured folder is eligible, the tool returns no passages from an old index. The index remains available for explicit deletion.
+- Apply the two-passage limit per file across the whole ranking, so one long file cannot hide matches in other files.
 - At most `MAX_FILES` (20,000) files per pass; the rest wait for the user to narrow the folders (`python -m jarvis.documents index` says the limit was reached). A scan interrupted by stop, rebuild or delete removes nothing.
 
 ## Extraction and chunking
@@ -47,7 +49,7 @@ Tables the store creates in the existing SQLite file at `db_path` (it never touc
 
 | Table | Columns |
 |-------|---------|
-| `document_files` | `id`, `path` (unique), `mtime`, `size`, `status` (`indexed` or `skipped`), `chunks`, `indexed_at` |
+| `document_files` | `id`, `path` (unique), `mtime`, `size`, `status` (`indexed`, `oversize` or `skipped`), `chunks`, `indexed_at` |
 | `document_chunks` | `id`, `file_id`, `seq`, `page` (null outside PDFs), `text`, `vector` (float32 bytes) |
 | `document_index_meta` | `key`, `value`: the embedding model the vectors were made with (`model`) and the state of the passages (`revision`) |
 
@@ -62,8 +64,8 @@ Tables the store creates in the existing SQLite file at `db_path` (it never touc
 
 `DocumentIndexer.run_pass()` makes one incremental pass:
 
-1. A stored file that is no longer eligible (deleted, moved out, its folder removed from the list, now too large or cloud-only) is removed with its passages.
-2. A file whose modification time or size differs from the stored row (or that has no row) is extracted, chunked, embedded passage by passage and written in one transaction, replacing its old passages. Unchanged files are not opened.
+1. A stored file that is no longer eligible (deleted, moved out, its folder removed from the list or now cloud-only) is removed with its passages. A file over the size limit retains only an `oversize` row.
+2. A new or changed file, including one newly within the size limit, is extracted, chunked, embedded passage by passage and written in one transaction, replacing its old passages. Other unchanged files are not opened.
 3. Files are taken in a stable order, so an interrupted pass resumes where it stopped: finished files are already stored.
 
 Low priority and bounded:

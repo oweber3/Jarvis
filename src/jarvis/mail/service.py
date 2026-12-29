@@ -97,8 +97,8 @@ def list_messages(accounts: Sequence[Any], *, unread_only: bool = False, sender:
     return Listing(merged, results)
 
 
-def read_message(accounts: Sequence[Any], handle: str) -> Optional[m.MailMessage]:
-    """The message a handle from an earlier listing names, or None."""
+def read_message(accounts: Sequence[Any], handle: str) -> m.MailMessage | m.AccountResult | None:
+    """A message, a failed read of a known message, or None for an unknown handle."""
     found = _lookup(handle)
     if found is None:
         return None
@@ -106,16 +106,20 @@ def read_message(accounts: Sequence[Any], handle: str) -> Optional[m.MailMessage
     for account in accounts:
         if account.name == account_name:
             message = account.read_message(native_id)
-            if message is not None:
+            if message is None:
+                return m.AccountResult(account.name, account.kind, False, error="read_failed")
+            if isinstance(message, m.MailMessage):
                 message.handle = str(handle).strip().lower()
             return message
     return None
 
 
 def read_latest(accounts: Sequence[Any], *, sender: str = "", unread_only: bool = False
-                ) -> Optional[m.MailMessage]:
-    """The newest message (from ``sender`` when given) across the accounts, read in full."""
+                ) -> m.MailMessage | m.AccountResult | Listing | None:
+    """Read the newest match, preserving all account statuses if the listing failed."""
     listing = list_messages(accounts, unread_only=unread_only, sender=sender, limit=1)
     if not listing.messages:
+        if listing.statuses and not any(status.ok for status in listing.statuses):
+            return listing
         return None
     return read_message(accounts, listing.messages[0].handle)

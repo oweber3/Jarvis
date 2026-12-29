@@ -232,6 +232,44 @@ class TestCloudModes:
             get_desktop_referents().clear()
 
 
+@pytest.mark.parametrize("mode", ["codex", "claude"])
+def test_shared_speaker_omits_custom_text_in_the_actual_cli_session(mode):
+    import claude_bridge_fakes as claude
+    import codex_bridge_fakes as codex
+    from jarvis.claude_bridge.service import ClaudeBridgeService
+    from jarvis.codex_bridge.service import BridgeService
+    from jarvis.tools.request_scope import request_scope
+
+    marker = "Owner private greeting"
+    factory = codex if mode == "codex" else claude
+    cfg = factory.make_cfg(personality="custom", personality_custom_text=marker)
+    replies = factory.scripted(("answer", "completed", "Hello"))
+    if mode == "codex":
+        server = codex.FakeAppServer(replies)
+        service = BridgeService(cfg, server, codex.FakeExecutor(), codex.FakeStore())
+
+        def prompts():
+            return [server.threads[turn.thread_id]["baseInstructions"] for turn in server.turns]
+    else:
+        server = claude.FakeClaude(replies)
+        service = ClaudeBridgeService(cfg, server, codex.FakeExecutor(), codex.FakeStore(),
+                                      auth_reader=lambda: claude.SIGNED_IN)
+
+        def prompts():
+            return [str(session.args) for session in server.used()]
+
+    try:
+        assert service.prepare() is None
+        for origin in ("satellite", "chat"):
+            with request_scope(origin):
+                assert service.run_request("hello", [], origin, "en", None, True).kind == "reply"
+        shared, personal = prompts()
+        assert marker not in shared
+        assert marker in personal
+    finally:
+        service.close()
+
+
 def _text(content):
     return {"message": {"role": "assistant", "content": content}}
 

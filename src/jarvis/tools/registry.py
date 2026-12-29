@@ -33,6 +33,7 @@ from .request_scope import CallContext, note_outside_content, request_origin, to
 from .types import ToolExecutionResult
 from ..config import Settings
 from ..debug import debug_log
+from ..memory.lists_notes import LISTS_REMINDERS_TOOLS
 from ..platform.windows._bounded import launch_guard
 from ..routines.definitions import NEVER_STEPS
 from ..routines.journal import get_journal
@@ -669,6 +670,10 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
 
     # Central safety policy evaluation
     tool_obj = BRIDGE_ONLY_TOOLS.get(name) or INTERNAL_TOOLS.get(name) or BUILTIN_TOOLS.get(name)
+    if name in LISTS_REMINDERS_TOOLS:
+        # Questions, ambiguous matches and errors can quote an item too.
+        from ..memory.activity_log import mark_turn_private
+        mark_turn_private(name)
     from .confirmation import (
         evaluate_safety,
         SafetyTier,

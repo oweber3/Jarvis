@@ -55,7 +55,7 @@ Lets the user ask "what's on today?", "what have I got tomorrow?", "anything thi
 - Microsoft: `GET /me/calendarView` over the window (UTC, `Prefer: outlook.timezone="UTC"`), selecting subject, location, start, end, `isAllDay` and `isCancelled`; recurring events arrive expanded. Graph's seven fractional digits are cut to six.
 - Google: `calendarList` (reader access or more), then for each calendar that is ticked in Google Calendar (or primary) and neither hidden nor deleted, at most 25, `events.list` with `singleEvents=true` and `orderBy=startTime` over the window, selecting summary, location, start, end and status.
 - Cancelled events are left out. All-day events (`isAllDay`, or Google's `date`) cover their local days. At most 10 pages per calendar and 500 events per source; paging links are followed only on the API's own host. Nothing is saved to disk.
-- Failures are `not_signed_in` (missing, revoked or expired sign-in: sign in again in Settings), `unreachable` or `server_error`; one Google calendar that fails with a server error is skipped and the others kept.
+- Failures are `not_signed_in` (missing, revoked or expired sign-in: sign in again in Settings), `unreachable` or `server_error`. Google keeps readable calendars. If all selected calendars fail, the account reports a server error, including during setup.
 - The access token comes from the sign-in's shared session, so a Microsoft calendar and inbox signed in together share one token (`accounts/accounts.spec.md`).
 
 ### Classic Outlook

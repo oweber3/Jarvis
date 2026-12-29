@@ -15,6 +15,7 @@ from ..llm.errors import RequestCancelled
 from ..reply.attachments import request_images, request_note
 from ..reply.cancellation import EarlyReply, check_cancelled, current_cancel, wait_for_approval
 from ..reply.streaming import VoiceReply
+from ..tools.request_scope import request_scope
 from ..tools.schema_validation import validate_arguments
 from ..tools.types import ToolImage
 from ..utils.redact import redact
@@ -283,7 +284,10 @@ class BridgeServiceBase(ABC, Generic[S, K]):
                 raise SessionFailure(failure)
             if self.broker.state_of(req.id) != State.QUEUED:
                 return None
-            session = self._claim_or_open(req.allowed_tools)
+            # This worker has no query context. Choose instructions and match the spare
+            # under the caller's speaker policy, without copying the request text.
+            with request_scope(req.origin):
+                session = self._claim_or_open(req.allowed_tools)
             if not self.broker.assign_thread(req.id, session.thread_id):
                 return None
             text = self._request_text(req, attachments)

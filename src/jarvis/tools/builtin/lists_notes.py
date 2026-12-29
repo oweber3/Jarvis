@@ -2,8 +2,7 @@
 
 Thin tools over ``memory.lists_notes.ListsNotesStore``. They return raw JSON; the reply model writes
 the answer. Clearing or deleting a whole list and deleting a note confirm by voice; single-item
-changes do not. Both are personal-data tools, offered to Codex and Claude reply modes only when that
-mode shares long-term memory. See ``memory/lists_notes.spec.md``.
+changes do not. Each reply mode has its own lists and reminders permission. See ``memory/lists_notes.spec.md``.
 """
 from __future__ import annotations
 
@@ -21,6 +20,10 @@ _LIST_CONFIRMED = frozenset({"clear", "delete"})
 _NOTE_ACTIONS = ["add", "search", "recent", "delete"]
 _NOTE_READS = frozenset({"search", "recent"})
 _PREVIEW_CHARS = 60
+
+
+def _action(args: Optional[Dict[str, Any]]) -> str:
+    return str(args.get("action") or "").strip().lower() if isinstance(args, dict) else ""
 
 
 def _fail(message: str) -> ToolExecutionResult:
@@ -58,7 +61,7 @@ def _preview(text: str) -> str:
 class ListControlTool(Tool):
     def returns_outside_content_for(self, args: Optional[Dict[str, Any]]) -> bool:
         # An item may have been copied from a web page (lists_notes.spec.md, Privacy).
-        return isinstance(args, dict) and args.get("action") in _LIST_READS
+        return _action(args) in _LIST_READS
 
     @property
     def name(self) -> str:
@@ -93,7 +96,7 @@ class ListControlTool(Tool):
     def classify_safety(self, args, cfg):
         from ..confirmation import ConfirmationRequest, SafetyTier
         args = args if isinstance(args, dict) else {}
-        action = args.get("action")
+        action = _action(args)
         request = ConfirmationRequest(tool_name=self.name, tier=SafetyTier.SAFE, action=str(action or self.name),
                                       target="", parameters=dict(args))
         if action not in _LIST_CONFIRMED:
@@ -113,7 +116,7 @@ class ListControlTool(Tool):
 
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
         args = args or {}
-        action = str(args.get("action") or "").strip().lower()
+        action = _action(args)
         if action not in _LIST_ACTIONS:
             return _fail(f"Use one of these actions: {', '.join(_LIST_ACTIONS)}.")
         debug_log(f"listControl {action}", "lists")
@@ -159,7 +162,7 @@ class ListControlTool(Tool):
 class NoteControlTool(Tool):
     def returns_outside_content_for(self, args: Optional[Dict[str, Any]]) -> bool:
         # A note may have been copied from a web page (lists_notes.spec.md, Privacy).
-        return isinstance(args, dict) and args.get("action") in _NOTE_READS
+        return _action(args) in _NOTE_READS
 
     @property
     def name(self) -> str:
@@ -195,7 +198,7 @@ class NoteControlTool(Tool):
     def classify_safety(self, args, cfg):
         from ..confirmation import ConfirmationRequest, SafetyTier
         args = args if isinstance(args, dict) else {}
-        action = args.get("action")
+        action = _action(args)
         request = ConfirmationRequest(tool_name=self.name, tier=SafetyTier.SAFE, action=str(action or self.name),
                                       target="", parameters=dict(args))
         if action != "delete":
@@ -214,7 +217,7 @@ class NoteControlTool(Tool):
 
     def run(self, args: Optional[Dict[str, Any]], context: ToolContext) -> ToolExecutionResult:
         args = args or {}
-        action = str(args.get("action") or "").strip().lower()
+        action = _action(args)
         if action not in _NOTE_ACTIONS:
             return _fail(f"Use one of these actions: {', '.join(_NOTE_ACTIONS)}.")
         debug_log(f"noteControl {action}", "notes")

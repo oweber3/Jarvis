@@ -3,6 +3,7 @@
 The daemon is replaced by a fake with a real dialogue memory; storage is a real ``ChatStore`` in a
 temporary file. See ``webchat/webchat.spec.md``.
 """
+import sqlite3
 import threading
 import time
 
@@ -79,6 +80,23 @@ class TestFirstRun:
 
 
 class TestTypedMessages:
+    def test_a_busy_database_retries_the_full_exchange_without_sticking_in_thinking(self, hub, backend, store):
+        backend.mode = "hold"
+        hub.set_voice_joins(open_id(store), False)
+        attachment = hub.add_upload(b"test attachment")
+        hub.submit("hello there", [attachment["id"]])
+        store.conn.execute("PRAGMA busy_timeout = 1")
+        with sqlite3.connect(store.db_path) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            backend.release()
+        hub.sync()
+        hub.sync()
+        assert transcript(store, open_id(store)) == [
+            ("user", "hello there", "typed"), ("assistant", "Done.", "typed")]
+        assert not hub.snapshot(0)["busy_query"]
+        assert store.messages(open_id(store))[0].attachments == ({"kind": "text", "size": 15},)
+        assert hub.new_chat().status == "ok"
+
     def test_a_typed_exchange_is_stored_in_the_open_chat(self, hub, store):
         result = hub.submit("hello there")
         assert result.status == "accepted"

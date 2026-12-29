@@ -7,6 +7,7 @@ waiting on ``rev``. See ``webchat.spec.md``.
 """
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -95,6 +96,7 @@ class ChatHub:
         self._next_notice_id = 1
         self._next_query_id = 1
         self._pending: Dict[int, Dict[str, Any]] = {}
+        self._completed: Dict[int, Optional[str]] = {}  # awaiting a successful mirror pass under _sync_lock
         self._uploads = UploadStore()
         self._submitting: set = set()
         self._outcomes: Dict[int, str] = {}
@@ -179,10 +181,12 @@ class ChatHub:
             chat_id = self._ensure_open_chat()
             if memory is not None and chat_id is not None:
                 for turn in memory.messages_after(self._cursor):
-                    self._cursor = turn.ts
                     if turn.role in ("user", "assistant") and turn.content:
                         self._store_turn(chat_id, turn)
                         changed = True
+                    self._cursor = turn.ts
+            for query_id in list(self._completed):
+                self._complete(query_id, self._completed.pop(query_id))
             signature = self._signature_now()
             # A step taken for a typed request in flight changes what the page shows while Jarvis works, but not
             # the chat list: it wakes the poll without sending every page for the library.
@@ -264,14 +268,24 @@ class ChatHub:
             source = last[0].source
         else:
             source = "voice"
+        previous_step = self._step_cursor
         steps = self._take_steps(turn) if turn.role == "assistant" else []
         from ..autopilot.session import PRIVATE_SOURCE
         # Keep ordering and rewind ids without copying the screen into SQLite or its journal.
         content = "[Private Autopilot turn]" if PRIVATE_SOURCE in turn.private_sources else turn.content
-        self._store.append_message(chat_id, turn.role, content, ts=turn.ts, source=source,
-                                   private=bool(turn.private), private_sources=turn.private_sources,
-                                   steps=steps,
-                                   attachments=self._claim_attachments() if turn.role == "user" else ())
+        with self._cond:
+            record = next((r for r in self._pending.values() if r.get("attachments") and not r.get("claimed")),
+                          None) if turn.role == "user" else None
+        try:
+            self._store.append_message(chat_id, turn.role, content, ts=turn.ts, source=source,
+                                       private=bool(turn.private), private_sources=turn.private_sources,
+                                       steps=steps, attachments=record["attachments"] if record else ())
+        except sqlite3.Error:
+            self._step_cursor = previous_step
+            raise
+        if record is not None:
+            with self._cond:
+                record["claimed"] = True
         if turn.role == "assistant":
             self._remember_model()
 
@@ -310,15 +324,6 @@ class ChatHub:
             for record in self._pending.values():
                 return record.get("source", "typed")
         return "typed"
-
-    def _claim_attachments(self) -> List[Dict[str, Any]]:
-        """The kind and size of what the typed request in flight carried, once, for its user turn."""
-        with self._cond:
-            for record in self._pending.values():
-                if record.get("attachments") and not record.get("claimed"):
-                    record["claimed"] = True
-                    return list(record["attachments"])
-        return []
 
     def _signature_now(self):
         mode = self._backend.reply_mode_state() or {}
@@ -587,17 +592,13 @@ class ChatHub:
             self._finish(query_id, "busy")
 
         def on_complete(reply) -> None:
-            self.sync()  # the reply's turns are in the chat before the query reads done
-            with self._cond:
-                record = dict(self._pending.get(query_id) or {})
-            if reply is None and record.get("cancel"):
-                self._finish(query_id, "stopped", request=record.get("display"))
-            elif isinstance(reply, str):
-                self._finish(query_id, "done", reply=reply)
-            elif not record.get("started"):
-                self._finish(query_id, "unavailable")
-            else:
-                self._finish(query_id, "failed", request=record.get("display"))
+            with self._sync_lock:
+                self._completed[query_id] = reply
+                try:
+                    self.sync()
+                except sqlite3.Error as exc:
+                    debug_log(f"webchat: retrying chat write ({type(exc).__name__})", "webchat")
+                    self._wake.set()
 
         with self._cond:
             self._submitting.add(query_id)
@@ -611,6 +612,19 @@ class ChatHub:
             outcome = self._outcomes.pop(query_id, "accepted")
         refused = outcome in ("busy", "unavailable", "out_of_step", "not_taken_back")
         return SubmitResult(status=outcome if refused else "accepted", query_id=query_id)
+
+    def _complete(self, query_id: int, reply: Optional[str]) -> None:
+        """Finish once the reply's turns are in the chat, including after a busy database recovers."""
+        with self._cond:
+            record = dict(self._pending.get(query_id) or {})
+        if reply is None and record.get("cancel"):
+            self._finish(query_id, "stopped", request=record.get("display"))
+        elif isinstance(reply, str):
+            self._finish(query_id, "done", reply=reply)
+        elif not record.get("started"):
+            self._finish(query_id, "unavailable")
+        else:
+            self._finish(query_id, "failed", request=record.get("display"))
 
     def _check_images(self, held: Sequence[RequestAttachment]) -> None:
         """Refuse an image the active route cannot see. A local model without vision still gets a screenshot's
@@ -657,7 +671,10 @@ class ChatHub:
         mode = (self._backend.reply_mode_state() or {}).get("mode") or ""
         cloud = self._backend.cloud_model_state()
         model = (cloud["model"] if cloud else (self._backend.local_model_state() or {}).get("current")) or ""
-        self._store.set_last_model(chat_id, mode, model)
+        try:
+            self._store.set_last_model(chat_id, mode, model)
+        except sqlite3.Error as exc:
+            debug_log(f"webchat: model choice could not be recorded ({type(exc).__name__})", "webchat")
 
     def cancel(self) -> None:
         """Stop the request in flight (the reply is dropped, as in the desktop chat)."""

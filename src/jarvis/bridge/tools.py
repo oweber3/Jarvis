@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 from ..debug import debug_log
+from ..memory.lists_notes import LISTS_REMINDERS_TOOLS
 
 EXECUTE_TOOL = "jarvis_execute"
 # Local routing helpers, the reply-mode switch and the conversation-ending ``stop`` tool are never
@@ -19,9 +20,6 @@ EXECUTE_TOOL = "jarvis_execute"
 ALWAYS_EXCLUDED_TOOLS = frozenset({"toolSearchTool", "refreshMCPTools", "replyMode", "gestureControl", "autopilotControl",
                                    "stop"})
 PERSONAL_DATA_TOOLS = frozenset({"logMeal", "fetchMeals", "deleteMeal", "memorySearch"})
-# Timers, reminders, lists and notes: offered while the mode's ``share_lists_reminders`` switch is on,
-# independently of long-term memory.
-LISTS_REMINDERS_TOOLS = frozenset({"scheduleControl", "listControl", "noteControl"})
 
 
 # Keys are also the source names recorded on private turns and desktop referents.

@@ -172,6 +172,51 @@ def _graph(fake, session):
     return graph.GraphAccount("Outlook.com", session=session, transport=fake, base="https://graph.test/v1.0")
 
 
+def test_read_latest_finds_the_same_sender_as_listing_beyond_the_first_five():
+    class BusyInbox(FakeGraph):
+        def get(self, url, params, headers):
+            status, data = super().get(url, params, headers)
+            if "value" in data:
+                other, match = data["value"]
+                data["value"] = ([other] * 5 + [match])[:params["$top"]]
+            return status, data
+
+    account = _graph(BusyInbox(), FakeSession("access-1"))
+    assert account.list_messages(sender="Sam").messages
+    message = service.read_latest([account], sender="Sam")
+    assert message and message.sender_name == "Sam Lee"
+
+
+def test_a_failed_body_read_does_not_claim_the_listed_message_is_unknown(monkeypatch):
+    from types import SimpleNamespace
+    from jarvis.tools.builtin.email_tool import EmailTool
+
+    class BrokenRead(FakeGraph):
+        def get(self, url, params, headers):
+            if url.endswith("/me/messages/BBB"):
+                return 503, {}
+            return super().get(url, params, headers)
+
+    account = _graph(BrokenRead(), FakeSession("access-1"))
+    monkeypatch.setattr(service, "accounts_from_config", lambda cfg: [account])
+    handle = service.list_messages([account], sender="Sam").messages[0].handle
+    for selector in ({"id": handle}, {"from": "Sam"}):
+        result = EmailTool().run({"action": "read", **selector}, SimpleNamespace(cfg=None))
+        assert not result.success and "server" in result.error_message.lower()
+
+
+def test_read_latest_reports_all_failed_accounts(monkeypatch):
+    from types import SimpleNamespace
+    from jarvis.tools.builtin.email_tool import EmailTool
+
+    accounts = [_graph(FakeGraph(), FakeSession()), _graph(FakeGraph(), FakeSession())]
+    accounts[1].name = "Other"
+    monkeypatch.setattr(service, "accounts_from_config", lambda cfg: accounts)
+    result = EmailTool().run({"action": "read"}, SimpleNamespace(cfg=None))
+    assert not result.success
+    assert "Outlook.com" in result.error_message and "Other" in result.error_message
+
+
 def test_graph_lists_the_inbox_newest_first():
     result = _graph(FakeGraph(), FakeSession("access-1")).list_messages()
     assert [(m.sender_name, m.subject, m.unread) for m in result.messages] == [("Help", "Ticket update", True),

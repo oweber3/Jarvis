@@ -15,6 +15,7 @@ import numpy as np
 
 STATUS_INDEXED = "indexed"
 STATUS_SKIPPED = "skipped"
+STATUS_OVERSIZE = "oversize"
 PER_FILE_HITS = 2
 _BATCH = 2000
 
@@ -266,18 +267,15 @@ class DocumentStore:
             vectors = self._load(query.shape[0])
             self._searched_at = time.monotonic()
             scores = vectors.matrix @ (query / norm)
-            keep = min(max(limit * 4, 20), len(scores))
-            if keep == 0:
-                return []
-            pool = np.argpartition(-scores, keep - 1)[:keep]
-            ranked = sorted(((float(scores[i]), int(vectors.chunk_ids[i]), int(vectors.file_ids[i])) for i in pool),
-                            reverse=True)
             hits: List[Hit] = []
             per_file: Dict[int, int] = {}
-            for score, cid, fid in ranked:
+            # One document can fill an arbitrarily large prefix. Rank the bounded index
+            # before applying the per-file cap, fetching text only for the winning rows.
+            for i in np.argsort(-scores, kind="stable"):
+                fid = int(vectors.file_ids[i])
                 if per_file.get(fid, 0) >= PER_FILE_HITS:
                     continue
-                hit = self._hit(cid, score)
+                hit = self._hit(int(vectors.chunk_ids[i]), float(scores[i]))
                 if hit is None:
                     continue
                 per_file[fid] = per_file.get(fid, 0) + 1

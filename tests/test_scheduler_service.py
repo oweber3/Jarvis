@@ -129,7 +129,7 @@ def test_an_item_due_a_moment_before_start_still_fires_normally(tmp_path, clock,
 def test_a_failing_announcement_does_not_stop_later_items(tmp_path, clock):
     heard = []
 
-    def announce(text):
+    def announce(text, *, private_sources):
         heard.append(text)
         if len(heard) == 1:
             raise RuntimeError("speaker gone")

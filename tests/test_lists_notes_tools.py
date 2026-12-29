@@ -50,6 +50,23 @@ def test_both_tools_are_always_registered():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("action", ["Clear", " delete "])
+def test_whole_list_changes_always_ask(cfg, action):
+    call(cfg, "listControl", action="add", list="shopping", items=["milk"])
+    asked = call(cfg, "listControl", action=action, list="shopping")
+    assert not asked.success and get_confirmation_store().has_pending_voice()
+    assert data(call(cfg, "listControl", action="show", list="shopping"))["items"][0]["text"] == "milk"
+
+
+@pytest.mark.unit
+def test_note_deletion_always_asks(cfg):
+    call(cfg, "noteControl", action="add", text="keep this")
+    asked = call(cfg, "noteControl", action="Delete")
+    assert not asked.success and get_confirmation_store().has_pending_voice()
+    assert data(call(cfg, "noteControl", action="recent"))["notes"][0]["text"] == "keep this"
+
+
+@pytest.mark.unit
 class TestListControl:
     def test_add_then_show(self, cfg):
         added = data(call(cfg, "listControl", action="add", list="shopping", items=["milk", "eggs"]))
