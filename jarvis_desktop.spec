@@ -43,22 +43,23 @@ datas = [
     (str(src_path / 'jarvis' / 'remote' / 'static'), 'jarvis/remote/static'),
 ]
 
-# Collect Piper TTS data files (espeak-ng-data is required for phonemization)
+# Collect Piper TTS data files. Without espeak-ng-data Piper's native code ends the whole
+# process at the first spoken sentence, so a build that lacks it must not be made.
 try:
     import piper
-    piper_path = Path(piper.__file__).parent
-    # espeak-ng-data contains phoneme data needed for TTS
-    espeak_data = piper_path / 'espeak-ng-data'
-    if espeak_data.exists():
-        datas.append((str(espeak_data), 'piper/espeak-ng-data'))
-        print(f"Bundling Piper espeak-ng-data from {espeak_data}")
-    # tashkeel contains Arabic diacritization data
-    tashkeel_data = piper_path / 'tashkeel'
-    if tashkeel_data.exists():
-        datas.append((str(tashkeel_data), 'piper/tashkeel'))
-        print(f"Bundling Piper tashkeel from {tashkeel_data}")
 except ImportError:
-    print("Warning: piper not installed, TTS may not work in bundle")
+    raise SystemExit("piper-tts is not installed, so the bundled app could not speak")
+piper_path = Path(piper.__file__).parent
+espeak_data = piper_path / 'espeak-ng-data'
+if not (espeak_data / 'phontab').is_file():
+    raise SystemExit(f"Piper's espeak-ng-data is missing from {piper_path}, so the bundled app would exit when it speaks")
+datas.append((str(espeak_data), 'piper/espeak-ng-data'))
+print(f"Bundling Piper espeak-ng-data from {espeak_data}")
+# tashkeel contains Arabic diacritization data
+tashkeel_data = piper_path / 'tashkeel'
+if tashkeel_data.exists():
+    datas.append((str(tashkeel_data), 'piper/tashkeel'))
+    print(f"Bundling Piper tashkeel from {tashkeel_data}")
 
 # Bundle tzdata on Windows so zoneinfo can resolve IANA zones (Windows has no
 # system zoneinfo database). macOS/Linux read /usr/share/zoneinfo at runtime
