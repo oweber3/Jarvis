@@ -216,7 +216,11 @@ def face_states():
 
 
 def _listening_listener(detector):
+    from jarvis.config import get_default_config
+
     listener, tts = _create_listener()
+    # A mocked length limit reads as 1 ms, which leaves the settling times below almost no room.
+    listener.cfg.max_utterance_ms = get_default_config()["max_utterance_ms"]
     listener._configure_audio(20)
     listener._wake_sound = detector
     assistant_state.set_state(AssistantState.IDLE)
