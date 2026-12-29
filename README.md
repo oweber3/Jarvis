@@ -39,7 +39,7 @@ Your conversation memory stays on your computer by default. Sensitive informatio
 | Windows · x64 | `Jarvis-Windows-x64.zip` | Extract, then run `Jarvis.exe` |
 | Linux · x64 | `Jarvis-Linux-x64.tar.gz` | Extract, then run `./Jarvis/Jarvis` |
 
-**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp. An optional step lets you allow the Claude and Codex reply modes; leave them off to stay fully offline.
+**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Running it again keeps custom models and saved keys. Remove keys separately in Settings. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp. An optional step lets you allow the Claude and Codex reply modes; leave them off to stay fully offline.
 
 **3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 

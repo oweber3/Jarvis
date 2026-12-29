@@ -393,7 +393,7 @@ try:
         QRadioButton, QButtonGroup, QStackedWidget, QLayout, QBoxLayout,
         QStyle, QStyleOptionSlider
     )
-    from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QSize
+    from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QThread, QObject, QEvent, QSize, QSignalBlocker
     from PyQt6.QtGui import QFont, QColor, QPalette, QPixmap, QPainter
 
     from desktop_app.qt_worker import KeepAliveWorker
@@ -1006,28 +1006,14 @@ class ProviderChoicePage(ScrollableWizardPage):
         )
 
     def validatePage(self) -> bool:
-        """Persist the provider choice. Selecting Ollama clears any
-        OpenAI-compatible overrides so the Ollama settings become
-        authoritative again — no stale base URL / key / model is left
-        pointing at a former remote server."""
+        """Change the chat provider independently of credentials and embeddings."""
         try:
             from jarvis.config import default_config_path
             with _edit_config(default_config_path()) as config:
                 if self._selected == "openai_compatible":
-                    config["llm_provider"] = "openai_compatible"
+                    config["llm_provider"] = self._selected
                 else:
-                    # Ollama is the default; omit the key and drop the
-                    # OpenAI-compatible connection overrides.
                     config.pop("llm_provider", None)
-                    for stale in (
-                        "llm_base_url", "llm_api_key", "llm_chat_model",
-                        "embedding_provider", "embedding_base_url",
-                        "embedding_api_key", "embedding_model",
-                    ):
-                        config.pop(stale, None)
-                    from jarvis import credentials
-                    for key in ("llm_api_key", "embedding_api_key"):
-                        credentials.delete_secret(key)
         except Exception:
             return _save_failed(self)
         return True
@@ -1673,6 +1659,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
             self._openai_link_cb.setChecked(False)
             self._fast_label.setVisible(True)
             self._fast_model_combo.setVisible(True)
+        self._use_ollama_embed.setChecked(config.get("embedding_provider") == "ollama")
         self._use_ollama_embed.setVisible(False)
         self._connect_status.setText("")
         self._refresh_memory_runtime()
@@ -1745,20 +1732,23 @@ class OpenAICompatiblePage(ScrollableWizardPage):
                 # The key goes to the credential store; an empty field keeps a stored key, and a key the
                 # store could not take stays in the config rather than being lost.
                 from jarvis import credentials
-                if api_key and not credentials.set_secret("llm_api_key", api_key):
-                    QMessageBox.warning(self, "Credential store",
-                                        f"The API key could not be saved to {store_name()}.")
-                credentials.drop_stored_plaintext(config, "llm_api_key")
+                if api_key:
+                    if credentials.set_secret("llm_api_key", api_key):
+                        config.pop("llm_api_key", None)
+                    else:
+                        QMessageBox.warning(self, "Credential store",
+                                            f"The API key could not be saved to {store_name()}.")
 
-                # Embeddings: when the server can't embed and the user opted for the
-                # Ollama fallback, route embeddings to Ollama and drop the remote
-                # embedding model (Ollama's default applies). Otherwise keep
-                # embeddings on this provider, writing the model only when set.
-                if self._use_ollama_embed.isVisible() and self._use_ollama_embed.isChecked():
-                    config["embedding_provider"] = "ollama"
-                    config.pop("embedding_model", None)
-                else:
-                    config.pop("embedding_provider", None)
+                # A hidden capability offer says nothing about the saved embedding route.
+                offered = self._use_ollama_embed.isVisible()
+                split = config.get("embedding_provider") == "ollama"
+                if offered and self._use_ollama_embed.isChecked() != split:
+                    if split:
+                        config.pop("embedding_provider")
+                    else:
+                        config["embedding_provider"] = "ollama"
+                        config.pop("embedding_model", None)
+                if not (offered and self._use_ollama_embed.isChecked()):
                     if embed_model:
                         config["embedding_model"] = embed_model
                     else:
@@ -1771,7 +1761,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
                     is_linked = self._openai_linked
                 except Exception:
                     pass
-                config["fast_model"] = fast_model if (not is_linked and fast_model) else ""
+                if fast_model or "fast_model" in config:
+                    config["fast_model"] = "" if is_linked else fast_model
         except Exception:
             return _save_failed(self)
         return True
@@ -2155,6 +2146,7 @@ class ModelsPage(ScrollableWizardPage):
         self._linked = False
         self._chat_model = DEFAULT_CHAT_MODEL
         self._fast_model = DEFAULT_FAST_MODEL
+        self._initial_fast_model = self._fast_model
         self._detected_vram_mb = None
 
         layout = QVBoxLayout()
@@ -2162,6 +2154,7 @@ class ModelsPage(ScrollableWizardPage):
         layout.setContentsMargins(28, 20, 28, 20)
 
         title = QLabel("Choose which models to download")
+        title.setWordWrap(True)
         title.setObjectName("title")
         layout.addWidget(title)
 
@@ -2234,6 +2227,9 @@ class ModelsPage(ScrollableWizardPage):
             info = self._ALL_MODELS[mid]
             self._fast_combo.addItem(f"{info['name']}  •  VRAM: {info['vram']}", mid)
         self._fast_combo.setCurrentIndex(self._fast_combo.findData(self._fast_model))
+        # A long custom identifier must not set the minimum width of the page.
+        for combo in (self._chat_combo, self._fast_combo):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._fast_combo.currentIndexChanged.connect(self._on_fast_combo_changed)
         card_layout.addWidget(self._fast_combo)
 
@@ -2477,46 +2473,28 @@ class ModelsPage(ScrollableWizardPage):
         try:
             with _edit_config(default_config_path()) as config:
                 config["ollama_chat_model"] = self._chat_model
-                config["fast_model"] = self._fast_model
+                if config.get("fast_model") != "" or self._fast_model != self._initial_fast_model:
+                    config["fast_model"] = self._fast_model
             return True
         except Exception:
             return False
 
     def initializePage(self):
-        cc = DEFAULT_CHAT_MODEL
-        fc = DEFAULT_FAST_MODEL
-        try:
-            c = load_settings()
-            cc = c.ollama_chat_model
-            fc = getattr(c, "fast_model", DEFAULT_FAST_MODEL)
-        except Exception:
-            pass
-        self._chat_model = cc if cc in self._ALL_MODELS else DEFAULT_CHAT_MODEL
-        self._fast_model = fc if fc in self._ALL_MODELS else DEFAULT_FAST_MODEL
-        overhead = self._EMBED_VRAM_MB + self._whisper_vram_mb()
-        cv = required_vram_mb(self._chat_model) or 0
-        fv = required_vram_mb(self._fast_model) or 0
-        exceeds_vram = (
-            self._detected_vram_mb is not None
-            and cv + fv + overhead > self._detected_vram_mb
-        )
-        if fv > cv or exceeds_vram:
-            for c in self._FAST_MODEL_IDS:
-                rc = required_vram_mb(c) or 0
-                fits_vram = (
-                    self._detected_vram_mb is None
-                    or cv + rc + overhead <= self._detected_vram_mb
-                )
-                if rc <= cv and fits_vram:
-                    self._fast_model = c
-                    break
-        # Default to unlinked — separate fast model is the recommended layout
-        # even when both happen to be the same model ID.
+        from jarvis.config import _load_json
+
+        saved = _load_json(default_config_path())
+        # Keep the hardware recommendation for a new installation only. Populating
+        # a combo must not trigger the downgrade logic for a manual selection.
+        self._chat_model = saved.get("ollama_chat_model") or self._chat_model
+        self._fast_model = saved.get("fast_model") or self._fast_model
+        self._initial_fast_model = self._fast_model
         self._linked = False
-        self._link_cb.setChecked(False)
-        self._sync_combo_states()
-        self._refresh_vram_display()
-        self._update_models_display()
+        with QSignalBlocker(self._link_cb), QSignalBlocker(self._chat_combo), QSignalBlocker(self._fast_combo):
+            self._link_cb.setChecked(False)
+            for combo, model in ((self._chat_combo, self._chat_model), (self._fast_combo, self._fast_model)):
+                if combo.findData(model) < 0:
+                    combo.addItem(f"{model} (current)", model)
+            self._sync_combo_states()
 
     def _install_models(self):
         if not self._save_model_to_config():
@@ -2839,12 +2817,14 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._model_info_label = QLabel()
         self._model_info_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._model_info_label.setWordWrap(True)
+        self._model_info_label.setTextFormat(Qt.TextFormat.PlainText)
         self._model_info_label.setObjectName("model_info")
         selection_layout.addWidget(self._model_info_label)
 
         layout.addWidget(selection_card)
 
         # Store selected model (default to medium for best balance)
+        self._custom_model = None
         self._selected_whisper_model: str = "medium"
 
         # Build initial slider UI
@@ -2920,7 +2900,10 @@ class WhisperSetupPage(ScrollableWizardPage):
 
     def _get_current_model_options(self) -> list:
         """Turbo is multilingual on both Whisper backends."""
-        return self.WHISPER_MODEL_OPTIONS_EN if self._is_english_only else self.WHISPER_MODEL_OPTIONS
+        options = self.WHISPER_MODEL_OPTIONS_EN if self._is_english_only else self.WHISPER_MODEL_OPTIONS
+        if self._custom_model and self._custom_model.endswith(".en") == self._is_english_only:
+            return [*options, (self._custom_model, "Current", "Unknown", "Unknown", self._custom_model)]
+        return options
 
     def _on_language_changed(self, is_english: bool):
         """Handle language mode change."""
@@ -2959,13 +2942,13 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._size_scale.set_texts([f"{size}\n{vram}" for _, _, size, vram, _ in options])
 
         model_ids = [m[0] for m in options]
-        current_base = self._selected_whisper_model.replace(".en", "")
+        current_base = self._selected_whisper_model.removesuffix(".en")
 
         # Try to find matching model
         if self._is_english_only:
             target = f"{current_base}.en" if not current_base.endswith(".en") else current_base
         else:
-            target = current_base.replace(".en", "")
+            target = current_base
 
         if target in model_ids:
             slider_pos = model_ids.index(target)
@@ -3044,6 +3027,12 @@ class WhisperSetupPage(ScrollableWizardPage):
             current_whisper_model = cfg.whisper_model
         except Exception:
             pass
+
+        # Keep the exact saved spelling, including unexpanded local paths.
+        from jarvis.config import _load_json
+        current_whisper_model = _load_json(default_config_path()).get("whisper_model") or current_whisper_model
+        known = {row[0] for row in (*self.WHISPER_MODEL_OPTIONS, *self.WHISPER_MODEL_OPTIONS_EN)}
+        self._custom_model = None if current_whisper_model in known else current_whisper_model
 
         # Detect language mode from the model name
         self._is_english_only = current_whisper_model.endswith(".en")
@@ -4234,10 +4223,12 @@ class SearchProvidersPage(ScrollableWizardPage):
                 from jarvis.config import _move_secrets_to_store
                 _move_secrets_to_store(config)
                 brave_key = (self._brave_input.text() or "").strip()
-                if brave_key and not credentials.set_secret("brave_search_api_key", brave_key):
-                    QMessageBox.warning(self, "Credential store",
-                                        f"The Brave key could not be saved to {store_name()}.")
-                credentials.drop_stored_plaintext(config, "brave_search_api_key")
+                if brave_key:
+                    if credentials.set_secret("brave_search_api_key", brave_key):
+                        config.pop("brave_search_api_key", None)
+                    else:
+                        QMessageBox.warning(self, "Credential store",
+                                            f"The Brave key could not be saved to {store_name()}.")
 
                 wiki_on = bool(self._wiki_check.isChecked())
                 # Default is True; only persist when the user diverges from it.
