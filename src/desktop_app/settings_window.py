@@ -2343,6 +2343,7 @@ class SettingsWindow(QDialog):
         # Details panel for selected server
         self._mcp_detail = QLabel("")
         self._mcp_detail.setWordWrap(True)
+        self._mcp_detail.setTextFormat(Qt.TextFormat.PlainText)
         self._mcp_detail.setObjectName("detail_panel")
         self._mcp_detail.setMinimumHeight(60)
         layout.addWidget(self._mcp_detail)
@@ -2379,13 +2380,10 @@ class SettingsWindow(QDialog):
         name = list(self._mcp_configs.keys())[row]
         cfg = self._mcp_configs[name]
         command = cfg.get("command", "")
-        args = " ".join(str(a) for a in cfg.get("args", []))
+        count = len(cfg.get("args") or [])
         env_keys = ", ".join(cfg.get("env", {}).keys()) if cfg.get("env") else "none"
         self._mcp_detail.setText(
-            f"<b>Name:</b> {name}<br>"
-            f"<b>Command:</b> {command}<br>"
-            f"<b>Args:</b> {args}<br>"
-            f"<b>Env vars:</b> {env_keys}"
+            f"Name: {name}\nCommand: {command}\nArguments: {count}\nEnvironment variables: {env_keys}"
         )
 
     def _save_servers(self):
@@ -2651,6 +2649,7 @@ class _MCPCatalogueDialog(QDialog):
                     f"{entry.display_name} API Key",
                     f"Enter your {entry.api_key_env_var}:\n"
                     f"({entry.api_key_hint or ''})",
+                    QLineEdit.EchoMode.Password,
                 )
                 if ok and key.strip():
                     self._collected_env[entry.name] = {entry.api_key_env_var: key.strip()}
@@ -2694,10 +2693,12 @@ class _MCPEditDialog(QDialog):
         super().__init__(parent)
         self._is_edit = bool(name)
         self.setWindowTitle("Edit MCP Server" if self._is_edit else "Add Custom MCP Server")
-        self.setMinimumSize(440, 340)
+        self.setMinimumSize(480, 360)
+        self.resize(600, 480)
         apply_theme(self)
 
         config = config or {}
+        self._original = dict(config)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -2721,19 +2722,29 @@ class _MCPEditDialog(QDialog):
         self._command_edit.setPlaceholderText("e.g. npx, node, python")
         form.addRow("Command", self._command_edit)
 
-        self._args_edit = QLineEdit(" ".join(str(a) for a in config.get("args", [])))
-        self._args_edit.setPlaceholderText("e.g. -y @modelcontextprotocol/server-filesystem ~")
-        self._args_edit.setToolTip("Space-separated arguments")
-        form.addRow("Args", self._args_edit)
-
-        env = config.get("env") or {}
-        env_str = " ".join(f"{k}={v}" for k, v in env.items())
-        self._env_edit = QLineEdit(env_str)
-        self._env_edit.setPlaceholderText("e.g. API_KEY=abc123 (space-separated KEY=VALUE)")
-        form.addRow("Env vars", self._env_edit)
-
         layout.addLayout(form)
-        layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        rows = QVBoxLayout(content)
+        self._args = []
+        self._env = []
+        for label, empty_key, values in (
+            ("Add argument", None, [(arg, None) for arg in config.get("args") or []]),
+            ("Add variable", "", [(v, k) for k, v in (config.get("env") or {}).items()]),
+        ):
+            section = QVBoxLayout()
+            rows.addLayout(section)
+            for value, key in values:
+                self._add_row(section, value, key)
+            add = QPushButton(label)
+            add.setAutoDefault(False)
+            add.clicked.connect(partial(self._add_row, section, "", empty_key))
+            rows.addWidget(add)
+        rows.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        layout.addWidget(QLabel("Values are hidden here but stored in plain text in config.json."))
 
         # Buttons
         btn_layout = QHBoxLayout()
@@ -2747,6 +2758,46 @@ class _MCPEditDialog(QDialog):
         btn_layout.addWidget(save_btn)
         layout.addLayout(btn_layout)
 
+    def _add_row(self, section, value, key):
+        row = QWidget()
+        fields = QHBoxLayout(row)
+        fields.setContentsMargins(0, 0, 0, 0)
+        edit = QLineEdit()
+        edit.setEchoMode(QLineEdit.EchoMode.Password)
+        edit.setMaxLength(max(edit.maxLength(), len(str(value)) * 2))
+        edit.setText(str(value))
+        if key is None:
+            edit.setPlaceholderText("Argument")
+            collection, item = self._args, edit
+        else:
+            name = QLineEdit(key)
+            name.setPlaceholderText("Variable name")
+            fields.addWidget(name, 1)
+            edit.setPlaceholderText("Value")
+            collection, item = self._env, (name, edit)
+        collection.append(item)
+        fields.addWidget(edit, 2)
+
+        def reveal(checked):
+            edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
+            show.setText("Hide" if checked else "Show")
+
+        def remove_row():
+            collection.remove(item)
+            section.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+
+        show = QPushButton("Show")
+        show.setCheckable(True)
+        show.toggled.connect(reveal)
+        remove = QPushButton("Remove")
+        remove.clicked.connect(remove_row)
+        for button in (show, remove):
+            button.setAutoDefault(False)
+            fields.addWidget(button)
+        section.addWidget(row)
+
     def _on_save(self) -> None:
         name = self._name_edit.text().strip()
         command = self._command_edit.text().strip()
@@ -2756,23 +2807,21 @@ class _MCPEditDialog(QDialog):
         if not command:
             QMessageBox.warning(self, "Missing Command", "Please enter a command.")
             return
+        keys = [field.text() for field, _ in self._env]
+        if any(not key.strip() or "=" in key for key in keys) or len(keys) != len(set(keys)):
+            QMessageBox.warning(self, "Environment variables", "Use unique variable names without equals signs.")
+            return
         self.accept()
 
     def get_result(self) -> tuple:
-        """Return (name, config_dict) from the dialog fields."""
-        name = self._name_edit.text().strip()
-        command = self._command_edit.text().strip()
-        args_text = self._args_edit.text().strip()
-        args = args_text.split() if args_text else []
-        env_text = self._env_edit.text().strip()
-        env = {}
-        if env_text:
-            for pair in env_text.split():
-                if "=" in pair:
-                    k, v = pair.split("=", 1)
-                    env[k] = v
-
-        cfg = {"transport": "stdio", "command": command, "args": args}
-        if env:
+        """Keep the original schema, including absent fields and unrecognised options."""
+        name = self._name_edit.text()
+        cfg = dict(self._original) if self._is_edit else {"transport": "stdio", "args": []}
+        cfg["command"] = self._command_edit.text()
+        args = [field.text() for field in self._args]
+        if args != [str(a) for a in cfg.get("args") or []]:
+            cfg["args"] = args
+        env = {k.text(): v.text() for k, v in self._env}
+        if env != {k: str(v) for k, v in (cfg.get("env") or {}).items()}:
             cfg["env"] = env
-        return name, cfg
+        return name if self._is_edit else name.strip(), cfg

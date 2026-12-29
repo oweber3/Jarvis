@@ -220,7 +220,7 @@ This fork is developed and tested on Windows 11, and the desktop controls are Wi
 
 ## Configuration
 
-Most people can use **Settings…** from the tray. Advanced setups can edit `~/.config/jarvis/config.json`. API keys stay in Windows Credential Manager or macOS Keychain. Settings shows only whether one is stored.
+Most people can use **Settings…** from the tray. Advanced setups can edit `~/.config/jarvis/config.json`. API keys stay in Windows Credential Manager or macOS Keychain. Settings shows only whether one is stored. MCP server definitions are separate. Their arguments and environment values are masked in the editor but stored in plain text in `config.json`.
 
 Save the file as UTF-8, with or without a byte order mark. If Jarvis cannot read it as a JSON object, it leaves the file untouched. Correct the file before trying to save again. A malformed number uses the default at runtime and the warning names the setting.
 
