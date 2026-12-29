@@ -603,6 +603,47 @@ class TestCheckPreviousCrash:
         crash_log.unlink(missing_ok=True)
         previous_crash.unlink(missing_ok=True)
 
+    def test_windows_native_exception_survives_restart_and_report_truncation(self):
+        from desktop_app.app import check_previous_crash, get_crash_paths, _truncate_logs_for_report
+
+        log, marker, previous = get_crash_paths()
+        marker.touch()
+        header = "Windows fatal exception: access violation"
+        frame = '  File "jarvis/output/tts.py", line 937, in _chunks'
+        log.write_text(f"{header}\n\nCurrent thread 0x1234 (most recent call first):\n{frame}\n"
+                       + "Thread 0x4321 (most recent call first):\n" * 120, encoding="utf-8")
+        report = check_previous_crash()
+        assert report and previous.read_text(encoding="utf-8") == report
+        short = _truncate_logs_for_report(report, 1000)
+        assert header in short and frame in short
+
+    def test_an_abrupt_native_exit_preserves_the_last_stage_without_the_sentence(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import sys
+        from desktop_app.app import DaemonThread, check_previous_crash, get_crash_paths
+        from jarvis import daemon
+        from jarvis.output.tts import PiperTTS
+
+        log, marker, previous = get_crash_paths()
+        marker.touch()
+        def speak():
+            engine = PiperTTS(enabled=True)
+            engine._initialized = True
+            engine._voice = Mock()
+            engine._voice.synthesize.side_effect = RuntimeError("native call interrupted")
+            print("private sentence")
+            engine.render("private sentence")
+
+        monkeypatch.setattr(daemon, "main", speak)
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        with log.open("w", encoding="utf-8") as stream:
+            monkeypatch.setattr(sys, "stderr", stream)
+            DaemonThread(SimpleNamespace(new_log=Mock(), daemon_log=Mock())).run()
+        check_previous_crash()
+        saved = previous.read_text(encoding="utf-8")
+        assert "Piper" in saved and "private sentence" not in saved
+
     def test_ignores_normal_log_content(self):
         """check_previous_crash() should ignore logs without error indicators."""
         from desktop_app import get_crash_paths, check_previous_crash

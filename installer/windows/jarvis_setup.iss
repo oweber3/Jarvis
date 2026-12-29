@@ -65,7 +65,22 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; Inno tracks the installed files itself. Only the optional CUDA download is added afterwards.
+Type: files; Name: "{app}\cuda\.cuda_installed"
+Type: files; Name: "{app}\cuda\install.log"
+Type: files; Name: "{app}\cuda\cublas64_12.dll"
+Type: files; Name: "{app}\cuda\cublasLt64_12.dll"
+Type: files; Name: "{app}\cuda\nvblas64_12.dll"
+Type: files; Name: "{app}\cuda\cudnn64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_adv64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_cnn64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_engines_precompiled64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_engines_runtime_compiled64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_graph64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_heuristic64_9.dll"
+Type: files; Name: "{app}\cuda\cudnn_ops64_9.dll"
+Type: dirifempty; Name: "{app}\cuda"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 // Check whether the VC++ 2015-2022 runtime is already installed
@@ -124,27 +139,5 @@ begin
       // Download vc_redist.x64.exe from Microsoft
       DownloadTemporaryFile('{#VCRedistURL}', 'vc_redist.x64.exe', '', nil);
     end;
-  end;
-end;
-
-// After installation, clean up the old exe if the installer was launched
-// from a legacy location (e.g. old updater placed it at a custom path).
-// The installer can't delete itself while running, so we schedule a
-// cmd /c del command that retries until the file is unlocked.
-procedure DeinitializeSetup;
-var
-  InstallerPath, InstalledDir: String;
-  ResultCode: Integer;
-begin
-  InstallerPath := ExpandConstant('{srcexe}');
-  InstalledDir := ExpandConstant('{app}');
-  // Only clean up if the installer is NOT inside the installation directory
-  // (i.e. it was placed somewhere else by the old updater)
-  if Pos(Lowercase(InstalledDir), Lowercase(InstallerPath)) = 0 then
-  begin
-    Log('Scheduling cleanup of old installer at: ' + InstallerPath);
-    Exec('cmd.exe',
-      '/c ping -n 3 127.0.0.1 >nul & del /f "' + InstallerPath + '"',
-      '', SW_HIDE, ewNoWait, ResultCode);
   end;
 end;

@@ -96,6 +96,7 @@ flowchart TD
 
 | Flag | Purpose |
 |------|---------|
+| `--check-bundle` | Windows builds run the frozen executable in a fresh working directory with a temporary home. It checks file sizes and reads the bundled JSON, imports the Autopilot, selection editing, listening, Windows and built-in tool modules from a manifest made from the source tree, loads the native hand tracker and renders a sentence with the verified default Piper voice into memory. It starts neither the assistant nor any device stream. A zero exit code and the final `BUNDLE_CHECK_PASSED` line in `bundle-check.log` are both required before packaging. Both development and versioned releases require a successful build. Version calculation is a dry run until the checked artefacts are available. |
 | `--smoke-test` | CI smoke-test mode. Creates a minimal offscreen QApplication, runs the daemon initialisation (`daemon.main(smoke_test=True)`), prints `SMOKE_TEST_PASSED` on success (or the error + traceback on failure), and exits with code 0 or 1. Forces UTF-8 stdout/stderr on every OS (emoji-safe even when the console is an ANSI code page or absent) and Qt's offscreen platform on Linux so the gate never depends on xvfb/xcb. Bypasses the single-instance lock, crash detection, splash screen, setup wizard, Ollama checks, model verification, tray icon, and event loop. Used by the `release-smoke.yml` workflow to verify the bundled binary starts without missing DLLs or broken imports before fast-forwarding `main` to `develop`. |
 
 ## Main Components
@@ -315,6 +316,8 @@ Updates are only available in bundled mode (PyInstaller builds).
 
 ### Platform-Specific Update Installation
 
+Windows Setup leaves the original download alone, including when cancelled. The updater removes its own temporary download. Uninstall removes the files Inno Setup installed and the known optional CUDA files. Other files in the chosen folder stay in place.
+
 | Platform | Strategy |
 |----------|----------|
 | **macOS** | Extracts the update zip with `ditto -x -k` (Python's `zipfile` drops the symlinks Qt/Qt WebEngine frameworks rely on, producing a bundle macOS refuses to launch with "Jarvis.app can't be opened"; the release workflow creates the zip with the matching `ditto -c -k --keepParent`). Falls back to `zipfile.extractall` only when `/usr/bin/ditto` is missing — i.e. unit tests on Linux CI; production macOS always ships ditto, so the fallback never runs in the field. Then creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old `.app` aside to `Jarvis.app.backup` (one-generation rollback), moves the new bundle in (if either move fails, it logs `Update failed`, puts the previous bundle back where it was, reopens it and stops, so a failed swap never leaves the user without an app), strips `com.apple.quarantine` so Gatekeeper doesn't re-prompt on unsigned builds, re-registers the swapped bundle with `lsregister -f` (LaunchServices caches the old inode across the `mv` and a bare `open` silently no-ops otherwise), relaunches with `open -n`, and falls back to execing the bundle's inner binary via `nohup` if `open` fails. Script output is captured to `~/Library/Logs/Jarvis/updater.log` (size-capped) so detached failures leave a diagnostic trail. The executable name is read from the new bundle's `CFBundleExecutable`, not hardcoded. No Finder/AppleScript automation. Pattern mirrors Squirrel.Mac's `ShipIt` helper. |
@@ -367,6 +370,8 @@ A Flask-based web interface for browsing conversation history:
 ## Error Handling
 
 ### Crash Detection
+
+The Windows crash report recognises both `Windows fatal exception:` and `Fatal Python error:` and keeps the header and faulting stack when shortening a report. The bundled daemon flushes fixed milestones around Piper's first synthesis to the crash file without the sentence. An unclean exit during that call is reported even when the native library ended the process without producing a traceback.
 
 1. On startup, creates a `.crash_marker` file
 2. On clean exit, removes the marker

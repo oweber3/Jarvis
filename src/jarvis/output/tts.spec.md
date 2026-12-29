@@ -27,6 +27,8 @@ The voice is plain config, so anything that names a voice (Settings, a personali
 
 Piper is the default for everyone. Nothing changes the engine or a default because of the hardware Jarvis runs on.
 
+The desktop receives content-free milestones before the first Piper synthesis and when it returns samples, so an abrupt native exit leaves a useful diagnostic. Windows builds check the default voice by rendering one sentence through the preview path without playing it.
+
 ## Utterances
 
 All three engines expose `open_utterance(completion_callback=None, duration_callback=None, first_audio_callback=None)`. It returns an `Utterance` with one place in the queue. Replies play in the order they open. A producer must finish or cancel its handle, including when it has no text.

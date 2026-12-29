@@ -5,7 +5,7 @@ This specification documents the location detection module (`src/jarvis/utils/lo
 ### Dependencies
 
 - **geoip2** — Local MaxMind GeoLite2 database reader. Required for any geolocation.
-- **miniupnpc** — UPnP client for querying the local router's external IP. Optional.
+- **miniupnpc** — UPnP client for querying the local router's external IP. Optional at runtime. Windows builds use a wheel containing the native library and check that the bundled module imports without performing discovery.
 - Both libraries degrade gracefully when unavailable (import errors are caught).
 
 ### Configuration Keys

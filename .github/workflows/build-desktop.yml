@@ -63,6 +63,21 @@ jobs:
         run: |
           pyinstaller jarvis_desktop.spec
 
+      - name: 🔊 Check the Windows bundle and render a Piper sentence
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $homeDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "bundle-$([guid]::NewGuid())")
+          $env:USERPROFILE = $env:HOME = $env:LOCALAPPDATA = $env:APPDATA = $homeDir.FullName
+          $log = Join-Path $homeDir "bundle-check.log"
+          $process = Start-Process -FilePath (Resolve-Path "dist\Jarvis\Jarvis.exe") `
+            -ArgumentList "--check-bundle" -WorkingDirectory $homeDir -Wait -PassThru
+          Get-Content -LiteralPath $log -Encoding utf8
+          # A native library may call exit() itself, including with status zero.
+          if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -SimpleMatch "BUNDLE_CHECK_PASSED" -Quiet)) {
+            throw "❌ Windows bundle check failed (exit code $($process.ExitCode))"
+          }
+
       - name: 🔍 Smoke test bundled app
         if: inputs.smoke_test
         shell: pwsh
@@ -93,24 +108,20 @@ jobs:
           Write-Host "Smoke test passed"
 
       - name: 🛠️ Install Inno Setup
-        if: always()
         run: |
           choco install innosetup -y
 
       - name: 📦 Build Windows installer
-        if: always()
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="${{ inputs.version }}" installer\windows\jarvis_setup.iss
 
       - name: 📦 Package installer as Jarvis-Windows-x64.zip
-        if: always()
         run: |
           Copy-Item dist\Jarvis-Setup-x64.exe dist\Jarvis.exe
           cd dist
           Compress-Archive -Path Jarvis.exe -DestinationPath Jarvis-Windows-x64.zip
 
       - name: 📤 Upload Windows artifact
-        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: Jarvis-Windows

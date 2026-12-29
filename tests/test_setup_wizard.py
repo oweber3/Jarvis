@@ -1355,6 +1355,19 @@ class TestModelOptions:
 class TestModelsPageUI:
     """Tests for the dropdown-based model selection UI in ModelsPage."""
 
+    def test_a_pull_cannot_be_reassigned_to_another_model(self, qapp, monkeypatch):
+        from desktop_app import setup_wizard as wizard
+
+        monkeypatch.setattr(wizard, "detect_total_vram_mb", lambda: None)
+        monkeypatch.setattr(wizard.CommandWorker, "start", lambda worker: None)
+        page = wizard.ModelsPage()
+        monkeypatch.setattr(page, "_save_model_to_config", lambda: True)
+        page._install_models()
+        controls = (page._chat_combo, page._fast_combo, page._link_cb, page.install_btn, page.skip_btn)
+        assert not any(control.isEnabled() for control in controls)
+        page._on_install_finished(False, "failed")
+        assert all(control.isEnabled() for control in controls)
+
     def test_uses_combobox_for_chat_model(self, qapp):
         from desktop_app.setup_wizard import ModelsPage
         from PyQt6.QtWidgets import QComboBox

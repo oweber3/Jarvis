@@ -281,6 +281,8 @@ Values outside the range are clamped on load; values of the wrong type use the d
 
 `mediapipe==0.10.31` provides the Hand Landmarker; it needs no OpenCV build of its own (Jarvis's `opencv-python-headless` is used for capture) and requires `sounddevice` 0.5. `0.10.30`'s Windows build cannot load its native library, and later releases import matplotlib on start and require a second OpenCV package.
 
+The desktop bundle includes headless OpenCV and MediaPipe's native library beside its resource package. The Windows build loads both libraries without starting the camera or downloading the hand model.
+
 ## Tests
 
 - **Unit** (`tests/test_hand_tracking.py`, `tests/test_hand_recording.py`, `tests/test_model_files.py`): the pipeline against a fake camera and a fake detector (delivery order, newest-frame-only, failing subscribers, camera failure and recovery, start-up failures, stop releasing the camera) and `tests/test_hand_tracking_idle.py` (the idle gate and how late a hand is noticed from idle, the tracker thinning its searches and waking, the number of hands the detector is built for, and `snap_tracker`), recordings round-tripping, and the model file helper.
