@@ -12,6 +12,7 @@ Off by default (`autopilot_enabled`) and Windows only. The model that decides is
 | File | Responsibility |
 |---|---|
 | `session.py` | `AutopilotService`: starting, ending, changing level, answering a request, watching the screen and giving the next step |
+| `live.py` | A spoken request, its changing words, early look, progress and cancellation |
 | `loop.py` | `ControlLoop`: look, decide, act, look again; questions, pauses and the end of a request |
 | `control.py` | How safe an action is, and doing it (`Executor`); everything it needs from Windows (`Hands`) |
 | `brains.py` | The model: local, Codex, Claude or an API connection |
@@ -48,7 +49,7 @@ The end of a session in Control releases every held key and button and withdraws
 
 ## Requests
 
-During a session, a spoken or typed request that no fast command takes goes to `AutopilotService.instruct` before the reply route is chosen. Phone requests and messages with attachments never do. Redaction, the query lock, Stop, the voice, the conversation and the hot window work as for any reply.
+During a session, a typed request or a spoken request outside the live capture path that no fast command takes goes to `AutopilotService.instruct` before the reply route is chosen. Phone requests and messages with attachments never do. Redaction, the query lock, Stop, the voice, the conversation and the hot window work as for any reply.
 
 The answer is what to say, with any marks shown at the same moment. When the model says the request is not about the window (`other`), `instruct` returns `None` and the normal reply answers it; the step on screen stays and guiding carries on from it. When the window cannot be looked at, or the model does not answer, the reply says so.
 
@@ -141,7 +142,15 @@ With a brain on this PC nothing leaves it. With any other, the redacted controls
 
 Every screen-derived turn, including an approval result or announcement, carries the private source `autopilot`. It stays out of console output, the diary, later model contexts and the speech intent judge, including delayed playback. The desktop may display the live text from memory. The chat database and phone receive only a placeholder.
 
-Guide can hear speech without the wake word. An unverified request heard that way may only ask for guidance. Starting or directing Control by voice, including a change from Guide and a follow-up inside the hot window, requires the wake word or recognised owner speech. An answer also needs the wake word or the real follow-up window. A bare stop always works.
+## Live speech
+
+The listener pins speech to the visible session and level when it starts. In Guide and Control you can give instructions without the wake word, even during a decision, an action or speech. Anyone within earshot can give routine instructions when speaker verification is off. Starting Control, including changing level from Guide, still requires the name or recognised owner speech. Only a finished answer from the authorised speaker, recorded after the question and addressed by name or inside the real follow-up window, can approve. A bare configured stop always works.
+
+- Speech onset starts a local look and prepares the chosen model. The first decision can use that look for up to three seconds. Control checks the original look time against the user's input. All screen, lock, consent, takeover and cancellation rules apply.
+- The listener sends redacted words agreed by two local passes to the session planner, without the intent judge. The planner decides whether the first instruction is complete. An unfinished, ambiguous or paused instruction waits. Only a Guide mark or one routine Control action can start on a partial reading. The normal central judgement refuses every other tier on that path, without creating a question. The finished reading gets its own decision and judgement.
+- One decision runs while further words replace the queued reading of that utterance. Changed words invalidate the decision. A new instruction supersedes an older one and can refer to the preceding spoken request and recent steps. Only the current instruction names a launch. Completed actions travel with the utterance and cannot be replayed by the final reading, even after a control changes state or listing id. A verified result or an identical Guide step can be said when the words are final. Unknown outcomes end the request.
+- A visible session alone gives no access to ordinary fast commands or other models. Authorised side questions go on to the ordinary reply once. The live request takes the query lock for at most ten seconds of waiting. Mouse or keyboard takeover pauses a step for up to a minute. A stage lasting about two seconds shows what is taking time and announces a slow window, model or action. An unavailable model or failed look says why.
+- The overlay displays the latest redacted words over the private pipe. They stay out of logs, the ambient buffer and history on disk. With a permitted remote brain, live requests go to that brain under the same sharing rules as finished requests. The microphone audio stays local. See [Listening](../listening/listening.spec.md) and `evals/measure_autopilot_live.py`.
 
 ## Settings
 

@@ -657,6 +657,18 @@ class TestAutopilotOverlayController:
             assert _contains(_two_screens()[0].available, overlay._pill.geometry().getRect())
         overlay.shutdown()
 
+    def test_live_words_are_plain_text_and_clear_on_the_next_phase(self, qapp, monkeypatch):
+        from PyQt6.QtCore import Qt
+
+        overlay, _ = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        overlay.handle({"type": "phase", "session": 2, "phase": "listening", "detail": "<b>open</b>"})
+        assert overlay._pill_phase_label.textFormat() == Qt.TextFormat.PlainText
+        assert "<b>open</b>" in overlay._pill_phase_label.text()
+        overlay.handle({"type": "phase", "session": 2, "phase": "acting"})
+        assert overlay._pill_phase_label.text() == "Working"
+        overlay.shutdown()
+
     def test_open_control_with_brain_updates_pill_disclosure_and_accessible_text(self, qapp, monkeypatch):
         from PyQt6.QtWidgets import QPushButton
 

@@ -965,6 +965,7 @@ class _PillWindow(QWidget):
         phase_font = QFont()
         phase_font.setPointSizeF(FONT_POINT_SIZE)
         self.phase_label = QLabel(phase_text, self._card)
+        self.phase_label.setTextFormat(Qt.TextFormat.PlainText)
         self.phase_label.setFont(phase_font)
         self.phase_label.setMinimumWidth(0)
         row.addWidget(self.phase_label)
@@ -1350,7 +1351,7 @@ class AutopilotOverlay(QObject):
         elif kind == "level":
             self._set_level(checked["level"])
         elif kind == "phase":
-            self._set_phase(checked["phase"])
+            self._set_phase(checked["phase"], checked.get("detail", ""))
         elif kind == "marks":
             self._set_marks(checked["marks"])
         elif kind == "cursor":
@@ -1504,11 +1505,11 @@ class AutopilotOverlay(QObject):
             self._cursor_window.update()
         debug_log(f"autopilot overlay: level {level}", "desktop")
 
-    def _set_phase(self, phase: str) -> None:
+    def _set_phase(self, phase: str, detail: str = "") -> None:
         self._phase = phase
         self._model.phase = phase
         if self._pill is not None:
-            self._pill.set_phase_text(PHASE_LABELS[phase])
+            self._pill.set_phase_text(PHASE_LABELS[phase] + (f" · {detail}" if detail else ""))
             self._place_pill()
         debug_log(f"autopilot overlay: phase {phase}", "desktop")
 

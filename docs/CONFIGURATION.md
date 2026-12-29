@@ -367,6 +367,10 @@ Autopilot is a mode you start, in which Jarvis works with the window in front of
 
 An amber frame in Guide or a coral-red one in Control shows that it is on. The bar at the top names who sees your screen. You can also use the hotkey or **Autopilot** in the tray. **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked and whenever you change reply mode or its model.
 
+While the frame is visible, speak without saying Jarvis. The bar shows what Jarvis hears. A routine step can start while you keep speaking. You can correct the next step, but a correction cannot undo an action already taken. **Anyone nearby can give routine instructions** when speaker verification is off. With verification enabled or possible speaker echo, Jarvis waits for the full recording and checks it. An action needing approval waits for the finished instruction. To approve by voice, wait for the question and say "Jarvis, yes", or answer in the follow-up window if Jarvis recognises your voice.
+
+Whisper reads the audio locally. Live readings use an additional CPU copy of the configured model, so they need extra memory. A permitted cloud brain receives the redacted words as they arrive, along with the usual view of the window. Never leave Control on unattended.
+
 If several buttons have the same name, try "the Edit button on the right in the Birch row". Jarvis can use the positions of controls and labels even with Screen Awareness off. Control waits for a loading window to settle and checks the result of an action. A visible switch can be verified immediately. A dialog, new message or longer sequence needs another decision and may take a little longer. If Windows cannot confirm whether an action went through, Jarvis ends the request. Check what happened before trying again.
 
 #### Choosing the model
