@@ -113,6 +113,8 @@ class TestMigration:
         assert load_config()["brave_search_api_key"] == ""
 
     def test_a_key_is_never_lost_when_the_store_is_unavailable(self, tmp_path, monkeypatch, capsys):
+        import jarvis.config as config
+        monkeypatch.setattr(config, "_unstored_warned", set())
         monkeypatch.setattr(secrets, "_backend", MemoryStore(fail=True))
         path = write(tmp_path, monkeypatch, {"_config_version": 6, "llm_api_key": "sk-llm"})
         assert load_settings().llm_api_key == "sk-llm"
