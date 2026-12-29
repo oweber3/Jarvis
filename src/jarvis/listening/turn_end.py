@@ -1,4 +1,4 @@
-"""Bounded, single-flight Smart Turn predictions on local audio."""
+"""Local turn detection using stable speech and standalone Smart Turn predictions."""
 from __future__ import annotations
 
 import threading
@@ -101,3 +101,46 @@ def load_smart_turn(folder: Path, *, download: bool = False) -> SmartTurn | None
         return None
     debug_log("Smart Turn ready", "voice")
     return detector
+
+
+class StableSpeech:
+    """Look for a quieter voice continuing behind a finished request.
+
+    A probe never closes a turn by itself. Two matching decodes must span
+    the collection pause, and renewed foreground sound invalidates both.
+    """
+
+    def __init__(self, onset: float, pause: float):
+        self.onset = onset
+        self.interval = max(1.25, pause)
+        # Let short utterances reach the normal silence threshold before
+        # spending a second decode on an ordinary sentence ending.
+        self.next_check = onset + 4.
+        self.peak = 0.
+        self.last_loud = onset
+        self.words = ()
+        self.pending = False
+
+    def observe(self, rms: float, now: float) -> bool:
+        self.peak = max(self.peak, rms)
+        if rms >= self.peak * .45:
+            self.last_loud = now
+            self.words = ()
+        return not self.pending and now >= self.next_check and now - self.last_loud >= .35
+
+    def submitted(self, now: float):
+        self.pending = True
+        self.next_check = now + self.interval
+
+    def stable(self, words: tuple[str, ...], captured: float) -> bool:
+        self.pending = False
+        if captured <= self.last_loud:
+            return False
+        if not words:
+            # Do not repeatedly decode an unaddressed conversation.
+            self.next_check = float("inf")
+            return False
+        if self.words == words and captured - self.last_loud >= self.interval:
+            return True
+        self.words = words
+        return False

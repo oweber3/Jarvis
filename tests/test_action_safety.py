@@ -485,7 +485,7 @@ def test_listener_voice_confirmation_affirmative():
     )
     store.set_pending(req)
     with patch.object(store, "execute_pending_async", return_value=True) as scheduled:
-        listener._process_transcript("yes", captured_during_tts=False, captured_tts_start_time=0.0)
+        listener._process_transcript("yes", utterance_start_time=req.created_at + 1, captured_during_tts=False, captured_tts_start_time=0.0)
 
     scheduled.assert_called_once()
     listener.tts.speak.assert_not_called()  # the result is spoken when the worker finishes
@@ -523,7 +523,7 @@ def test_listener_voice_confirmation_negative():
         parameters={},
     )
     store.set_pending(req)
-    listener._process_transcript("no", captured_during_tts=False, captured_tts_start_time=0.0)
+    listener._process_transcript("no", utterance_start_time=req.created_at + 1, captured_during_tts=False, captured_tts_start_time=0.0)
 
     assert listener.tts.speak.call_args[0][0] == "Action cancelled."
     assert not store.has_pending()

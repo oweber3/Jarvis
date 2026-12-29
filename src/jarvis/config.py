@@ -1445,7 +1445,7 @@ def get_default_config() -> Dict[str, Any]:
 
         # Voice Activity Detection (VAD)
         "vad_enabled": True,
-        "speech_detector": "webrtc",
+        "speech_detector": "auto",
         "vad_aggressiveness": 2,
         "vad_frame_ms": 20,
         "vad_pre_roll_ms": 240,
@@ -1730,7 +1730,7 @@ def load_settings() -> Settings:
     voice_min_energy = float(merged.get("voice_min_energy", 0.02))
     vad_enabled = bool(merged.get("vad_enabled", True))
     speech_detector = str(merged.get("speech_detector")).strip().lower()
-    if speech_detector not in ("webrtc", "silero"):
+    if speech_detector not in ("auto", "webrtc", "silero"):
         speech_detector = defaults["speech_detector"]
     vad_aggressiveness = int(merged.get("vad_aggressiveness", 2))
     vad_frame_ms = int(merged.get("vad_frame_ms", 20))

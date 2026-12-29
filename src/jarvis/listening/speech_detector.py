@@ -52,6 +52,24 @@ SILERO = Model(
 )
 
 
+# The local asset in faster-whisper 1.0.3 shares Silero's streaming interface.
+BUNDLED = Model("silero_vad.onnx", "", 2313101,
+                "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396")
+
+
+def bundled_detector() -> Silero | None:
+    """Automatic mode never fetches weights or accepts an unfamiliar model."""
+    try:
+        from importlib.util import find_spec
+        folder = Path(find_spec("faster_whisper").origin).parent / "assets"
+        detector = Silero(BUNDLED.session(folder, False))
+    except Exception as exc:
+        debug_log(f"Bundled Silero unavailable ({type(exc).__name__})", "voice")
+        return None
+    debug_log("Bundled Silero ready", "voice")
+    return detector
+
+
 class SpeechDetector(Protocol):
     def feed(self, pcm: np.ndarray) -> bool | None:
         """Speech, silence or unavailable. Call on the listener thread."""

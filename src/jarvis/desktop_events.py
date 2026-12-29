@@ -10,6 +10,17 @@ PREFIX = "__DESKTOP_EVENT__:"
 
 
 class DesktopEvent(StrEnum):
+    WAITING_LOCAL = "waiting_local"
+    WAITING_CODEX = "waiting_codex"
+    WAITING_CLAUDE = "waiting_claude"
+    WAITING_API = "waiting_api"
+    WAITING_QUEUE = "waiting_queue"
+    WAITING_VOICE = "waiting_voice"
+    WAITING_SPEECH = "waiting_speech"
+    WAITING_INTENT = "waiting_intent"
+    REPLY_TIMEOUT = "reply_timeout"
+    DETECTOR_FALLBACK = "detector_fallback"
+    SPEAKER_UNAVAILABLE = "speaker_unavailable"
     MICROPHONE_UNAVAILABLE = "microphone_unavailable"
     SPEECH_UNAVAILABLE = "speech_unavailable"
     LISTENER_EXITED = "listener_exited"
@@ -23,6 +34,19 @@ class DesktopEvent(StrEnum):
     CHATTERBOX_PREPARING = "chatterbox_preparing"
     CHATTERBOX_READY = "chatterbox_ready"
     CHATTERBOX_UNAVAILABLE = "chatterbox_unavailable"
+
+
+VOICE_MESSAGES = {
+    DesktopEvent.WAITING_LOCAL: "I'm waiting for the local reply.",
+    DesktopEvent.WAITING_CODEX: "I'm waiting for Codex.",
+    DesktopEvent.WAITING_CLAUDE: "I'm waiting for Claude.",
+    DesktopEvent.WAITING_API: "I'm waiting for the API provider.",
+    DesktopEvent.WAITING_QUEUE: "I'm waiting for the previous request to finish.",
+    DesktopEvent.WAITING_VOICE: "I'm preparing the voice output.",
+    DesktopEvent.WAITING_SPEECH: "I'm still listening for the end of your request.",
+    DesktopEvent.WAITING_INTENT: "I'm checking the request with the local model.",
+    DesktopEvent.REPLY_TIMEOUT: "That took too long. I couldn't finish the request. Check what ran before trying again.",
+}
 
 
 def emit(event: DesktopEvent) -> None:

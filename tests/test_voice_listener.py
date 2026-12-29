@@ -522,7 +522,8 @@ class TestRepetitiveHallucinationDetection:
 class TestCpuOptimisations:
     """Tests for faster-whisper CPU mode optimisations."""
 
-    def test_cpu_threads_set_when_device_is_cpu(self):
+    @patch("psutil.cpu_count", return_value=4)
+    def test_cpu_threads_set_when_device_is_cpu(self, cores):
         """CPU cores are passed to WhisperModel when device resolves to cpu."""
         mock_whisper_model = MagicMock()
         # Simulate CTranslate2 model exposing device as string
@@ -543,9 +544,10 @@ class TestCpuOptimisations:
                                 listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
                                 listener.run()
 
-                                assert mock_class.call_args[1]["cpu_threads"] == 8
+                                assert mock_class.call_args[1]["cpu_threads"] == 4
 
-    def test_cpu_threads_set_when_device_is_auto(self):
+    @patch("psutil.cpu_count", return_value=None)
+    def test_cpu_threads_set_when_device_is_auto(self, cores):
         """CPU cores are passed to WhisperModel when device is auto (may resolve to CPU)."""
         mock_whisper_model = MagicMock()
         mock_whisper_model.model.device = "cpu"
@@ -565,7 +567,7 @@ class TestCpuOptimisations:
                                 listener = VoiceListener(MagicMock(), mock_cfg, MagicMock(), MagicMock())
                                 listener.run()
 
-                                assert mock_class.call_args[1]["cpu_threads"] == 12
+                                assert mock_class.call_args[1]["cpu_threads"] == 8
 
     def test_resolved_device_stored_from_ctranslate2(self):
         """The resolved device from CTranslate2 is stored on the listener."""

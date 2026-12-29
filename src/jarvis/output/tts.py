@@ -248,8 +248,12 @@ class Utterance:
 
     def __init__(self, engine: _QueuedTTS, completion_callback: Optional[Callable[[], None]],
                  duration_callback: Optional[Callable[[float], None]],
-                 first_audio_callback: Optional[Callable[[], None]]) -> None:
+                 first_audio_callback: Optional[Callable[[], None]],
+                 failure_callback: Optional[Callable[[], None]] = None,
+                 request: Optional[threading.Event] = None) -> None:
         self._engine = engine
+        self._request = request
+        self._failure = failure_callback
         self._completion = completion_callback
         self._duration = duration_callback
         self._first_audio = first_audio_callback
@@ -341,6 +345,7 @@ class Utterance:
 class _QueuedTTS:
     """One speaking thread per engine. Queue membership and cancellation share one condition."""
 
+    reports_playback_failure = True
     speaks_sentences = True  # a reply can be supplied through ``open_utterance`` while it is still written
 
     def __init__(self, enabled: bool) -> None:
@@ -381,8 +386,9 @@ class _QueuedTTS:
     def open_utterance(self, completion_callback: Optional[Callable[[], None]] = None,
                        duration_callback: Optional[Callable[[float], None]] = None,
                        first_audio_callback: Optional[Callable[[], None]] = None,
-                       *, cancel: Optional[threading.Event] = None) -> Utterance:
-        reply = Utterance(self, completion_callback, duration_callback, first_audio_callback)
+                       *, cancel: Optional[threading.Event] = None,
+                       failure_callback: Optional[Callable[[], None]] = None) -> Utterance:
+        reply = Utterance(self, completion_callback, duration_callback, first_audio_callback, failure_callback, cancel)
         with self._ready:
             if not self.enabled or self._stopping or (cancel is not None and cancel.is_set()):
                 reply._cancel()
@@ -399,13 +405,23 @@ class _QueuedTTS:
     def speak(self, text: str, completion_callback: Optional[Callable[[], None]] = None,
               duration_callback: Optional[Callable[[float], None]] = None,
               first_audio_callback: Optional[Callable[[], None]] = None,
-              *, cancel: Optional[threading.Event] = None) -> None:
+              *, cancel: Optional[threading.Event] = None,
+              failure_callback: Optional[Callable[[], None]] = None) -> None:
         if self.enabled and text.strip():
-            reply = self.open_utterance(completion_callback, duration_callback, first_audio_callback, cancel=cancel)
+            reply = self.open_utterance(completion_callback, duration_callback, first_audio_callback, cancel=cancel,
+                                        failure_callback=failure_callback)
             try:
                 reply.append(text)
             finally:
                 reply.finish()
+
+    def cancel_request(self, request: threading.Event) -> None:
+        """Retire one expired request without interrupting other audible or queued replies."""
+        with self._ready:
+            entries = [self._active, *self._queue]
+        for entry in entries:
+            if entry is not None and entry._request is request:
+                entry.cancel()
 
     def interrupt(self) -> None:
         """Cancel the active reply and all replies already waiting behind it."""
@@ -449,11 +465,14 @@ class _QueuedTTS:
                     self._active = reply
                 else:
                     reply._done = True
+            failed = False
             try:
                 if reply._sentences and not reply._cancelled.is_set():
                     set_state(AssistantState.SPEAKING)
                     self._speak_once(reply)
+                    failed = not reply.spoken_text
             except Exception as exc:
+                failed = True
                 debug_log(f"TTS playback failed ({type(exc).__name__})", "tts")
             finally:
                 with self._ready:
@@ -461,7 +480,7 @@ class _QueuedTTS:
                     reply._done = reply._finished = True
                     reply._sentences.clear()
                 # Completion can enqueue speech or stop the engine, so never call it under the lock.
-                reply._notify(reply._completion)
+                reply._notify(reply._failure if failed and reply._failure else reply._completion)
                 del reply
 
     def is_speaking(self) -> bool:

@@ -32,7 +32,13 @@ def collect(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.chdir(ROOT)
 
-    def run(with_data):
+    def run(with_data, with_detector=True):
+        def data_files(name, includes=None):
+            asset = "assets/silero_vad.onnx"
+            if name == "faster_whisper" and with_detector and (not includes or asset in includes):
+                return [(str(tmp_path / asset), "faster_whisper/assets")]
+            return []
+        hooks.collect_data_files = data_files
         package = tmp_path / "piper"
         package.mkdir()
         if with_data:
@@ -75,3 +81,13 @@ def test_installs_stay_on_piper_releases_that_keep_their_data_in_the_piper_packa
     piper = Requirement(next(line for line in lines if re.match(r"piper-tts\b", line)))
     assert piper.specifier.contains("1.8.0")
     assert not piper.specifier.contains("1.9.0")
+
+
+def test_bundle_keeps_silero_in_its_own_package(collect, tmp_path):
+    datas, _ = collect(with_data=True)
+    assert (str(tmp_path / "assets/silero_vad.onnx"), "faster_whisper/assets") in datas
+
+
+def test_build_refuses_to_omit_silero(collect):
+    with pytest.raises(SystemExit, match="Silero"):
+        collect(with_data=True, with_detector=False)

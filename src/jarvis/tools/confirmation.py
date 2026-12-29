@@ -88,6 +88,7 @@ class PendingConfirmation:
     dialog_handle: Any = None
     dialog_hwnd: int = 0
     preview_shown_at: float = 0.0
+    spoken_at: float = 0.0
     expiry_timer: Any = None
     # An outcome has been reported to the store's observers (once per request).
     notified: bool = False
@@ -726,6 +727,20 @@ class ConfirmationStore:
         return (pending.request.tier == SafetyTier.CONFIRM_VOICE
                 and (pending.request.preview is None or (pending.preview_shown_at > 0 and current_request() is None)))
 
+    def voice_question_finished(self, flag: threading.Event, played: bool) -> None:
+        """Only this question's own playback can enable a spoken answer."""
+        with self._lock:
+            pending = self._pending
+            if (pending is None or pending.execution_context.get("cancel_event") is not flag
+                    or pending.request.tier != SafetyTier.CONFIRM_VOICE or pending.request.preview is not None
+                    or pending.request.tool_name == "autopilotAction"):
+                return
+            if played:
+                pending.spoken_at = time.time()
+            else:
+                self._drop_locked()
+                debug_log("Unheard voice confirmation discarded", "safety")
+
     # -- voice -------------------------------------------------------------
 
     def handle_voice_response(self, transcript: str, language: Optional[str] = "en", *,
@@ -740,6 +755,13 @@ class ConfirmationStore:
                 return VoiceResponseStatus.EXPIRED
 
             autopilot = pending.request.tool_name == "autopilotAction"
+            if not autopilot and pending.request.preview is None and started_at is not None:
+                context = pending.execution_context
+                spoken = context.get("origin") == ORIGIN_VOICE and context.get("cancel_event") is not None
+                threshold = pending.spoken_at if spoken else pending.request.created_at
+                if not threshold or started_at <= threshold:
+                    debug_log("Speech predates confirmation, ignoring", "safety")
+                    return VoiceResponseStatus.UNRELATED
             if autopilot:
                 from .request_scope import request_origin
                 origin = request_origin() or ORIGIN_VOICE

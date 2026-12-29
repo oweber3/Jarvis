@@ -345,7 +345,7 @@ def test_voice_approval_schedules_execution_instead_of_running_inline(voice_tool
     assert _call("voiceTool").success is False
 
     started = time.monotonic()
-    handled = listener._handle_pending_confirmation("yes", 1.0, 2.0)
+    handled = listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1)
     elapsed = time.monotonic() - started
 
     assert handled is True and elapsed < 1.0
@@ -364,7 +364,7 @@ def test_listener_keeps_processing_while_the_confirmed_tool_runs(voice_tool, res
     voice_tool.release.clear()
     listener = _listener()
     _call("voiceTool")
-    listener._handle_pending_confirmation("yes", 1.0, 2.0)
+    listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1)
     assert voice_tool.started.wait(2)
 
     # Further speech is handled immediately and the query lock is free.
@@ -378,8 +378,9 @@ def test_double_affirmative_executes_once(voice_tool, results):
     listener = _listener()
     _call("voiceTool")
 
-    first = listener._handle_pending_confirmation("yes", 1.0, 2.0)
-    second = listener._handle_pending_confirmation("yes", 2.0, 3.0)
+    asked = get_confirmation_store().get_pending().request.created_at
+    first = listener._handle_pending_confirmation("yes", asked + 1, asked + 2)
+    second = listener._handle_pending_confirmation("yes", asked + 2, asked + 3)
 
     assert first is True and second is False
     assert results.event.wait(5)
@@ -415,7 +416,7 @@ def test_unclaimable_confirmation_reports_instead_of_executing(voice_tool, resul
     _call("voiceTool")
     get_confirmation_store()._pending.expires_at = time.time() - 1
 
-    assert listener._handle_pending_confirmation("yes", 1.0, 2.0) is False
+    assert listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1) is False
     assert voice_tool.runs == []
 
 

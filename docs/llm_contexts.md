@@ -18,7 +18,7 @@ Every distinct LLM call in Jarvis, what feeds it, what consumes it, and how it i
 
 ### Early voice preparation for #0b, #0c, #0d and #1
 
-By default #2 finishes before the listener starts the reply engine or acquires the shared query lock. Only an opted-in cloud reply for one literal leading wake request from the PC can overlap #2. Playback, ongoing collection, further speech, Stop, a fast match, an unverified owner when verification is enabled, and shared speakers exclude it. Local inference waits for dispatch so the judge keeps the server. By default no candidate data goes to a reply provider. With `early_cloud_requests` explicitly true, #0b, #0c or #0d can receive the redacted candidate and permitted context during #2, except an API on the judge's host and port. The same deadline covers approval and tool execution. Tools, confirmations and delivery wait for dispatch. A negative verdict discards the early attempt and keeps the normal wake-word fallback. Continued speech, mode changes, failed judgement and even case or punctuation differences also discard the early attempt. The first version may already have reached the provider and used allowance or incurred charges, even on Stop. A replacement uses ordinary dispatch and may be billed separately.
+By default #2 finishes or reaches its listener deadline before the listener starts the reply engine or acquires the shared query lock. Only an opted-in cloud reply for one literal leading wake request from the PC can overlap #2. Playback, ongoing collection, further speech, Stop, a fast match, an unverified owner when verification is enabled, and shared speakers exclude it. Local inference waits for dispatch so the judge keeps the server. By default no candidate data goes to a reply provider. With `early_cloud_requests` explicitly true, #0b, #0c or #0d can receive the redacted candidate and permitted context during #2, except an API on the judge's host and port. The same deadline covers approval and tool execution. Tools, confirmations and delivery wait for dispatch. A negative verdict discards the early attempt and keeps the normal wake-word fallback. Continued speech, mode changes, a failed verdict and even case or punctuation differences discard the early attempt. At the listener deadline the wake fallback keeps the original literal request's case and reuses an exact match in the same mode. The first version may already have reached the provider and used allowance or incurred charges, even on Stop. A replacement uses ordinary dispatch and may be billed separately.
 
 ### PC speech from #0b, #0c and #1
 
@@ -111,7 +111,7 @@ The model supplies a topic (up to 200 characters) and optional inclusive dates. 
   - State flags (wake_word_mode, hot_window_mode, during_tts)
 - **System prompt**: `SYSTEM_PROMPT_TEMPLATE` at [intent_judge.py:135](src/jarvis/listening/intent_judge.py:135). Teaches query extraction, echo detection, stop commands, pronoun/topic disambiguation, imperative re-addressing, declaratives to the wake word.
 - **Output**: strict JSON `IntentJudgment{directed, query, stop, confidence, reasoning}` ([intent_judge.py:94](src/jarvis/listening/intent_judge.py:94)). Booleans are read strictly (a quoted `"false"` is false) and a `null` query is empty. Consumed by the listening state machine, which applies the wake-word fallback even on a negative verdict, collects accepted queries until the pause after speech (`voice_collect_seconds`) and dispatches or releases a matching prepared reply. When `content` is empty **or truncated mid-JSON** (reasoning models count thinking tokens against the generation cap), the judge also recovers the JSON answer from `reasoning_content` — reasoning models typically end their thinking with the full structured answer.
-- **Limits**: `intent_judge_timeout_sec` (6s). Backend-owned `llm_num_ctx` (default 8192). `max_tokens: 1500` is the generation cap. The Ollama backend supplies context size and residency (`llm_keep_alive`, default `30m`; `1m` in low-power mode); the judge supplies only generation settings.
+- **Limits**: `intent_judge_timeout_sec` (6s). The listener waits at most 350 ms for a literal leading wake name with a request outside playback, Stop phrases, follow-up windows and Autopilot. At expiry the listener cancels the call and applies the ordinary wake fallback. A still busy judge cannot queue another inference. The PC voice reply budget is 90 s locally or the bridge limit plus two seconds, including queueing, until speech is submitted. Backend-owned `llm_num_ctx` (default 8192). `max_tokens: 1500` is the generation cap. The Ollama backend supplies context size and residency (`llm_keep_alive`, default `30m`; `1m` in low-power mode); the judge supplies only generation settings.
 
 ## 3. Memory Enrichment Extractor
 
@@ -395,7 +395,11 @@ user input
 6. Consider single-model deployments: the FAST tier prefers a small dedicated model while the planner tracks `llm_chat_model`; loading a second model hurts cold-start latency on small hardware. (On an OpenAI-compatible chat provider an unset `fast_model` already resolves to the chat model, so every context rides the one served model.)
 7. Narrow `llm_thinking_enabled` to router/planner only, not every context.
 
-## 21. Model warm-up probe (OpenAI-compatible path)
+## 21. Model warm-up probe
+
+Local mode shares a 60 s startup budget for the parallel probes. Cloud modes skip the chat role and allow the probes up to 250 ms after Whisper loads. In local Ollama mode a bare wake after 30 minutes of voice inactivity can start one background chat probe with `llm_routing_timeout_sec` while the user speaks. Low-power mode skips it. It sends no transcript.
+
+### OpenAI-compatible path
 
 - **Source**: `src/jarvis/llm/openai_compatible.py` — `warm_up()` (Phase 2)
 - **Trigger**: once per model (chat, judge, router) at listener startup, with the chat model only in local reply mode, run in parallel daemon threads; the embed model takes a separate path via `backend.embed()` (see Notes)

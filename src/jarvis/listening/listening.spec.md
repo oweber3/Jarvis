@@ -21,9 +21,14 @@ Frames always span the configured 10, 20 or
 callback blocks are retained until a complete frame is available and discarded
 on audio-state resets. WebRTC VAD receives a 16 kHz mono PCM copy, including when
 the hardware captures at 44.1 or 48 kHz. Utterances retain native-rate samples
-until resampling for Whisper, preserving their duration.
+until resampling for Whisper and speaker checks. Both receive 16 kHz mono
+even when the configured rate matches a higher hardware rate.
 
-With speech detection enabled, WebRTC processes every frame. Selecting
+With speech detection enabled, WebRTC processes every frame. The default
+`auto` checks and loads the included Silero model locally in the background.
+A missing, unverified or unusable model triggers a warning in Logs and a tray
+notice when Logs is hidden. Automatic also checks for a stable addressed
+request over continuing background speech (see `turn_end.spec.md`). Selecting
 `silero` starts a background check and, if needed, a verified download at
 startup. Each listener feeds its own Silero stream the same 16 kHz PCM in
 order. WebRTC decides while Silero loads, on any unavailable frame and for
@@ -93,7 +98,7 @@ hot-window checks) uses capture time rather than the time the listener got to
 it. A collection does not complete while more than about 100 ms of captured
 audio is waiting, so speech said while the judge decided joins the request.
 
-Audio-frame processing is limited to VAD and utterance assembly. Completed
+Audio-frame processing handles VAD, utterance assembly and scheduling of stable speech checks. Completed
 utterances are enqueued for a single FIFO Whisper worker. Transcription results
 return to the listener loop in order, where transcript storage and intent
 processing remain serialised. A transcription job that fails costs only that
@@ -209,7 +214,7 @@ Wake word detection operates on the rolling transcript buffer. When Whisper prod
 
 ### 3. Context-Aware Intent Judge
 
-One worker runs one cancellable judgement at a time. The listener keeps processing audio and holds up to eight later transcripts in speech order. It warns and drops excess transcripts. Only the listener applies verdicts and resumes collection, including speech heard during judgement. A spoken Stop during playback or an addressed Stop bypasses this queue. Stop, the manual toggle, dictation and shutdown cancel pending judgement and discard queued speech and late verdicts.
+One worker runs one cancellable judgement at a time. A literal leading wake name or alias with a request gets up to 350 ms of the configured intent deadline, except during playback, a follow-up window, a Stop phrase or an Autopilot session. At the deadline the listener cancels the call, ignores late results and applies the usual unavailable-judge rules. A call that ignores cancellation holds the one worker slot until it returns. Subsequent speech uses the same fallback without queuing a second call. The listener keeps processing audio and holds up to eight later transcripts in speech order. It warns and drops excess transcripts. Only the listener applies verdicts and resumes collection, including speech heard during judgement. A spoken Stop during playback or an addressed Stop bypasses this queue. Stop, the manual toggle, dictation and shutdown cancel pending judgement and discard queued speech and late verdicts.
 
 The console and desktop log window show one `📝 Heard:` line per non-empty current transcript, before judgement, including speech held in the queue. It marks the start of a voice turn for issue-report filtering. Console feedback includes echo and marginal-confidence previews, the intent decision or unavailability reason, and the collected query. Private hints suppress marginal-confidence previews. Debug logs omit transcripts, queries and judge reasoning.
 
@@ -224,7 +229,7 @@ The intent judge receives full context and makes intelligent decisions:
 
 **Fast-command bypass:** The judge is the decision-maker for every finalised utterance that is not a confident fast command. Before the judge runs, an utterance with an engagement signal (wake word, or hot window after the early echo check) has its text after the wake word passed to the fast-command matcher (`src/jarvis/fastpath/`, see `reply.spec.md`). A whole-utterance, high-confidence match skips both the intent judge and the collection window and is dispatched immediately through `_dispatch_query`, which keeps the face state, TTS and hot-window behaviour identical to any other query. Ambiguous, compound or low-confidence commands return no match and continue unchanged into the judge and the collection window. Echo rejection and stop-command handling always run before the matcher.
 
-Pending confirmations precede matching, but only a wake-word utterance or hot-window speech can answer one; background speech is ignored and leaves the request pending until it expires. Collection fragments and transcripts captured during TTS retain the judge path. A bypass marks the current transcript segment processed, cancels pending hot-window activation and closes an open hot window (leaving the face to dispatch) before normal dispatch. Unsupported detected languages, disabled routing and an unready app catalogue fall through; matcher discovery never blocks the listener.
+A PC voice question requires fresh speech after playback finishes (see `reply/reply.spec.md`). Pending confirmations precede matching, but only a wake-word utterance or hot-window speech can answer one; background speech is ignored and leaves the request pending until it expires. Collection fragments and transcripts captured during TTS retain the judge path. A bypass marks the current transcript segment processed, cancels pending hot-window activation and closes an open hot window (leaving the face to dispatch) before normal dispatch. Unsupported detected languages, disabled routing and an unready app catalogue fall through; matcher discovery never blocks the listener.
 
 ### Collection Window
 
@@ -247,9 +252,27 @@ An accepted utterance starts a collection: the extracted query is held while the
 
 **Model residency (`keep_alive`):** The Ollama backend applies 30 minutes of residency to every inference request, including intent judgement and warmup. With `cfg.low_power_mode` enabled, residency is 1 minute. The backend also applies one stable `llm_num_ctx` context window (default 8192) across warmup and live requests. Call sites supply generation settings only.
 
+## Waiting for the first sound
+
+After 2.5 s from the last voiced frame, an engaged listener shows the stage
+in Logs or a tray notice. It can be waiting for speech to end, the local
+judge, a previous query, the reply provider or the voice. Only fixed codes
+cross the desktop pipe. A reply still waiting after seven seconds can say
+the stage once when the voice is ready and the user is quiet. This message
+uses echo tracking and the request's Stop signal. It opens no follow-up
+window and adds nothing to the conversation.
+
+The voice worker has 90 s from dispatch in local mode or the configured
+bridge timeout plus two seconds in a cloud mode, including queue time.
+Handing the reply to the voice starts a 15 s limit to first audio.
+Stop and first audio retire the wait. Expiry stops that request, reports
+the failure and cautions against repeating an action. If the speaker
+itself fails, Logs or the tray explains what to check. Only successful
+playback can open a follow-up window. See the [PC voice timings](../../../docs/VOICE_LATENCY.md).
+
 ## Startup & Model Warmup
 
-Before the listener announces "Listening!", it pre-loads every model the first engagement will need. All warmup output is grouped under a single `🔥 Warming up models...` header with indented child status lines, e.g.
+Before the listener announces "Listening!", it starts preparing the models for the active mode. CPU Whisper uses up to eight physical cores, limited by the available logical processors. All warmup output is grouped under a single `🔥 Warming up models...` header with indented child status lines, e.g.
 
 ```
   🔥 Warming up models...
@@ -281,7 +304,7 @@ On small models, a caveat line is appended above a more involved example to set 
 
 **Low-power mode:** When `cfg.low_power_mode` is true, the listener skips chat and intent-judge warmup threads and prints `🌱 Low power mode: LLM warmup skipped`. Whisper still warms because speech recognition needs to be ready before the listener can accept input. The first LLM-backed engagement after startup or idle loads models on demand.
 
-**Concurrency:** LLM warmups run in daemon threads started before Whisper loads, so they overlap with Whisper initialisation. After Whisper finishes, the listener joins the warmup threads with a **single 60 s budget** shared across them all. Each inference probe uses `llm_routing_timeout_sec`, independently of the tool-execution timeout. If the budget is exhausted, the listener continues (with a `⏳ Some models still warming — continuing anyway` notice) and the first engagement pays the cold-load cost on demand.
+**Concurrency:** LLM warmups run in daemon threads started before Whisper loads, so they overlap with Whisper initialisation. Local mode shares a 60 s budget from the start of warmup. Cloud modes allow up to 250 ms in total after Whisper finishes. A bare wake after 30 minutes without a voice dispatch or warmup also starts a local Ollama chat probe in the background outside low-power mode. Each inference probe uses `llm_routing_timeout_sec`, independently of the tool-execution timeout. If the budget is exhausted, the listener continues (with a `⏳ Some models still warming — continuing anyway` notice) and the first engagement pays the cold-load cost on demand.
 
 **The voice loads alongside Whisper:** the daemon starts the listener before the voice (`output/tts.spec.md`). The listener records when its microphone permission check begins (`microphone_check_started_at()`) and reports when the check is over (`wait_until_microphone_checked()`), which is also reported on every path that ends start-up before the check (no audio system, no microphone, a missing named input, access denied). Until then no other thread loads DLLs: a load racing the check can deadlock on the Windows loader lock. The daemon then loads the voice on its own (starting) thread while Whisper loads on the listener's. It waits while the listener is alive, at most 6 s from the moment the check began (just above the check's own 5 s timeout, so a slow device listing before the check never shortens it) and at most 30 s in all. Because the two loads overlap, the voice's start-up lines (`🔊 Kokoro voice ready …`, `✓ TTS engine started`) can appear among the warm-up lines.
 
@@ -577,7 +600,7 @@ listener filters and logs rejected segments without notifying any consumer.
 | `whisper_hint_words` | [] | Additional names and phrases, one per entry. |
 | `whisper_language` | empty | Optional Whisper language code for commands. Empty enables automatic detection. |
 | `whisper_min_confidence` | 0.3 | Minimum `avg_logprob`-derived confidence score for a transcribed segment. Segments below this are discarded before the intent judge sees them. |
-| `speech_detector` | `webrtc` | `webrtc` or `silero` while `vad_enabled` is on. |
+| `speech_detector` | `auto` | Included offline Silero with WebRTC fallback, explicit `webrtc` or explicit `silero` while `vad_enabled` is on. |
 | `endpoint_silence_ms` | 600 | VAD silence that ends an utterance and queues it for Whisper. The end of speech (last voiced frame) anchors the collection pause and the per-turn latency marks. |
 | `voice_collect_seconds` | 1.0 | Silence after the end of speech before a collected query is dispatched. Never elapses while the user is speaking or an utterance awaits transcription. |
 | `voice_wake_wait_seconds` | 4.5 | Silence allowed after a bare wake word while waiting for the request itself. |

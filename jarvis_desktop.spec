@@ -43,6 +43,12 @@ datas = [
     (str(src_path / 'jarvis' / 'remote' / 'static'), 'jarvis/remote/static'),
 ]
 
+# The offline speech detector is part of the pinned faster-whisper distribution.
+silero_data = collect_data_files('faster_whisper', includes=['assets/silero_vad.onnx'])
+if not silero_data:
+    raise SystemExit("Missing faster-whisper Silero model for offline speech detection")
+datas += silero_data
+
 # Collect Piper TTS data files. Without espeak-ng-data Piper's native code ends the whole
 # process at the first spoken sentence, so a build that lacks it must not be made.
 try:

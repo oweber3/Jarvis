@@ -59,7 +59,7 @@ Every response that qualifies under "Which responses are spoken early" is scrubb
 
 A reply is one `Utterance` with one place in the queue. It is shown on the console and stored once, when the model has finished, with the same private-turn rules as any reply. The wording shown is the wording spoken, apart from speech preprocessing.
 
-The first sentence opens the reply for the listener exactly as a whole reply does: the engagement ends, the echo detector starts tracking and the face speaks at the first audio. Each further sentence is added to the echo detector's text. The hot window opens after the last sentence has played, or at once if the voice fails. The turn's latency line carries a `first text` mark beside `TTS requested` and first audio.
+The first sentence opens the reply for the listener exactly as a whole reply does: the engagement ends, the echo detector starts tracking and the face speaks at the first audio. Each further sentence is added to the echo detector's text. The hot window opens after the last sentence plays successfully. Failed playback leaves it closed and reports a speaker problem. The turn's latency line carries a `first text` mark beside `TTS requested` and first audio.
 
 A held reply is spoken after the engine returns, outside the shared query lock.
 

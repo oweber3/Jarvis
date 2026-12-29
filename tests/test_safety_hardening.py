@@ -115,7 +115,7 @@ def test_background_speech_cannot_authorise(mock_home, utterance):
     victim = _pending_delete(mock_home)
     listener = _listener(hot_window=False)
 
-    handled = listener._handle_pending_confirmation(utterance, 10.0, 11.0)
+    handled = listener._handle_pending_confirmation(utterance, time.time() + .5, time.time() + 1)
 
     assert handled is False
     assert victim.exists()
@@ -128,7 +128,7 @@ def test_background_no_neither_executes_nor_cancels(mock_home):
     victim = _pending_delete(mock_home)
     listener = _listener(hot_window=False)
 
-    assert listener._handle_pending_confirmation("no", 10.0, 11.0) is False
+    assert listener._handle_pending_confirmation("no", time.time() + .5, time.time() + 1) is False
     assert victim.exists()
     assert get_confirmation_store().has_pending()
 
@@ -137,7 +137,7 @@ def test_hot_window_reply_after_jarvis_asks_authorises(mock_home):
     victim = _pending_delete(mock_home)
     listener = _listener(hot_window=True)
 
-    assert listener._handle_pending_confirmation("yes", 10.0, 11.0) is True
+    assert listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1) is True
 
     assert _wait_until(lambda: not victim.exists())
     assert not get_confirmation_store().has_pending()
@@ -147,7 +147,7 @@ def test_wake_word_reply_authorises_without_hot_window(mock_home):
     victim = _pending_delete(mock_home)
     listener = _listener(hot_window=False, wake=True)
 
-    assert listener._handle_pending_confirmation("jarvis, yes", 10.0, 11.0) is True
+    assert listener._handle_pending_confirmation("jarvis, yes", time.time() + .5, time.time() + 1) is True
     assert _wait_until(lambda: not victim.exists())
 
 
@@ -156,7 +156,7 @@ def test_negative_confirmation_cancels(mock_home, hot, wake, text):
     victim = _pending_delete(mock_home)
     listener = _listener(hot_window=hot, wake=wake)
 
-    assert listener._handle_pending_confirmation(text, 10.0, 11.0) is True
+    assert listener._handle_pending_confirmation(text, time.time() + .5, time.time() + 1) is True
 
     assert victim.exists()
     assert not get_confirmation_store().has_pending()
@@ -169,7 +169,7 @@ def test_expired_confirmation_does_not_execute(mock_home):
     store._pending.expires_at = time.time() - 1
     listener = _listener(hot_window=True)
 
-    assert listener._handle_pending_confirmation("yes", 10.0, 11.0) is False
+    assert listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1) is False
     assert victim.exists()
 
 

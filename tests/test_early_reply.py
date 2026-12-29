@@ -397,3 +397,12 @@ def test_manual_toggle_closes_the_window_even_during_judgement(voice, window, mo
     assert not voice.state_manager.is_hot_window_active()
     assert not voice.state_manager.is_collecting()
     assert not dispatched
+
+
+@pytest.mark.parametrize("query", [QUERY, QUERY.title()])
+def test_listener_deadline_reuses_an_identical_opted_in_request(voice, cloud, query):
+    voice.cfg.early_cloud_requests = True
+    ask(voice, "Jarvis, " + query)
+    until(voice, lambda: voice.tts.speak.called, 2)
+    assert [model.request["utterance"] for model in cloud.models] == [query]
+    assert voice.tts.speak.call_args.args[0] == ANSWER

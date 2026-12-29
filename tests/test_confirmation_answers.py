@@ -147,7 +147,7 @@ def test_spoken_cancellation_never_runs_the_held_action(held_tool, results, answ
     listener = _listener()
     _hold(held_tool)
 
-    listener._handle_pending_confirmation(answer.lower(), 1.0, 2.0)
+    listener._handle_pending_confirmation(answer.lower(), time.time() + .5, time.time() + 1)
     time.sleep(0.2)  # an approval would run on a worker thread
 
     assert held_tool.runs == []
@@ -159,7 +159,7 @@ def test_spoken_cancellation_is_reported_as_cancelled(held_tool, results, answer
     listener = _listener()
     _hold(held_tool)
 
-    handled = listener._handle_pending_confirmation(answer.lower(), 1.0, 2.0)
+    handled = listener._handle_pending_confirmation(answer.lower(), time.time() + .5, time.time() + 1)
 
     assert handled is True
     assert listener.tts.speak.call_args[0][0] == "Action cancelled."
@@ -170,7 +170,7 @@ def test_unclear_answer_is_not_approval(held_tool, results, answer):
     listener = _listener()
     _hold(held_tool)
 
-    listener._handle_pending_confirmation(answer.lower(), 1.0, 2.0)
+    listener._handle_pending_confirmation(answer.lower(), time.time() + .5, time.time() + 1)
     time.sleep(0.2)
 
     assert held_tool.runs == []
@@ -183,7 +183,7 @@ def test_spoken_approval_runs_the_held_action_once(held_tool, results, answer):
     listener = _listener()
     _hold(held_tool, "report.pdf")
 
-    assert listener._handle_pending_confirmation(answer.lower(), 1.0, 2.0) is True
+    assert listener._handle_pending_confirmation(answer.lower(), time.time() + .5, time.time() + 1) is True
     assert results.event.wait(5)
 
     assert held_tool.runs == ["report.pdf"]
@@ -206,7 +206,7 @@ def test_listener_answers_in_the_language_whisper_detected(held_tool, results):
     listener = _listener(language="xx")
     _hold(held_tool)
 
-    listener._handle_pending_confirmation("yes", 1.0, 2.0)
+    listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1)
     time.sleep(0.2)
 
     assert held_tool.runs == []

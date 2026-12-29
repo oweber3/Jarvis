@@ -1164,6 +1164,13 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     # A pending question is the owner's: a "yes" or anything else heard by a shared speaker leaves it alone.
     if policy is None and not may_confirm and _conf_store.has_pending_voice():
         debug_log("pending confirmation left alone: speech engaged only by the Autopilot session", "safety")
+    elif policy is None and origin == "voice" and current_cancel() is not None:
+        # The live listener checks capture time. A queued or rewritten answer has no such evidence.
+        if _conf_store.has_pending_voice():
+            from ..tools.confirmation import match_voice_response
+            if match_voice_response(redacted, language or "en") != VoiceResponseStatus.UNRELATED:
+                return _deliver_reply("That cannot answer the pending question.", redacted, cfg, tts,
+                                      dialogue_memory, quiet)
     elif policy is None and _conf_store.has_pending_voice():
         wait_for_approval()
         _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en",
