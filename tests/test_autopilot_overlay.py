@@ -37,6 +37,48 @@ class TestLookAndAccessibility:
         for name, fg, bg in pairs:
             assert contrast_ratio(fg, bg) >= 4.5, f"{name} contrast below 4.5:1"
 
+    def test_control_colours_meet_wcag_aa_contrast(self):
+        from desktop_app.autopilot_overlay import (
+            CONTROL_LABEL_BORDER_COLOUR,
+            CONTROL_LEVEL_TEXT_COLOUR,
+            LABEL_BG_COLOUR,
+            LABEL_TEXT_COLOUR,
+            PHASE_TEXT_COLOUR,
+            STOP_BG_COLOUR,
+            STOP_HOVER_COLOUR,
+            STOP_TEXT_COLOUR,
+            SURFACE_COLOUR,
+            contrast_ratio,
+        )
+
+        pairs = [
+            ("control_level", CONTROL_LEVEL_TEXT_COLOUR, SURFACE_COLOUR),
+            ("control_phase", PHASE_TEXT_COLOUR, SURFACE_COLOUR),
+            ("control_stop", STOP_TEXT_COLOUR, STOP_BG_COLOUR),
+            ("control_stop_hover", STOP_TEXT_COLOUR, STOP_HOVER_COLOUR),
+            ("control_label", LABEL_TEXT_COLOUR, LABEL_BG_COLOUR),
+            ("control_label_border", CONTROL_LABEL_BORDER_COLOUR, LABEL_BG_COLOUR),
+        ]
+        for name, fg, bg in pairs:
+            assert contrast_ratio(fg, bg) >= 4.5, f"{name} contrast below 4.5:1"
+
+    def test_control_border_hue_is_distinct_from_guide_and_wake_effect(self):
+        from PyQt6.QtGui import QColor
+
+        from desktop_app.autopilot_overlay import BORDER_COLOUR, CONTROL_BORDER_COLOUR
+        from desktop_app.orb_widget import OrbState, state_colours
+
+        def hue_diff(hex_a: str, hex_b: str) -> int:
+            ha, hb = QColor(hex_a).hsvHue(), QColor(hex_b).hsvHue()
+            return min(abs(ha - hb), 360 - abs(ha - hb))
+
+        assert hue_diff(CONTROL_BORDER_COLOUR, BORDER_COLOUR) >= 30
+        for state in (OrbState.LISTENING, OrbState.THINKING, OrbState.SPEAKING):
+            for wake_hex in state_colours(state):
+                assert hue_diff(CONTROL_BORDER_COLOUR, wake_hex) >= 90, (
+                    f"control border too close to wake hue ({state})"
+                )
+
     def test_border_hue_is_clearly_distinct_from_wake_effect(self):
         from PyQt6.QtGui import QColor
 
@@ -153,6 +195,36 @@ class TestMixedDPIConversion:
         from desktop_app.autopilot_overlay import physical_to_logical
 
         assert physical_to_logical((0, 0, 100, 100), []) is None
+
+    def test_physical_point_to_logical_across_mixed_dpi_monitors(self):
+        from desktop_app.autopilot_overlay import physical_point_to_logical
+
+        screens = self._screens()
+        # Primary 100%
+        screen, pt = physical_point_to_logical(100, 200, screens)
+        assert screen is screens[0]
+        assert pt == pytest.approx((100.0, 200.0))
+
+        # Negative origin 150%
+        screen, pt = physical_point_to_logical(-1380, 150, screens)
+        assert screen is screens[1]
+        assert pt == pytest.approx((-920.0, 100.0))
+
+        # Stacked 200%
+        screen, pt = physical_point_to_logical(400, -1960, screens)
+        assert screen is screens[2]
+        assert pt == pytest.approx((200.0, -980.0))
+
+        # Right 150%: physical x=1920 -> logical x=1920 (NOT 1920/1.5=1280)
+        screen, pt = physical_point_to_logical(1920, 300, screens)
+        assert screen is screens[3]
+        assert pt == pytest.approx((1920.0, 200.0))
+
+        # Out of bounds picks nearest screen
+        screen, _ = physical_point_to_logical(-3500, 200, screens)
+        assert screen is screens[1]
+
+        assert physical_point_to_logical(0, 0, []) is None
 
     def test_match_screens_uses_native_monitor_physical_rects_by_device_name(self):
         from desktop_app.autopilot_overlay import match_screens
@@ -320,6 +392,118 @@ class TestGuideModel:
         assert model.glow == 1.0
 
 
+# ---------------------------------------------------------------- cursor model
+
+
+class TestCursorModel:
+    def test_first_event_snaps_without_gliding_from_origin(self):
+        from desktop_app.autopilot_overlay import CursorModel
+
+        model = CursorModel(animations_enabled=True)
+        model.move_to(500.0, 300.0, "move")
+        assert model.visible
+        assert model.x == pytest.approx(500.0)
+        assert model.y == pytest.approx(300.0)
+        assert model.opacity == pytest.approx(1.0)
+        assert not model.moving
+        assert not model.needs_frame_timer
+
+    def test_move_glides_with_ease_out_in_about_120ms(self):
+        from desktop_app.autopilot_overlay import CURSOR_GLIDE_S, CursorModel
+
+        model = CursorModel(animations_enabled=True)
+        model.move_to(0.0, 0.0, "move")
+        model.move_to(100.0, 0.0, "move")
+        assert model.moving
+        assert model.needs_frame_timer
+
+        model.step(CURSOR_GLIDE_S / 2.0)
+        mid_x = model.x
+        assert mid_x > 50.0  # ease-out covers more than half distance in first half of duration
+        assert mid_x < 100.0
+
+        model.step(CURSOR_GLIDE_S / 2.0 + 0.01)
+        assert model.x == pytest.approx(100.0)
+        assert not model.moving
+        assert not model.needs_frame_timer
+
+    def test_burst_replaces_target_from_current_position_without_queueing(self):
+        from desktop_app.autopilot_overlay import CURSOR_GLIDE_S, CursorModel
+
+        model = CursorModel(animations_enabled=True)
+        model.move_to(0.0, 0.0, "move")
+        model.move_to(100.0, 0.0, "move")
+        model.step(CURSOR_GLIDE_S / 2.0)
+        interrupted_x = model.x
+
+        # Rapidly overwrite targets; only the newest target should win.
+        model.move_to(200.0, 0.0, "move")
+        model.move_to(40.0, 80.0, "move")
+        assert model.x == pytest.approx(interrupted_x)
+        for _ in range(int((CURSOR_GLIDE_S + 0.05) * 60)):
+            model.step(1.0 / 60.0)
+        assert model.x == pytest.approx(40.0)
+        assert model.y == pytest.approx(80.0)
+        assert not model.moving
+
+    def test_click_ripples_once_then_stops_frame_timer(self):
+        from desktop_app.autopilot_overlay import CURSOR_RIPPLE_S, CursorModel
+
+        model = CursorModel(animations_enabled=True)
+        model.move_to(100.0, 100.0, "click")
+        assert model.rippling
+        assert model.needs_frame_timer
+        assert 0.0 <= model.ripple_progress < 1.0
+
+        for _ in range(int((CURSOR_RIPPLE_S / 2.0) * 60)):
+            model.step(1.0 / 60.0)
+        assert model.rippling
+        assert 0.0 < model.ripple_progress < 1.0
+
+        for _ in range(int((CURSOR_RIPPLE_S / 2.0 + 0.05) * 60)):
+            model.step(1.0 / 60.0)
+        assert not model.rippling
+        assert not model.needs_frame_timer
+
+    def test_fade_starts_after_idle_and_hides_at_zero(self):
+        from desktop_app.autopilot_overlay import CURSOR_FADE_S, CURSOR_IDLE_S, CursorModel
+
+        model = CursorModel(animations_enabled=True)
+        model.move_to(100.0, 100.0, "move")
+        assert model.visible
+        assert not model.needs_frame_timer
+
+        model.begin_fade()
+        assert model.fading
+        assert model.needs_frame_timer
+
+        for _ in range(int((CURSOR_FADE_S / 2.0) * 60)):
+            model.step(1.0 / 60.0)
+        assert 0.0 < model.opacity < 1.0
+
+        for _ in range(int((CURSOR_FADE_S / 2.0 + 0.05) * 60)):
+            model.step(1.0 / 60.0)
+        assert not model.visible
+        assert model.opacity == 0.0
+        assert not model.needs_frame_timer
+        assert CURSOR_IDLE_S == pytest.approx(1.5)
+
+    def test_animations_disabled_jumps_straight_and_never_needs_frame_timer(self):
+        from desktop_app.autopilot_overlay import CursorModel
+
+        model = CursorModel(animations_enabled=False)
+        model.move_to(0.0, 0.0, "move")
+        model.move_to(300.0, 200.0, "click")
+        assert model.x == pytest.approx(300.0)
+        assert model.y == pytest.approx(200.0)
+        assert not model.moving
+        assert not model.rippling
+        assert not model.needs_frame_timer
+        model.begin_fade()
+        assert not model.visible
+        assert not model.needs_frame_timer
+
+
 # ------------------------------------------------------------------ controller
 
 
@@ -371,14 +555,18 @@ class TestAutopilotOverlayController:
         overlay, emitted = self._make(qapp, monkeypatch)
         assert overlay.session() is None
         assert not overlay._frame_timer.isActive()
+        assert not overlay._cursor_timer.isActive()
         for bad in [None, "open", {}, {"type": "open", "session": 0, "level": "guide"},
-                    {"type": "open", "session": 1, "level": "control"},
+                    {"type": "open", "session": 1, "level": "invalid"},
+                    {"type": "level", "session": 1, "level": "invalid"},
+                    {"type": "cursor", "session": 1, "x": 10, "y": 10, "action": "spin"},
                     {"type": "phase", "session": 1, "phase": "nope"}]:
             overlay.handle(bad)
         qapp.processEvents()
         assert overlay.session() is None
         assert emitted == []
         assert not overlay._frame_timer.isActive()
+        assert not overlay._cursor_timer.isActive()
         overlay.shutdown()
 
     def test_open_shows_border_on_every_screen_and_pill_and_emits_shown_after_expose(self, qapp, monkeypatch):
@@ -459,12 +647,262 @@ class TestAutopilotOverlayController:
             "looking": "Looking",
             "thinking": "Thinking",
             "showing": "Showing you",
+            "acting": "Working",
+            "paused": "Paused, you have the mouse",
+            "asking": "Waiting for your answer",
         }
         for phase, words in expected.items():
             overlay.handle({"type": "phase", "session": 2, "phase": phase})
             assert overlay._pill_phase_label.text() == words
             assert _contains(_two_screens()[0].available, overlay._pill.geometry().getRect())
         overlay.shutdown()
+
+    def test_open_control_with_brain_updates_pill_disclosure_and_accessible_text(self, qapp, monkeypatch):
+        from PyQt6.QtWidgets import QPushButton
+
+        overlay, emitted = self._make(qapp, monkeypatch)
+        overlay.handle({"type": "open", "session": 20, "level": "control", "brain": "Codex"})
+        qapp.processEvents()
+        assert emitted == [{"type": "shown", "session": 20}]
+        assert overlay._pill_level_label.text() == "Control · Codex"
+        expected_note = "Your screen is sent to Codex while this is on"
+        assert overlay._pill.toolTip() == expected_note
+        assert overlay._pill.accessibleDescription() == expected_note
+        assert overlay._pill_level_label.accessibleDescription() == expected_note
+        assert overlay._pill_level_label.property("level") == "control"
+        stop_btn = overlay._pill.findChild(QPushButton)
+        assert stop_btn.accessibleName() == "Stop Control"
+        assert _contains(_two_screens()[0].available, overlay._pill.geometry().getRect())
+        overlay.shutdown()
+
+    def test_open_with_empty_brain_shows_plain_level_and_no_cloud_disclosure(self, qapp, monkeypatch):
+        overlay, _ = self._make(qapp, monkeypatch)
+        overlay.handle({"type": "open", "session": 21, "level": "control", "brain": ""})
+        qapp.processEvents()
+        assert overlay._pill_level_label.text() == "Control"
+        assert overlay._pill.toolTip() == ""
+        assert overlay._pill.accessibleDescription() == ""
+        overlay.shutdown()
+
+    def test_level_event_switches_live_without_closing_or_re_emitting_shown(self, qapp, monkeypatch):
+        from PyQt6.QtWidgets import QPushButton
+
+        overlay, emitted = self._make(qapp, monkeypatch)
+        overlay.handle({"type": "open", "session": 22, "level": "guide", "brain": "Claude"})
+        qapp.processEvents()
+        assert emitted == [{"type": "shown", "session": 22}]
+        assert overlay._pill_level_label.text() == "Guide · Claude"
+        stop_btn = overlay._pill.findChild(QPushButton)
+        assert stop_btn.accessibleName() == "Stop Guide"
+
+        # Event for another session is ignored.
+        overlay.handle({"type": "level", "session": 99, "level": "control"})
+        assert overlay._pill_level_label.text() == "Guide · Claude"
+
+        overlay.handle({"type": "level", "session": 22, "level": "control"})
+        qapp.processEvents()
+        assert overlay.session() == 22
+        assert emitted == [{"type": "shown", "session": 22}]
+        assert overlay._pill_level_label.text() == "Control · Claude"
+        assert overlay._pill_level_label.property("level") == "control"
+        assert stop_btn.accessibleName() == "Stop Control"
+        assert overlay._pill.toolTip() == "Your screen is sent to Claude while this is on"
+        assert _contains(_two_screens()[0].available, overlay._pill.geometry().getRect())
+
+        overlay.handle({"type": "level", "session": 22, "level": "guide"})
+        assert overlay._pill_level_label.text() == "Guide · Claude"
+        assert overlay._pill_level_label.property("level") == "guide"
+        assert stop_btn.accessibleName() == "Stop Guide"
+        overlay.shutdown()
+
+    def test_pill_stays_inside_narrow_screen_with_long_brain_name(self, qapp, monkeypatch):
+        from desktop_app.autopilot_overlay import ScreenInfo
+
+        narrow = [
+            ScreenInfo(
+                physical=(0, 0, 260, 200),
+                logical=(0, 0, 260, 200),
+                available=(0, 0, 260, 180),
+                scale=1.0,
+                name="NARROW",
+                primary=True,
+            ),
+        ]
+        overlay, _ = self._make(qapp, monkeypatch, screens=narrow)
+        overlay.handle({
+            "type": "open",
+            "session": 23,
+            "level": "control",
+            "brain": "A" * 40,
+        })
+        qapp.processEvents()
+        overlay.handle({"type": "phase", "session": 23, "phase": "asking"})
+        qapp.processEvents()
+        assert _contains(narrow[0].available, overlay._pill.geometry().getRect())
+        overlay.shutdown()
+
+    def test_cursor_window_is_small_click_through_never_focused_and_positions_by_dpi(self, qapp, monkeypatch):
+        from PyQt6.QtCore import Qt
+
+        from desktop_app.autopilot_overlay import CURSOR_HOTSPOT_X, CURSOR_HOTSPOT_Y, CURSOR_WINDOW_SIZE
+
+        overlay, emitted = self._make(qapp, monkeypatch)
+        overlay.handle({"type": "open", "session": 24, "level": "control"})
+        qapp.processEvents()
+        assert emitted == [{"type": "shown", "session": 24}]
+        assert overlay._cursor_window is None
+
+        # Event for another session is ignored.
+        overlay.handle({"type": "cursor", "session": 99, "x": 100, "y": 100, "action": "move"})
+        assert overlay._cursor_window is None
+
+        # Secondary monitor: physical (1100, 300) -> logical (1000, 200).
+        overlay.handle({"type": "cursor", "session": 24, "x": 1100, "y": 300, "action": "move"})
+        qapp.processEvents()
+        cur = overlay._cursor_window
+        assert cur is not None and cur.isVisible()
+        assert cur.width() == CURSOR_WINDOW_SIZE
+        assert cur.height() == CURSOR_WINDOW_SIZE
+        assert cur.width() <= 120
+        assert cur.x() + CURSOR_HOTSPOT_X == 1000
+        assert cur.y() + CURSOR_HOTSPOT_Y == 200
+
+        flags = cur.windowFlags()
+        assert flags & Qt.WindowType.WindowTransparentForInput
+        assert flags & Qt.WindowType.WindowDoesNotAcceptFocus
+        assert flags & Qt.WindowType.WindowStaysOnTopHint
+        assert flags & Qt.WindowType.FramelessWindowHint
+        assert (flags & Qt.WindowType.Tool) == Qt.WindowType.Tool
+        assert cur.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        assert cur.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        assert cur.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+        # Clicking, typing and scrolling all render visibly without losing focus flags.
+        for action in ("move", "click", "type", "scroll"):
+            overlay.handle({"type": "cursor", "session": 24, "x": 1100, "y": 300, "action": action})
+            qapp.processEvents()
+            img = cur.grab().toImage()
+            opaque = sum(
+                1 for x in range(img.width()) for y in range(img.height())
+                if img.pixelColor(x, y).alpha() > 20
+            )
+            assert opaque > 0, f"cursor action {action!r} rendered nothing"
+
+        # Hiding the cursor window does not fail the session (not in _all_exposed check).
+        cur.hide()
+        overlay._check_still_shown()
+        overlay._check_still_shown()
+        assert overlay.session() == 24
+        assert emitted == [{"type": "shown", "session": 24}]
+        overlay.shutdown()
+
+    def test_cursor_failure_does_not_fail_session(self, qapp, monkeypatch):
+        import desktop_app.autopilot_overlay as mod
+
+        overlay, emitted = self._make(qapp, monkeypatch)
+        logs = []
+        monkeypatch.setattr(mod, "debug_log", lambda msg, cat="": logs.append(msg))
+        overlay.handle({"type": "open", "session": 25, "level": "control"})
+        qapp.processEvents()
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("cursor-secret")
+
+        monkeypatch.setattr(mod, "_CursorWindow", boom)
+        overlay.handle({"type": "cursor", "session": 25, "x": 200, "y": 200, "action": "click"})
+        assert overlay.session() == 25
+        assert emitted == [{"type": "shown", "session": 25}]
+        assert overlay._cursor_window is None
+        assert all("cursor-secret" not in m for m in logs)
+        overlay.shutdown()
+
+    def test_cursor_uses_capture_exclusion_and_is_removed_on_close_stop_shutdown_and_screen_change(
+        self, qapp, monkeypatch
+    ):
+        import desktop_app.autopilot_overlay as mod
+        from PyQt6.QtWidgets import QPushButton
+
+        calls = []
+        orig = mod._apply_win32_styles
+        monkeypatch.setattr(mod, "_apply_win32_styles", lambda hwnd, click_through: calls.append((hwnd, click_through)) or orig(hwnd, click_through))
+
+        overlay, _ = self._make(qapp, monkeypatch)
+        overlay.handle({"type": "open", "session": 26, "level": "control"})
+        qapp.processEvents()
+        before = len(calls)
+        overlay.handle({"type": "cursor", "session": 26, "x": 200, "y": 200, "action": "move"})
+        assert len(calls) == before + 1
+        assert calls[-1][1] is True
+
+        # Screen change clears cursor window.
+        overlay._on_screen_changed()
+        assert overlay._cursor_window is None
+        assert not overlay._cursor_timer.isActive()
+        assert not overlay._cursor_idle_timer.isActive()
+
+        # Close removes cursor window and timers.
+        overlay.handle({"type": "cursor", "session": 26, "x": 200, "y": 200, "action": "click"})
+        assert overlay._cursor_window is not None
+        overlay.handle({"type": "close", "session": 26})
+        assert overlay._cursor_window is None
+        assert not overlay._cursor_timer.isActive()
+        assert not overlay._cursor_idle_timer.isActive()
+
+        # Stop removes cursor window and timers.
+        overlay.handle({"type": "open", "session": 27, "level": "control"})
+        qapp.processEvents()
+        overlay.handle({"type": "cursor", "session": 27, "x": 200, "y": 200, "action": "click"})
+        overlay._pill.findChild(QPushButton).click()
+        assert overlay._cursor_window is None
+        assert not overlay._cursor_timer.isActive()
+        assert not overlay._cursor_idle_timer.isActive()
+
+        # Shutdown removes cursor window and timers.
+        overlay.handle({"type": "open", "session": 28, "level": "control"})
+        qapp.processEvents()
+        overlay.handle({"type": "cursor", "session": 28, "x": 200, "y": 200, "action": "move"})
+        overlay.shutdown()
+        assert overlay._cursor_window is None
+        assert not overlay._cursor_timer.isActive()
+        assert not overlay._cursor_idle_timer.isActive()
+
+    def test_cursor_animations_off_runs_no_cursor_frame_timer(self, qapp, monkeypatch):
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        overlay.handle({"type": "open", "session": 29, "level": "control"})
+        qapp.processEvents()
+        overlay.handle({"type": "cursor", "session": 29, "x": 100, "y": 100, "action": "move"})
+        overlay.handle({"type": "cursor", "session": 29, "x": 400, "y": 300, "action": "click"})
+        assert not overlay._cursor_timer.isActive()
+        assert overlay._cursor_window is not None
+        assert overlay._cursor_window.x() + 48 == 400
+        assert overlay._cursor_window.y() + 48 == 300
+        overlay.shutdown()
+
+    def test_control_frame_and_marks_paint_different_colour_from_guide(self, qapp, monkeypatch):
+        from desktop_app.autopilot_overlay import BORDER_COLOUR, CONTROL_BORDER_COLOUR
+
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        overlay.handle({"type": "open", "session": 30, "level": "guide"})
+        qapp.processEvents()
+        guide_img = overlay._border_windows[0].grab().toImage()
+
+        overlay.handle({"type": "level", "session": 30, "level": "control"})
+        qapp.processEvents()
+        control_img = overlay._border_windows[0].grab().toImage()
+
+        guide_px = guide_img.pixelColor(20, 1)
+        control_px = control_img.pixelColor(20, 1)
+        assert guide_px.alpha() > 0 and control_px.alpha() > 0
+        assert guide_px.red() >= guide_px.green()
+        assert control_px.red() > control_px.green() + 80
+        assert BORDER_COLOUR != CONTROL_BORDER_COLOUR
+        overlay.shutdown()
+
+    def test_demo_parses_control_flag(self):
+        from desktop_app.autopilot_overlay import _parse_demo_args
+
+        assert _parse_demo_args([]).control is False
+        assert _parse_demo_args(["--control"]).control is True
 
     def test_ignores_events_for_other_sessions_and_close_removes_all_windows(self, qapp, monkeypatch):
         overlay, emitted = self._make(qapp, monkeypatch)
