@@ -132,9 +132,9 @@ class Hands:
         from ..platform.windows import pointer_input
         return pointer_input.type_text(text, stop)
 
-    def press(self, chord: str) -> None:
+    def press(self, chord: str, stop: Any) -> None:
         from ..platform.windows import pointer_input
-        pointer_input.press(chord)
+        pointer_input.press(chord, stop=stop)
 
     def release_all(self) -> None:
         from ..platform.windows import pointer_input
@@ -420,6 +420,16 @@ class Executor:
         _check(stop)
         return "clicked"
 
+    def _check_focus(self, hit: Any, stop: Any) -> None:
+        """Both a click and Select All can cause the application to redirect subsequent keys."""
+        _check(stop)
+        focus = self.hands.focused()
+        if (focus is None or not focus.chain or focus.hwnd != hit.hwnd or focus.pid != hit.pid
+                or focus.elevated or any(e.password for e in focus.chain)
+                or (_field(hit) or hit.chain[0]) != (_field(focus) or focus.chain[0])):
+            raise Changed()
+        _check(stop)
+
     def _do_type(self, act: Act, hit: Any, stop: Any) -> str:
         by_value = bool(set(act.text) & {"\n", "\t"}) and not _native_document(hit)
         if by_value or not self.input_allowed:
@@ -430,22 +440,17 @@ class Executor:
             self._need_input()
         if act.point:
             self.hands.click(*act.point, "left", 1, stop)
-            _check(stop)
-            focus = self.hands.focused()
-            # Text goes to whatever has the focus, so the click must have put it where it was judged to go.
-            if (focus is None or not focus.chain or focus.hwnd != hit.hwnd or focus.pid != hit.pid
-                    or focus.elevated or any(e.password for e in focus.chain)
-                    or (_field(hit) or hit.chain[0]) != (_field(focus) or focus.chain[0])):
-                raise Changed()
-            _check(stop)
+            self._check_focus(hit, stop)
         if act.clear:
-            self.hands.press("ctrl+a")
+            self.hands.press("ctrl+a", stop)
+            self._check_focus(hit, stop)
         sent = self.hands.type_text(act.text, stop)
         return "typed" if sent >= len(act.text) else "typing was interrupted"
 
-    def _do_key(self, act: Act, _hit: Any, _stop: Any) -> str:
+    def _do_key(self, act: Act, _hit: Any, stop: Any) -> str:
         self._need_input()
-        self.hands.press(act.text)
+        self.hands.press(act.text, stop)
+        _check(stop)
         return "pressed"
 
     def _do_scroll(self, act: Act, hit: Any, stop: Any) -> str:

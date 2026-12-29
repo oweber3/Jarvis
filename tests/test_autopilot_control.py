@@ -84,7 +84,7 @@ class Hands:
         self.done.append(("keys", text))
         return len(text)
 
-    def press(self, chord):
+    def press(self, chord, stop):
         self.done.append(("press", chord))
 
     def release_all(self):
@@ -390,6 +390,20 @@ def test_a_second_field_with_the_same_name_is_still_another_field():
     with pytest.raises(Changed):
         do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"))
     assert hands.done == [("mouse", "left", 1)]
+
+
+@pytest.mark.parametrize("point", [None, (35, 20)])
+def test_select_all_cannot_redirect_replacement_text_to_another_field(point):
+    hands = Hands(element("edit", "Name"))
+
+    def redirect(chord, stop=None):
+        assert chord == "ctrl+a"
+        hands.focus = hit(element("edit", "Recipient"))
+
+    hands.press = redirect
+    with pytest.raises(Changed):
+        do(hands, Act("type", point, target("Name", "edit") if point else None, "Ada", clear=True))
+    assert ("keys", "Ada") not in hands.done
 
 
 # -- the loop --------------------------------------------------------------------------------------------------

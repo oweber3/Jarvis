@@ -61,6 +61,22 @@ def test_taking_over_during_movement_cancels_the_click_or_wheel(desktop, operati
     assert len(desktop.events) == 1 and desktop.position == (0, 0)
 
 
+@pytest.mark.parametrize("operation", ["typing", "chord"])
+def test_stop_during_key_preparation_prevents_sending_the_group(desktop, monkeypatch, operation):
+    encode = p._key
+
+    def interrupted(*args, **kwargs):
+        desktop.stop.set()
+        return encode(*args, **kwargs)
+
+    monkeypatch.setattr(p, "_key", interrupted)
+    if operation == "typing":
+        assert p.type_text("abc", desktop.stop) == 0
+    else:
+        p.press("ctrl+a", stop=desktop.stop)
+    assert not desktop.events
+
+
 def test_partial_chord_releases_in_reverse(desktop):
     desktop.limit = 2
     with pytest.raises(p.InputBlocked):

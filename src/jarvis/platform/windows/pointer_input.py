@@ -113,10 +113,13 @@ def release_all():
                 debug_log('Windows refused an input release.', 'windows')
 
 
-def _balanced(events):
+def _balanced(events, stop=None):
     with _lock:
+        if stop is not None and stop.is_set():
+            return False
         try:
             _send(events)
+            return True
         finally:
             release_all()
 
@@ -147,8 +150,7 @@ def click(x, y, button='left', count=1, *, stop=None):
         raise ValueError('Invalid mouse button or click count.')
     down = _BUTTONS[button]
     move(x, y, stop)
-    if stop is None or not stop.is_set():
-        _balanced([_mouse(down), _mouse(down << 1)] * count)
+    _balanced([_mouse(down), _mouse(down << 1)] * count, stop)
 
 
 def drag(x1, y1, x2, y2, stop=None):
@@ -196,16 +198,17 @@ def type_text(text, stop=None, chunk=24) -> int:
                 for index in range(0, len(data), 2):
                     unit = int.from_bytes(data[index:index + 2], 'little')
                     events.extend((_key(0, unit, 4), _key(0, unit, 6)))
-        _balanced(events)
+        if not _balanced(events, stop):
+            break
         sent += len(part)
     return sent
 
 
-def press(chord):
+def press(chord, *, stop=None):
     table = input_control._table()
     keys = [(table['keys'][k], int(k in table['extended'])) for k in input_control.parse_chord(chord)]
     _balanced([_key(vk, flags=flag) for vk, flag in keys]
-              + [_key(vk, flags=flag | 2) for vk, flag in reversed(keys)])
+              + [_key(vk, flags=flag | 2) for vk, flag in reversed(keys)], stop)
 
 
 class _MouseHook(ct.Structure):
