@@ -56,12 +56,12 @@ class TestLocalFilesTool:
 
     @patch('pathlib.Path.exists')
     @patch('pathlib.Path.is_file')
-    @patch('pathlib.Path.read_text')
-    def test_run_read_success(self, mock_read_text, mock_is_file, mock_exists):
+    @patch('pathlib.Path.open')
+    def test_run_read_success(self, mock_open_file, mock_is_file, mock_exists):
         """Test successful file read."""
         mock_exists.return_value = True
         mock_is_file.return_value = True
-        mock_read_text.return_value = "Test content"
+        mock_open_file.return_value.__enter__.return_value.read.return_value = "Test content"
 
         args = {"operation": "read", "path": "~/test.txt"}
         result = self.tool.run(args, self.context)
