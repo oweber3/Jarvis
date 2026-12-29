@@ -103,3 +103,43 @@ def test_save_json_creates_missing_parent_directory(tmp_path):
     assert json.loads(cfg_path.read_text()) == {"llm_api_key": "first-save"}
     leftover = [p for p in cfg_path.parent.iterdir() if p != cfg_path]
     assert leftover == []
+
+
+@pytest.mark.parametrize("contents", [b'{"other": 1,}', b'[]', b'\xff', b''])
+def test_unreadable_config_is_never_replaced(tmp_path, contents):
+    from jarvis.config import update_config_values
+
+    path = tmp_path / "config.json"
+    path.write_bytes(contents)
+    assert not update_config_values({"wake_word": "Pear"}, path)
+    assert not _save_json(path, {"wake_word": "Pear"})
+    assert path.read_bytes() == contents
+
+
+def test_bom_config_keeps_existing_keys(tmp_path):
+    from jarvis.config import _load_json, update_config_values
+
+    path = tmp_path / "config.json"
+    data = {"other": {"list": ["café"]}, "tts_enabled": False}
+    path.write_text(json.dumps(data), encoding="utf-8-sig")
+    assert _load_json(path) == data
+    assert update_config_values({"wake_word": "Pear"}, path)
+    assert json.loads(path.read_bytes()) == {**data, "wake_word": "Pear"}
+
+
+def test_wizard_reports_unreadable_config_and_keeps_credentials(qapp, tmp_path, monkeypatch):
+    from desktop_app import setup_wizard
+    from jarvis import credentials
+
+    path = tmp_path / "config.json"
+    damaged = b'{"other": 1,}'
+    path.write_bytes(damaged)
+    monkeypatch.setattr("jarvis.config.default_config_path", lambda: path)
+    warnings = []
+    monkeypatch.setattr(setup_wizard.QMessageBox, "warning", lambda _, title, text: warnings.append(text))
+    credentials.set_secret("llm_api_key", "saved")
+    page = setup_wizard.ProviderChoicePage()
+    assert not page.validatePage()
+    assert warnings and "config.json" in warnings[0]
+    assert path.read_bytes() == damaged
+    assert credentials.has_secret("llm_api_key")

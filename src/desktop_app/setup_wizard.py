@@ -6,6 +6,7 @@ Guides users through the setup process with automated actions where possible.
 """
 
 from __future__ import annotations
+from contextlib import contextmanager
 import subprocess
 import shutil
 import sys
@@ -504,6 +505,25 @@ class CommandWorker(KeepAliveWorker):
             self.completed.emit(False, f"Error: {str(e)}")
 
 
+@contextmanager
+def _edit_config(path, *, only_changes=False):
+    """Hold the writer lock from the strict read through the atomic save."""
+    from jarvis.config import _config_lock, _read_json_object, _save_json
+
+    with _config_lock(path):
+        config = _read_json_object(path)
+        original = dict(config) if only_changes else None
+        yield config
+        if config != original and not _save_json(path, config):
+            raise OSError("Could not save config.json")
+
+
+def _save_failed(page):
+    QMessageBox.warning(page, "Settings not saved",
+                        "Could not save config.json. Check that it is readable, valid and writable.")
+    return False
+
+
 class ScrollableWizardPage(QWizardPage):
     """Keep page content at its minimum usable size inside a scroll viewport."""
 
@@ -991,30 +1011,25 @@ class ProviderChoicePage(ScrollableWizardPage):
         authoritative again — no stale base URL / key / model is left
         pointing at a former remote server."""
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
-
-            if self._selected == "openai_compatible":
-                config["llm_provider"] = "openai_compatible"
-            else:
-                # Ollama is the default; omit the key and drop the
-                # OpenAI-compatible connection overrides.
-                config.pop("llm_provider", None)
-                for stale in (
-                    "llm_base_url", "llm_api_key", "llm_chat_model",
-                    "embedding_provider", "embedding_base_url",
-                    "embedding_api_key", "embedding_model",
-                ):
-                    config.pop(stale, None)
-                from jarvis import credentials
-                for key in ("llm_api_key", "embedding_api_key"):
-                    credentials.delete_secret(key)
-
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            _save_json(config_path, config)
+            from jarvis.config import default_config_path
+            with _edit_config(default_config_path()) as config:
+                if self._selected == "openai_compatible":
+                    config["llm_provider"] = "openai_compatible"
+                else:
+                    # Ollama is the default; omit the key and drop the
+                    # OpenAI-compatible connection overrides.
+                    config.pop("llm_provider", None)
+                    for stale in (
+                        "llm_base_url", "llm_api_key", "llm_chat_model",
+                        "embedding_provider", "embedding_base_url",
+                        "embedding_api_key", "embedding_model",
+                    ):
+                        config.pop(stale, None)
+                    from jarvis import credentials
+                    for key in ("llm_api_key", "embedding_api_key"):
+                        credentials.delete_secret(key)
         except Exception:
-            pass
+            return _save_failed(self)
         return True
 
     def isComplete(self) -> bool:
@@ -1635,13 +1650,11 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         user's values. With no saved URL, default to the common LM Studio
         address and kick off auto-discovery of running local servers."""
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json, _move_secrets_to_store
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
-            # A key still in config.json moves to the credential store before anything is shown.
-            if _move_secrets_to_store(config):
-                _save_json(config_path, config)
+            from jarvis.config import default_config_path, _move_secrets_to_store
+            with _edit_config(default_config_path(), only_changes=True) as config:
+                _move_secrets_to_store(config)
         except Exception:
+            _save_failed(self)
             config = {}
         saved_url = str(config.get("llm_base_url", "") or "")
         self._base_url_input.setText(saved_url or self._DEFAULT_BASE_URL)
@@ -1724,48 +1737,43 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         if not self._is_ready(base_url, chat_model):
             return False
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
+            from jarvis.config import default_config_path
+            with _edit_config(default_config_path()) as config:
+                config["llm_provider"] = "openai_compatible"
+                config["llm_base_url"] = base_url
+                config["llm_chat_model"] = chat_model
+                # The key goes to the credential store; an empty field keeps a stored key, and a key the
+                # store could not take stays in the config rather than being lost.
+                from jarvis import credentials
+                if api_key and not credentials.set_secret("llm_api_key", api_key):
+                    QMessageBox.warning(self, "Credential store",
+                                        f"The API key could not be saved to {store_name()}.")
+                credentials.drop_stored_plaintext(config, "llm_api_key")
 
-            config["llm_provider"] = "openai_compatible"
-            config["llm_base_url"] = base_url
-            config["llm_chat_model"] = chat_model
-            # The key goes to the credential store; an empty field keeps a stored key, and a key the
-            # store could not take stays in the config rather than being lost.
-            from jarvis import credentials
-            if api_key and not credentials.set_secret("llm_api_key", api_key):
-                QMessageBox.warning(self, "Credential store",
-                                    f"The API key could not be saved to {store_name()}.")
-            credentials.drop_stored_plaintext(config, "llm_api_key")
-
-            # Embeddings: when the server can't embed and the user opted for the
-            # Ollama fallback, route embeddings to Ollama and drop the remote
-            # embedding model (Ollama's default applies). Otherwise keep
-            # embeddings on this provider, writing the model only when set.
-            if self._use_ollama_embed.isVisible() and self._use_ollama_embed.isChecked():
-                config["embedding_provider"] = "ollama"
-                config.pop("embedding_model", None)
-            else:
-                config.pop("embedding_provider", None)
-                if embed_model:
-                    config["embedding_model"] = embed_model
-                else:
+                # Embeddings: when the server can't embed and the user opted for the
+                # Ollama fallback, route embeddings to Ollama and drop the remote
+                # embedding model (Ollama's default applies). Otherwise keep
+                # embeddings on this provider, writing the model only when set.
+                if self._use_ollama_embed.isVisible() and self._use_ollama_embed.isChecked():
+                    config["embedding_provider"] = "ollama"
                     config.pop("embedding_model", None)
+                else:
+                    config.pop("embedding_provider", None)
+                    if embed_model:
+                        config["embedding_model"] = embed_model
+                    else:
+                        config.pop("embedding_model", None)
 
-            # Save fast model: when linked it's left empty (defaults to chat)
-            # Save fast model: write only when unlinked and non-empty
-            is_linked = True  # safe default (backward compat for __new__-constructed pages)
-            try:
-                is_linked = self._openai_linked
-            except Exception:
-                pass
-            config["fast_model"] = fast_model if (not is_linked and fast_model) else ""
-
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            _save_json(config_path, config)
+                # Save fast model: when linked it's left empty (defaults to chat)
+                # Save fast model: write only when unlinked and non-empty
+                is_linked = True  # safe default (backward compat for __new__-constructed pages)
+                try:
+                    is_linked = self._openai_linked
+                except Exception:
+                    pass
+                config["fast_model"] = fast_model if (not is_linked and fast_model) else ""
         except Exception:
-            pass
+            return _save_failed(self)
         return True
 
     def nextId(self) -> int:
@@ -2467,13 +2475,10 @@ class ModelsPage(ScrollableWizardPage):
 
     def _save_model_to_config(self):
         try:
-            from jarvis.config import _load_json, _save_json
-            cp = default_config_path()
-            cp.parent.mkdir(parents=True, exist_ok=True)
-            cfg = _load_json(cp) or {}
-            cfg["ollama_chat_model"] = self._chat_model
-            cfg["fast_model"] = self._fast_model
-            return _save_json(cp, cfg)
+            with _edit_config(default_config_path()) as config:
+                config["ollama_chat_model"] = self._chat_model
+                config["fast_model"] = self._fast_model
+            return True
         except Exception:
             return False
 
@@ -2515,8 +2520,9 @@ class ModelsPage(ScrollableWizardPage):
 
     def _install_models(self):
         if not self._save_model_to_config():
-            self.status_label.setText("Could not save model selection. Continuing...")
+            self.status_label.setText("Could not save the model selection. Check config.json.")
             set_role(self.status_label, "status-warning")
+            return
         if not self._missing_models:
             self._is_complete = True
             self.completeChanged.emit()
@@ -2580,8 +2586,7 @@ class ModelsPage(ScrollableWizardPage):
         return self._is_complete
 
     def validatePage(self):
-        self._save_model_to_config()
-        return True
+        return self._save_model_to_config() or _save_failed(self)
 
     def nextId(self):
         w = self.wizard()
@@ -3024,15 +3029,9 @@ class WhisperSetupPage(ScrollableWizardPage):
     def _save_whisper_model_to_config(self):
         """Save the selected whisper model to config file."""
         try:
-            from jarvis.config import _load_json, _save_json
-            config_path = default_config_path()
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-
-            config = _load_json(config_path) or {}
-            config["whisper_model"] = self._selected_whisper_model
-
-            # _save_json keeps the file at 0o600 (it can hold llm_api_key).
-            return _save_json(config_path, config)
+            with _edit_config(default_config_path()) as config:
+                config["whisper_model"] = self._selected_whisper_model
+            return True
         except Exception:
             return False
 
@@ -3192,8 +3191,7 @@ class WhisperSetupPage(ScrollableWizardPage):
 
     def validatePage(self) -> bool:
         """Save whisper model selection when leaving the page."""
-        self._save_whisper_model_to_config()
-        return True
+        return self._save_whisper_model_to_config() or _save_failed(self)
 
     def nextId(self) -> int:
         """Go to Provider Choice so the user can confirm or change
@@ -3458,23 +3456,16 @@ class LocationPage(ScrollableWizardPage):
             return
 
         try:
-            from jarvis.config import _load_json, _save_json
-
             config_path = default_config_path()
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-
-            config = _load_json(config_path) or {}
-            config["location_ip_address"] = self._validated_ip
-
-            # _save_json keeps the file at 0o600 (it can hold llm_api_key).
-            _save_json(config_path, config)
+            with _edit_config(config_path) as config:
+                config["location_ip_address"] = self._validated_ip
 
             self.save_status_label.setText(f"Saved to {config_path}")
             set_role(self.save_status_label, "status-success")
             self._check_location_status()
 
-        except Exception as e:
-            self.save_status_label.setText(f"Error saving config: {e}")
+        except Exception:
+            self.save_status_label.setText("Could not save config.json. Check the file and try again.")
             set_role(self.save_status_label, "status-error")
 
     def isComplete(self) -> bool:
@@ -3683,20 +3674,15 @@ class CloudModesPage(ScrollableWizardPage):
     def validatePage(self) -> bool:
         """Write only the ``<mode>_enabled`` permissions; ``reply_mode`` is never touched."""
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
-            updated = dict(config)
-            for mode, switch in self._switches.items():
-                if switch.isChecked():
-                    updated[f"{mode}_enabled"] = True
-                else:
-                    updated.pop(f"{mode}_enabled", None)
-            if updated != config:
-                config_path.parent.mkdir(parents=True, exist_ok=True)
-                _save_json(config_path, updated)
+            from jarvis.config import default_config_path
+            with _edit_config(default_config_path(), only_changes=True) as config:
+                for mode, switch in self._switches.items():
+                    if switch.isChecked():
+                        config[f"{mode}_enabled"] = True
+                    else:
+                        config.pop(f"{mode}_enabled", None)
         except Exception:
-            pass
+            return _save_failed(self)
         return True
 
     def nextId(self) -> int:
@@ -3856,23 +3842,18 @@ class DictationPage(ScrollableWizardPage):
     def validatePage(self) -> bool:
         """Save dictation settings to config before leaving page."""
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
+            from jarvis.config import default_config_path
+            with _edit_config(default_config_path()) as config:
+                enabled = self._enabled_check.isChecked()
+                hotkey = self._hotkey_combo.currentData()
+                filler_removal = self._filler_check.isChecked()
 
-            enabled = self._enabled_check.isChecked()
-            hotkey = self._hotkey_combo.currentData()
-            filler_removal = self._filler_check.isChecked()
-
-            config["dictation_enabled"] = enabled
-            if hotkey:
-                config["dictation_hotkey"] = hotkey
-            config["dictation_filler_removal"] = filler_removal
-
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            _save_json(config_path, config)
+                config["dictation_enabled"] = enabled
+                if hotkey:
+                    config["dictation_hotkey"] = hotkey
+                config["dictation_filler_removal"] = filler_removal
         except Exception:
-            pass
+            return _save_failed(self)
         return True
 
     def isComplete(self) -> bool:
@@ -4087,30 +4068,25 @@ class MCPPage(ScrollableWizardPage):
     def validatePage(self) -> bool:
         """Save selected MCPs to config before leaving page."""
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
+            from jarvis.config import default_config_path
+            with _edit_config(default_config_path()) as config:
+                mcps = config.get("mcps", {})
+                if not isinstance(mcps, dict):
+                    mcps = {}
 
-            mcps = config.get("mcps", {})
-            if not isinstance(mcps, dict):
-                mcps = {}
+                for entry in get_wizard_entries():
+                    cb = self._checkboxes.get(entry.name)
+                    if cb and cb.isChecked() and entry.name not in mcps:
+                        mcps[entry.name] = entry.to_config()
+                    elif cb and not cb.isChecked() and entry.name in mcps:
+                        del mcps[entry.name]
 
-            for entry in get_wizard_entries():
-                cb = self._checkboxes.get(entry.name)
-                if cb and cb.isChecked() and entry.name not in mcps:
-                    mcps[entry.name] = entry.to_config()
-                elif cb and not cb.isChecked() and entry.name in mcps:
-                    del mcps[entry.name]
-
-            if mcps:
-                config["mcps"] = mcps
-            else:
-                config.pop("mcps", None)
-
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            _save_json(config_path, config)
+                if mcps:
+                    config["mcps"] = mcps
+                else:
+                    config.pop("mcps", None)
         except Exception:
-            pass
+            return _save_failed(self)
         return True
 
     def isComplete(self) -> bool:
@@ -4251,31 +4227,26 @@ class SearchProvidersPage(ScrollableWizardPage):
         values to keep config.json minimal (consistent with the settings
         window's "only non-default values written" invariant)."""
         try:
-            from jarvis.config import default_config_path, _load_json, _save_json
-            config_path = default_config_path()
-            config = _load_json(config_path) or {}
+            from jarvis.config import default_config_path
+            with _edit_config(default_config_path()) as config:
+                # A key left in config.json moves to the credential store; a typed key replaces it.
+                from jarvis import credentials
+                from jarvis.config import _move_secrets_to_store
+                _move_secrets_to_store(config)
+                brave_key = (self._brave_input.text() or "").strip()
+                if brave_key and not credentials.set_secret("brave_search_api_key", brave_key):
+                    QMessageBox.warning(self, "Credential store",
+                                        f"The Brave key could not be saved to {store_name()}.")
+                credentials.drop_stored_plaintext(config, "brave_search_api_key")
 
-            # A key left in config.json moves to the credential store; a typed key replaces it.
-            from jarvis import credentials
-            from jarvis.config import _move_secrets_to_store
-            _move_secrets_to_store(config)
-            brave_key = (self._brave_input.text() or "").strip()
-            if brave_key and not credentials.set_secret("brave_search_api_key", brave_key):
-                QMessageBox.warning(self, "Credential store",
-                                    f"The Brave key could not be saved to {store_name()}.")
-            credentials.drop_stored_plaintext(config, "brave_search_api_key")
-
-            wiki_on = bool(self._wiki_check.isChecked())
-            # Default is True; only persist when the user diverges from it.
-            if not wiki_on:
-                config["wikipedia_fallback_enabled"] = False
-            else:
-                config.pop("wikipedia_fallback_enabled", None)
-
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            _save_json(config_path, config)
+                wiki_on = bool(self._wiki_check.isChecked())
+                # Default is True; only persist when the user diverges from it.
+                if not wiki_on:
+                    config["wikipedia_fallback_enabled"] = False
+                else:
+                    config.pop("wikipedia_fallback_enabled", None)
         except Exception:
-            pass
+            return _save_failed(self)
         return True
 
     def isComplete(self) -> bool:

@@ -34,6 +34,8 @@ Each switch, choice, number and list change saves its own value. Line edits save
 
 The desktop and daemon use a common interprocess lock and atomic replacement. Writes merge only edited keys into the latest readable file and remove values equal to defaults. Unknown keys and hidden settings survive. Empty choices such as Model default are distinct from a missing property. An editor cannot replace a concurrently changed value or activate a provider whose permission has been withdrawn. A visible window follows external changes without disturbing an edit in progress.
 
+A UTF-8 byte order mark is accepted. Only a missing file starts empty. If the file cannot be read as a JSON object, saving fails visibly and leaves its bytes intact. At runtime a malformed number uses the setting's default and warns with its name only.
+
 Appearance applies immediately. The application handles live changes and displays one quiet restart notice for changes requiring the running daemon to restart. Reverting the pending change clears its notice. A stopped daemon reads settings on its next start.
 
 Reset to defaults requires confirmation. It resets the displayed configuration and clears MCP servers, retaining unknown and platform-hidden settings, connected accounts, stored credentials, files and history.

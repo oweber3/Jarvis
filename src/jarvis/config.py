@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import json
+import math
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -575,19 +576,36 @@ def default_config_path() -> Path:
     return Path.home() / ".config" / "jarvis" / "config.json"
 
 
-def _load_json(path: Path) -> Dict[str, Any]:
+def _read_json_object(path: Path) -> Dict[str, Any]:
+    """Only a missing file is a safe starting point for a new config."""
     try:
-        if path.exists():
-            with path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-    except Exception:
-        pass
-    return {}
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    return data
+
+
+def _load_json(path: Path) -> Dict[str, Any]:
+    """Allow read-only callers to run with defaults even during file recovery."""
+    try:
+        return _read_json_object(path)
+    except (OSError, ValueError, RecursionError):
+        return {}
 
 
 def _save_json(path: Path, data: Dict[str, Any]) -> bool:
+    """Refuse a whole-file save if the existing settings cannot be read."""
+    try:
+        _read_json_object(path)
+    except (OSError, ValueError, RecursionError):
+        print("⚠️ Could not read config.json. The file has been left untouched.", flush=True)
+        return False
+    return _write_json(path, data)
+
+
+def _write_json(path: Path, data: Dict[str, Any]) -> bool:
     """Save config data to JSON file. Returns True on success.
 
     Writes to a temp file in the same directory and ``os.replace()``s it
@@ -1022,12 +1040,7 @@ def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None, *
     defaults = get_default_config() if defaults is None else defaults
     try:
         with _config_lock(path):
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                data = {}
-            if not isinstance(data, dict):
-                return False
+            data = _read_json_object(path)
             # The first edit may allow a provider. Resolve grants against the previous recipients first.
             if any(key.endswith("_share_with_cloud") for key in data) and data.get("_config_version", 0) < 7:
                 data = _migrate_config(path, data)
@@ -1046,7 +1059,8 @@ def update_config_values(updates: Dict[str, Any], path: Optional[Path] = None, *
                 else:
                     data.pop("_appearance_chosen", None)
             saved = _save_json(path, data)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        print("⚠️ Could not update config.json. Check that it is readable and valid.", flush=True)
         saved = False
     debug_log(f"config update ({len(updates)} fields): {'ok' if saved else 'failed'}", "config")
     return saved
@@ -1478,6 +1492,24 @@ def export_example_config(include_db_path: bool = False) -> Dict[str, Any]:
     return config
 
 
+def _check_numbers(merged: Dict[str, Any], defaults: Dict[str, Any]) -> None:
+    """Validate before conversion, leaving hand-edited values intact on disk."""
+    for key, default in defaults.items():
+        cast = int if key == "tts_piper_speaker" else type(default)
+        if cast not in (int, float):
+            continue
+        value = merged[key]
+        if key in ("tts_rate", "tts_piper_speaker") and value in (None, "", "null"):
+            continue
+        try:
+            if not isinstance(value, bool) and math.isfinite(cast(value)):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            pass
+        merged[key] = default
+        print(f"⚠️ Invalid number for {key}. Using its default.", flush=True)
+
+
 def load_settings() -> Settings:
     # Load environment for debug toggles and optional config file path only
     load_dotenv(override=False)
@@ -1506,6 +1538,8 @@ def load_settings() -> Settings:
         merged.update(_paired_voice)
         from .debug import debug_log
         debug_log(f"personality {_personality} voice applied ({', '.join(sorted(_paired_voice))})", "config")
+
+    _check_numbers(merged, defaults)
 
     # Build Settings. Some fields support env var overrides.
     # Env overrides: JARVIS_VOICE_DEBUG, JARVIS_WHISPER_BACKEND

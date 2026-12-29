@@ -19,6 +19,8 @@ An OpenAI-compatible user has opted out of the local Ollama stack, so `should_sh
 3. **Platform-aware**: Apple Silicon gets MLX Whisper options. Windows gets hidden-console Ollama serve. macOS opens the Ollama app.
 4. **Safe re-entry**: Running the wizard again never destroys existing config — it only fills in missing values.
 
+Each page saves under the shared config lock. A failed read or save reports the problem and prevents the page claiming success. An unreadable file is never replaced.
+
 ## Layout and overflow
 
 The wizard follows the desktop appearance through the shared stylesheet in themes.py.
