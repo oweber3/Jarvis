@@ -110,6 +110,15 @@ def test_the_microsoft_calendar_is_read_across_pages_with_cancelled_events_left_
     assert holiday.all_day and holiday.start_date == today + timedelta(days=1)
 
 
+def test_google_does_not_save_an_account_when_no_calendar_could_be_read(env):
+    store, server, memory, path = env
+    server.google_calendars = [{"id": "primary", "primary": True}]
+    server.fail_paths = {"/calendar/v3/calendars/primary/events"}
+    outcome = store.connect_oauth("google", calendar=True, mail=False)
+    assert not outcome.ok and "Nothing was saved" in outcome.message
+    assert "calendar_sources" not in _config(path) and memory.items == {}
+
+
 def test_google_sign_in_reads_every_shown_calendar_with_recurring_events_expanded(env):
     store, server, memory, path = env
     server.page_size = 1

@@ -136,6 +136,7 @@ class GoogleCalendarSource:
             calendars = [str(c["id"]) for c in listing.get("items") or []
                          if isinstance(c, dict) and c.get("id") and (c.get("selected") or c.get("primary"))
                          and not c.get("hidden") and not c.get("deleted")][:MAX_GOOGLE_CALENDARS]
+            failed = 0
             for calendar_id in calendars:
                 if len(found) >= MAX_EVENTS:
                     break
@@ -144,7 +145,10 @@ class GoogleCalendarSource:
                 except http.ApiError as exc:
                     if exc.code != "server_error":
                         raise
+                    failed += 1
                     debug_log("one google calendar could not be read; others kept", "agenda")
+            if failed and failed == len(calendars):
+                return _failed(self.name, self.kind, "server_error")
         except http.ApiError as exc:
             return _failed(self.name, self.kind, exc.code)
         found.sort(key=lambda o: (o.start, o.title))
