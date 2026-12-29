@@ -60,6 +60,8 @@ One failed check fails the whole routine with no side effect. The error names th
 
 Steps run in order on the calling thread, each through `run_tool_with_retries` with the request's language, so validation, central safety, confirmation, redaction, desktop referents and every other effect of a normal call apply to each step exactly as if it had been asked for alone.
 
+`autopilotControl start` as a step always fails: only the user's own phrase, hotkey or tray click starts Autopilot (`autopilot/autopilot.spec.md`).
+
 - A process-wide lock admits one routine at a time. A second request while one runs fails at once as busy and runs nothing.
 - The whole routine has a 120-second deadline. A step not started when it has passed is `skipped` with reason `out of time`; a step in progress is never interrupted.
 - A stop addressed to Jarvis (the voice stop that cancels a reply in flight, or the chat Stop button) cancels the routine between steps: the step in progress finishes and later steps are `skipped` with reason `stopped`.

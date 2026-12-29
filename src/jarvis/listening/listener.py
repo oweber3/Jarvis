@@ -458,6 +458,10 @@ def _clear_corrupted_whisper_cache(error_message: str) -> bool:
 
 
 
+def _words(text: str) -> list:
+    return re.findall(r"\w+", (text or "").lower(), re.UNICODE)
+
+
 class _ReplySpeech:
     """The voice of one reply (``reply/streaming.Speech``): one utterance, opened by its first sentence."""
 
@@ -500,6 +504,12 @@ class _ReplySpeech:
 
 class VoiceListener(threading.Thread):
     """Main voice listening thread that orchestrates all voice processing."""
+
+    # Speech engaged only because an Autopilot session is on: the utterance being processed, and the request.
+    _session_only = False
+    _request_session_only = False
+    # Whether the request is the words heard, not a model's reading of them.
+    _request_own_words = True
 
     # Diagnostics state; class defaults keep partially constructed listeners valid.
     _whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
@@ -904,6 +914,13 @@ class VoiceListener(threading.Thread):
         # rejection ends only its own engagement, never a reply being worked on.
         engaged_here = False
 
+        # While an Autopilot session is on, speech needs no wake word (autopilot/autopilot.spec.md, Listening). It
+        # is not a hot window: the judge's "not directed" stands, and a pending confirmation is not answered by it.
+        # In Control, where words become actions, that holds only for speech known to be the owner's.
+        from ..autopilot import session as _autopilot
+        autopilot_active, controlling = _autopilot.active(), _autopilot.in_control()
+        autopilot_on = autopilot_active and (not controlling or speaker_accepted)
+
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
         # Echo neither starts an engagement nor extends the hot window.
@@ -920,7 +937,8 @@ class VoiceListener(threading.Thread):
                 debug_log("speech started after the echo window; no echo check", "voice")
             # A fragment of a request being collected gets the same check, so
             # echo never joins the request.
-            if (in_hot_window or received_during_tts or self.state_manager.is_collecting()) and echo_possible:
+            if (in_hot_window or autopilot_on or received_during_tts
+                    or self.state_manager.is_collecting()) and echo_possible:
                 # Fuzzy echo check — instant, no intent judge needed.
                 # Only catches pure echo (transcript ≈ TTS text). Mixed
                 # echo+speech chunks (user spoke over echo) go to the
@@ -985,6 +1003,8 @@ class VoiceListener(threading.Thread):
                 if is_wake_word_detected(text_lower, wake_word, aliases, fuzzy_ratio):
                     self._wake_timestamp = utterance_start_time
                     engaged_here = self._engage_early("wake word detected")
+                elif autopilot_on:
+                    engaged_here = self._engage_early("autopilot session")
 
         # Echo rejection — only while TTS is actively playing.
         # After TTS finishes, the intent judge handles everything (echo detection,
@@ -1052,6 +1072,17 @@ class VoiceListener(threading.Thread):
         # Check hot window expiry
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
+        # Speech that only an Autopilot session engaged answers no confirmation, here or in the reply engine.
+        self._session_only = (autopilot_on and self._wake_timestamp is None
+                              and not self.state_manager.was_speech_during_hot_window(
+                                  utterance_start_time, utterance_end_time))
+        # A stop phrase alone ends the session whatever else it answers. The words Jarvis is saying do not: a stop
+        # captured while it spoke was judged above, before the echo checks.
+        if autopilot_active and not (received_during_tts and same_tts_context) and self._is_bare_stop(
+                extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
+                                         list(getattr(self.cfg, "wake_aliases", [])))):
+            _autopilot.stop("stop phrase")
+
         # Intent judge handles utterances that need conversational interpretation.
         # Gets full transcript context, last TTS text, and hot window state.
         # Handles: echo detection, wake word queries, hot window follow-ups.
@@ -1065,27 +1096,30 @@ class VoiceListener(threading.Thread):
         # delay before activation, hot_window_seconds before expiry).
         # A generous grace period caused false hot window claims after
         # the user had already seen "Returning to wake word mode".
-        could_be_hot_window = self.state_manager.was_speech_during_hot_window(
+        hot_window_open = self.state_manager.was_speech_during_hot_window(
             utterance_start_time, utterance_end_time
         )
+        could_be_hot_window = hot_window_open or autopilot_on
 
         # While a request is being collected or its reply generated (a voice
         # reply on the reply worker, a background bridge request or a routine,
         # from either voice or chat), a spoken stop addressed with the wake word
         # or in the hot window cancels it here rather than joining or queueing
-        # behind it; a routine stops between steps.
+        # behind it; a routine stops between steps. During an Autopilot session it needs neither, and ends the
+        # session too.
         from ..bridge import runtime as _bridge_runtime
         from ..routines import runner as _routines
         _collecting = self.state_manager.is_collecting()
         pending = self._pending_replies
         from ..tools.confirmation import get_confirmation_store
-        if (pending or _collecting or _bridge_runtime.request_active() or _routines.is_running()
+        if (autopilot_active or pending or _collecting or _bridge_runtime.request_active() or _routines.is_running()
                 or get_confirmation_store().selection_stop_event()):
             _wake_word = getattr(self.cfg, 'wake_word', 'jarvis')
             _aliases = list(getattr(self.cfg, 'wake_aliases', []))
             _addressed = (
                 self._wake_timestamp is not None
-                or could_be_hot_window
+                or hot_window_open
+                or (autopilot_active and not _autopilot.active())  # the stop that has just ended the session
                 or is_wake_word_detected(
                     text_lower, _wake_word, list(set(_aliases) | {_wake_word}),
                     float(getattr(self.cfg, "wake_fuzzy_ratio", 0.78)))
@@ -1093,6 +1127,9 @@ class VoiceListener(threading.Thread):
             if _addressed:
                 _stop_query = extract_query_after_wake(text_lower, _wake_word, _aliases)
                 if self._is_bare_stop(_stop_query):
+                    if autopilot_active and not _autopilot.active():
+                        # The stop that ends the session also refuses what Jarvis was asking about.
+                        self._handle_pending_confirmation(text_lower, utterance_start_time, utterance_end_time)
                     if _collecting:
                         self.state_manager.clear_collection()
                     self._stop_reply_in_progress(collected=_collecting, pending=pending)
@@ -1121,6 +1158,8 @@ class VoiceListener(threading.Thread):
                 fast_query, self.cfg, self._last_detected_language, addressed=addressed, ambient=ambient)
             if fast_match is not None:
                 self._request_addressed = addressed
+                self._request_session_only = self._session_only
+                self._request_own_words = True
                 debug_log(f'FAST_ROUTE voice family={fast_match.family} tool={fast_match.tool_name}; judge and collection skipped', 'routing')
                 self._mark_turn("fast-command match")
                 self.state_manager.cancel_hot_window_activation()
@@ -1154,18 +1193,22 @@ class VoiceListener(threading.Thread):
             or is_speaking_now
         )
 
+        # A request to Control that says Jarvis's name needs no judging, and it is waiting to be done.
+        plain_request = controlling and self._wake_timestamp is not None and not is_speaking_now
         if not has_engagement_signal:
             debug_log("skipping intent judge for ambient speech", "voice")
 
         decide = functools.partial(
             self._apply_intent, text_lower=text_lower, could_be_hot_window=could_be_hot_window,
-            echo_reference=echo_reference, engaged_here=engaged_here, received_during_tts=received_during_tts,
+            hot_window_open=hot_window_open, echo_reference=echo_reference, engaged_here=engaged_here,
+            received_during_tts=received_during_tts,
             active_tts_overlapped=active_tts_overlapped, captured_tts_start_time=captured_tts_start_time,
             spoken=spoken, utterance_start_time=utterance_start_time,
             last_finish=same_context_finish, skip=skip_intent_judge_during_tts,
         )
         judge = self._intent_judge
-        if not skip_intent_judge_during_tts and has_engagement_signal and judge is not None and judge.available:
+        if (not skip_intent_judge_during_tts and has_engagement_signal and not plain_request
+                and judge is not None and judge.available):
             call = functools.partial(
                 judge.judge, segments=self._transcript_buffer.get_last_seconds(self._buffer_duration),
                 wake_timestamp=self._wake_timestamp,
@@ -1194,10 +1237,12 @@ class VoiceListener(threading.Thread):
             return
         decide(None, judged=False)
 
-    def _apply_intent(self, intent_judgment, *, text_lower, could_be_hot_window, echo_reference,
+    def _apply_intent(self, intent_judgment, *, text_lower, could_be_hot_window, hot_window_open, echo_reference,
                       engaged_here, received_during_tts, active_tts_overlapped, captured_tts_start_time,
                       spoken, utterance_start_time, last_finish, skip, judged=True):
-        """Apply a verdict or the unavailable-judge fallback on the listener thread."""
+        """Apply a verdict or the unavailable-judge fallback on the listener thread. ``could_be_hot_window`` is also
+        true during an Autopilot session; only in a real hot window (``hot_window_open``) is a "not directed"
+        overridden."""
         if self._early_reply is not None and (
             not intent_judgment or not intent_judgment.directed or intent_judgment.stop
             or intent_judgment.query != self._early_reply[0]
@@ -1233,10 +1278,11 @@ class VoiceListener(threading.Thread):
                 # The acoustic check already cleared this speech. Allow a short
                 # grace period for an utterance on the edge of a follow-up window.
                 end = last_finish + self.state_manager.hot_window_seconds
-                if utterance_start_time > 0 and end > 0 and 0 <= utterance_start_time - end < 2.0:
+                if (not self._session_only and utterance_start_time > 0 and end > 0
+                        and 0 <= utterance_start_time - end < 2.0):
                     self._begin_collection(text_lower, text_lower)
                     return
-            if could_be_hot_window and (directed or high):
+            if could_be_hot_window and (directed or (high and hot_window_open)):
                 # A pure echo cannot be rescued by an invented query.
                 reference = echo_reference.lower()
                 words = len(reference.split())
@@ -1411,7 +1457,8 @@ class VoiceListener(threading.Thread):
                 signal.set()
                 debug_log("voice reply preparation discarded", "voice")
 
-    def _submit_reply(self, query: str, cancelled: threading.Event, addressed: bool) -> None:
+    def _submit_reply(self, query: str, cancelled: threading.Event, addressed: bool, may_confirm: bool = True,
+                      own_words: bool = True) -> None:
         if self._reply_executor is None:
             self._reply_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-reply")
         selection_request = None
@@ -1425,7 +1472,7 @@ class VoiceListener(threading.Thread):
                 else:
                     selection_request = pin_for_voice(cancelled)
         self._reply_executor.submit(self._generate_reply, query, self._last_detected_language, self._turn,
-                                    cancelled, addressed, selection_request)
+                                    cancelled, addressed, may_confirm, own_words, selection_request)
 
     def _dispatch_query(self, query: str) -> None:
         """
@@ -1458,10 +1505,12 @@ class VoiceListener(threading.Thread):
                 self._cancel_early()
             cancelled = threading.Event()
             self._pending_replies += (cancelled,)
-            self._submit_reply(query, cancelled, self._request_addressed)
+            self._submit_reply(query, cancelled, self._request_addressed, not self._request_session_only,
+                               self._request_own_words)
 
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
-                        cancelled: threading.Event, addressed: bool = True, selection_request=None) -> None:
+                        cancelled: threading.Event, addressed: bool = True, may_confirm: bool = True,
+                        own_words: bool = True, selection_request=None) -> None:
         """Run the reply engine for one query on the reply worker and speak it."""
         voice = None
         if getattr(self.tts, "speaks_sentences", None) is True and self.tts.enabled:
@@ -1486,7 +1535,8 @@ class VoiceListener(threading.Thread):
                     engine_started = time.perf_counter()
                     reply = run_reply_engine(
                         self.db, self.cfg, None, query, self.dialogue_memory,
-                        language=language, addressed=addressed, voice=voice,
+                        language=language, addressed=addressed, may_confirm=may_confirm,
+                        own_words=own_words, voice=voice,
                         selection_request=selection_request,
                     )
                     wait_for_approval()  # A provider can finish without a deliverable reply.
@@ -1540,6 +1590,11 @@ class VoiceListener(threading.Thread):
         ``addressed`` defaults to whether this utterance carried the wake word.
         """
         self._request_addressed = self._wake_timestamp is not None if addressed is None else addressed
+        self._request_session_only = self._session_only and not self._request_addressed
+        # What follows in the collection is added as heard, so only the query itself can be a model's wording.
+        heard = extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
+                                         list(getattr(self.cfg, "wake_aliases", [])))
+        self._request_own_words = _words(query) in ([], _words(heard), _words(text_lower))
         self.state_manager.cancel_hot_window_activation()
         self._transcript_buffer.mark_segment_processed(text_lower)
         if self.tts is not None and self.tts.is_speaking():
@@ -2040,8 +2095,10 @@ class VoiceListener(threading.Thread):
         """Act on a stop heard during TTS, whether or not playback has ended since.
 
         Jarvis falls silent, replies queued behind this one are dropped and the
-        follow-up window does not open (or closes if it already has).
+        follow-up window does not open (or closes if it already has). An Autopilot session ends.
         """
+        from ..autopilot import session as _autopilot
+        _autopilot.stop("stop phrase")
         with self._reply_lock:
             latest = self._latest_spoken_reply
             if (self.echo_detector._tts_start_time != captured_tts_start_time

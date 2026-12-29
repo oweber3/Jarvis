@@ -76,7 +76,7 @@ def apply(text, hot, reference, verdict, start=20):
         listener.echo_detector._last_tts_text = reference
         listener.echo_detector._last_tts_finish_time = 10
         listener._apply_intent(
-            verdict, text_lower=text, could_be_hot_window=hot, echo_reference=reference,
+            verdict, text_lower=text, could_be_hot_window=hot, hot_window_open=hot, echo_reference=reference,
             engaged_here=False, received_during_tts=False, active_tts_overlapped=False,
             captured_tts_start_time=0, spoken=None, utterance_start_time=start,
             last_finish=10, skip=False)

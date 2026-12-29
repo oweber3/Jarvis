@@ -1,0 +1,170 @@
+"""The controls visible in one window, read in a single UI Automation call.
+
+One cross-process call (``ElementFromHandleBuildCache`` with a subtree cache request) brings back the whole control
+tree with every property needed, so even a large application is read quickly. It is read-only and leaves the ids of
+``uiControl``'s latest snapshot alone. Nothing inside a password field is read.
+
+Adapted from OpenSky's ``elements.py`` (https://github.com/Abhishek764/opensky), Copyright (c) 2026 Abhishek and
+OpenSky contributors, MIT licence; see THIRD_PARTY_NOTICES.md.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+from ...debug import debug_log
+from . import ui_automation as uia
+
+Rect = Tuple[int, int, int, int]
+
+MAX_CONTROLS = 80
+MAX_NODES = 3000
+MAX_DEPTH = 40
+MAX_NAME = 80
+MAX_TEXTS = 12
+MAX_TEXT = 160
+
+_CACHED = {  # UIA property ids held by the one cache request
+    'rect': 30001, 'type': 30003, 'name': 30005, 'enabled': 30010, 'automation_id': 30011, 'password': 30019,
+    'offscreen': 30022, 'expand': 30070, 'selected': 30079, 'toggle': 30086, 'can_expand': 30028,
+    'can_select': 30036, 'can_toggle': 30041,
+}
+_FIELDS = frozenset({'edit', 'combobox', 'document'})
+_SELECTABLE = frozenset({'listitem', 'tabitem', 'treeitem', 'radiobutton', 'dataitem'})
+
+
+@dataclass
+class Node:
+    """One element as read, before any filtering."""
+    kind: str
+    name: str
+    rect: Rect
+    automation_id: str = ''
+    enabled: bool = True
+    password: bool = False
+    offscreen: bool = False
+    state: str = ''
+    cut: bool = False   # children were left unread
+    children: List['Node'] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Control:
+    kind: str
+    name: str
+    rect: Rect
+    enabled: bool = True
+    state: str = ''
+
+
+@dataclass(frozen=True)
+class VisibleControls:
+    controls: Tuple[Control, ...] = ()
+    texts: Tuple[str, ...] = ()
+    protected: Tuple[Rect, ...] = ()   # where password fields are, to be hidden from any picture
+    complete: bool = True              # the whole tree was read, so ``protected`` misses none
+    text_rects: Tuple[Rect, ...] = ()  # in the same order as texts
+
+
+def _clip(value: object, limit: int) -> str:
+    return ' '.join(str(value or '').split())[:limit]
+
+
+def flatten(root: Node, window: Rect) -> VisibleControls:
+    """The controls worth listing and the static texts, in reading order: with a size, their centre inside
+    ``window``, and never a password field's name or anything inside one: only where it is."""
+    if root.password:
+        return VisibleControls(complete=False)
+    protected: List[Rect] = []
+    complete = not root.cut
+    controls: List[Control] = []
+    texts: dict[str, Rect] = {}
+    stack = list(reversed(root.children))
+    while stack:
+        node = stack.pop()
+        complete = complete and not node.cut
+        if node.password:
+            protected.append(node.rect)
+            continue
+        stack.extend(reversed(node.children))
+        left, top, right, bottom = node.rect
+        cx, cy = (left + right) // 2, (top + bottom) // 2
+        if node.offscreen or right <= left or bottom <= top or not (
+                window[0] <= cx < window[2] and window[1] <= cy < window[3]):
+            continue
+        if node.kind == 'text':
+            text = _clip(node.name, MAX_TEXT)
+            if text and text not in texts and len(texts) < MAX_TEXTS:
+                texts[text] = node.rect
+            continue
+        if node.kind not in uia.INTERACTIVE_TYPES or len(controls) >= MAX_CONTROLS:
+            continue
+        name = _clip(node.name, MAX_NAME) or ('' if node.automation_id.isdigit() else _clip(node.automation_id, MAX_NAME))
+        if name or node.kind in _FIELDS:
+            controls.append(Control(node.kind, name, node.rect, node.enabled, node.state))
+    names = {control.name for control in controls}
+    labels = tuple(text for text in texts if text not in names)
+    return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels))
+
+
+def _get(element, prop: str, default=None):
+    try:
+        value = element.GetCachedPropertyValue(_CACHED[prop])
+    except Exception:  # noqa: BLE001 - a property the provider cannot supply is absent
+        return default
+    return default if value is None else value
+
+
+def _state(element, kind: str) -> str:
+    if _get(element, 'can_toggle', False):
+        return {0: 'off', 1: 'on', 2: 'mixed'}.get(int(_get(element, 'toggle', -1)), '')
+    if kind in _SELECTABLE and _get(element, 'can_select', False) and _get(element, 'selected', False):
+        return 'selected'
+    if kind != 'combobox' and _get(element, 'can_expand', False):
+        return {0: 'collapsed', 1: 'expanded', 2: 'expanded'}.get(int(_get(element, 'expand', -1)), '')
+    return ''
+
+
+def _node(element, depth: int, budget: List[int]) -> Node:
+    budget[0] -= 1
+    box = element.CachedBoundingRectangle
+    kind = uia.CONTROL_TYPES.get(int(element.CachedControlType), 'custom')
+    password = uia.cached_password(element)
+    node = Node(kind, '' if password else str(element.CachedName or ''), (box.left, box.top, box.right, box.bottom),
+                automation_id=str(_get(element, 'automation_id', '') or ''), enabled=bool(_get(element, 'enabled', True)),
+                password=password, offscreen=bool(_get(element, 'offscreen', False)), state=_state(element, kind))
+    if password:
+        return node
+    children = element.GetCachedChildren()
+    if depth >= MAX_DEPTH:
+        node.cut = bool(children and children.Length)
+        return node
+    for index in range(children.Length if children else 0):
+        if budget[0] <= 0:
+            node.cut = True
+            break
+        node.children.append(_node(children.GetElement(index), depth + 1, budget))
+    return node
+
+
+def _read(client, hwnd: int, window: Optional[Rect]) -> VisibleControls:
+    cache = client.uia.CreateCacheRequest()
+    for prop in _CACHED.values():
+        cache.AddProperty(prop)
+    cache.TreeScope = client.m.TreeScope_Subtree
+    cache.TreeFilter = client.uia.ControlViewCondition
+    root = _node(client.uia.ElementFromHandleBuildCache(hwnd, cache), 0, [MAX_NODES])
+    return flatten(root, window or root.rect)
+
+
+def read(hwnd: int, window: Optional[Rect] = None) -> VisibleControls:
+    """The visible controls of window ``hwnd`` with their rectangles in physical pixels.
+
+    Raises ``ValueError`` for a window that runs as administrator and ``OSError`` when UI Automation fails. The
+    caller bounds the time (``_bounded.run_bounded``)."""
+    from . import displays
+    uia._require_readable(hwnd)
+    with displays.per_monitor_dpi():
+        found = uia._with_uia(_read, hwnd, window)
+    debug_log(f'visible controls: {len(found.controls)}, texts: {len(found.texts)}', 'windows')
+    return found

@@ -1174,6 +1174,33 @@ def build_theme_stylesheet(colours: dict[str, str]) -> str:
 HUD_THEME_STYLESHEET = build_theme_stylesheet(HUD_COLORS)
 
 
+# The Autopilot status pill (autopilot_overlay.spec.md): dark in every theme, since it sits on top of other applications.
+AUTOPILOT_PILL_STYLESHEET = Template("""
+QFrame#autopilot_pill {
+    background-color: $bg_secondary;
+    border: 2px solid $warning_light;
+    border-radius: 20px;
+}
+QFrame#autopilot_pill[level="control"] { border-color: $control_accent; }
+QFrame#autopilot_dot { background-color: $warning_light; border: none; border-radius: 5px; }
+QFrame#autopilot_dot[level="control"] { background-color: $control_accent; }
+QLabel { background: transparent; border: none; color: $text_primary; font-size: 12pt; }
+QLabel#autopilot_level { color: $warning_light; font-weight: 700; }
+QLabel#autopilot_level[level="control"] { color: $control_accent; }
+QPushButton#autopilot_stop {
+    background-color: $stop;
+    color: $stop_text;
+    border: 1px solid $stop_text;
+    border-radius: 14px;
+    padding: 4px 14px;
+    font-size: 12pt;
+    font-weight: 700;
+}
+QPushButton#autopilot_stop:hover { background-color: $stop_hover; }
+""").substitute(_TOKENS, control_accent=ORB_PALETTE["red_light"],
+                stop=PALETTES["light"]["error"], stop_hover=PALETTES["light"]["error_light"],
+                stop_text=ORB_PALETTE["white"])
+
 
 
 # ---- Line icons ------------------------------------------------------------
@@ -1188,6 +1215,7 @@ LINE_ICONS: dict[str, str] = {
                    '<path d="M6 11.5a6 6 0 0 0 12 0M12 17.5v3M9 20.5h6"/>'),
     "chat": '<path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-8l-4.5 3.5v-3.5H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/>',
     "phone": '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18h2"/>',
+    "eye": '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
     "orb": '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M3.5 12h3M17.5 12h3"/>',
     "switch": '<path d="M4 8h13.5M14 4.5L17.5 8 14 11.5M20 16H6.5M10 12.5L6.5 16l3.5 3.5"/>',
     "pause": '<path d="M9 6v12M15 6v12"/>',

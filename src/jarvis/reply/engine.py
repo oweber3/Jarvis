@@ -1049,6 +1049,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     addressed: bool = True,
                     origin: Optional[str] = None,
                     attachments: tuple = (),
+                    may_confirm: bool = True,
+                    own_words: bool = True,
                     voice: Optional[VoiceReply] = None,
                     selection_request=None) -> Optional[str]:
     """
@@ -1085,6 +1087,11 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
             (``reply.attachments.RequestAttachment``). The model reads the file text, as fenced data, and
             sees the images beside the request; none of it is recorded in the dialogue memory. A request
             that carries attachments is never taken by a deterministic fast command.
+        may_confirm: False for speech taken only because an Autopilot session is on (no wake word, no hot
+            window): it neither approves nor cancels a pending action.
+        own_words: False when ``text`` is a model's reading of what was heard rather than the words
+            themselves. A tool only the user may start (``autopilotControl``) then does not count it as their
+            command.
         voice: Speaks an eligible reply, starting before the model has finished
             (``streaming.spec.md``). A reply it has not ``opened`` by then is
             only returned, for the caller to speak.
@@ -1104,7 +1111,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 check_cancelled()
                 try:
                     return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                                             attachments, confirmation_ref, voice)
+                                             attachments, confirmation_ref, voice, may_confirm, own_words)
                 except Exception as exc:
                     if voice is None or not voice.begun:
                         raise
@@ -1126,7 +1133,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
 
 
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                      attachments, _confirmation_ref, voice) -> Optional[str]:
+                      attachments, _confirmation_ref, voice, may_confirm=True, own_words=True) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
     policy = current_policy()  # None for the owner's own requests
     # Step 1: Redact sensitive information
@@ -1137,7 +1144,9 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
     _conf_store = get_confirmation_store()
     # A pending question is the owner's: a "yes" or anything else heard by a shared speaker leaves it alone.
-    if policy is None and _conf_store.has_pending_voice():
+    if policy is None and not may_confirm and _conf_store.has_pending_voice():
+        debug_log("pending confirmation left alone: speech engaged only by the Autopilot session", "safety")
+    elif policy is None and _conf_store.has_pending_voice():
         wait_for_approval()
         _conf_status = _conf_store.handle_voice_response(redacted.strip().lower(), language=language or "en")
         if _conf_status == VoiceResponseStatus.AFFIRMATIVE:
@@ -1173,7 +1182,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
     if fast_match is not None:
         wait_for_approval()
         fast_reply = dispatch(fast_match, db, cfg, redacted, language,
-                              executor=partial(run_tool_with_retries, request_ref=_confirmation_ref), quiet=quiet)
+                              executor=partial(run_tool_with_retries, request_ref=_confirmation_ref), quiet=quiet,
+                              own_words=own_words)
         check_cancelled()
         if fast_match.silent and not fast_reply:
             debug_log(f'FAST_ROUTE {fast_match.command_id} done silently', 'routing')
@@ -1186,6 +1196,20 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         if refused is not None:
             debug_log(f'FAST_ROUTE {refused.command_id} refused for a {origin} request', 'routing')
             return _deliver_reply(policy.refusal_for(refused.tool_name), redacted, cfg, tts, dialogue_memory, quiet)
+    if not attachments and origin in ("voice", "chat"):
+        from ..autopilot import session as autopilot
+        guide = autopilot.get_service()
+        # During an Autopilot session a request about the screen is answered by showing it; any other
+        # (``None``) goes on below as usual.
+        guided = (guide.instruct(redacted, language, current_cancel(), typed=origin == "chat")
+                  if guide is not None else None)
+        if guided is not None:
+            check_cancelled()
+            debug_log('AUTOPILOT_ROUTE', 'routing')
+            if not guided:
+                return ''  # Control is at work and says how it ended
+            mark_turn_private(autopilot.PRIVATE_SOURCE)  # it can quote what is on the screen
+            return _deliver_reply(guided, redacted, cfg, tts, dialogue_memory, quiet)
     from ..bridge import modes as reply_modes
     reply_mode = reply_modes.active_mode()
     if reply_mode != reply_modes.LOCAL:

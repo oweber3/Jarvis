@@ -11,6 +11,7 @@ import os
 
 from .builtin.screenshot import ScreenshotTool
 from .builtin.memory_search import MemorySearchTool
+from .builtin.autopilot_action import AutopilotActionTool
 from .builtin.web_search import WebSearchTool
 from .builtin.local_files import LocalFilesTool
 from .builtin.fetch_web_page import FetchWebPageTool
@@ -51,6 +52,9 @@ def _mcp_client_class():
 
 # Direct bridge calls only. The local router, routines and recent-actions journal never offer these.
 BRIDGE_ONLY_TOOLS = {"memorySearch": MemorySearchTool()}
+
+# Called by Jarvis itself only, never offered or named to anyone (autopilot/autopilot.spec.md, Safety).
+INTERNAL_TOOLS = {"autopilotAction": AutopilotActionTool()}
 
 # Registry of all builtin tools
 BUILTIN_TOOLS = {
@@ -167,6 +171,31 @@ def configure_gesture_tool(cfg, *, platform=None):
                 languages=(*getattr(cfg, 'fast_commands_locales', ['en']), 'en'))
         window_snap_service.set_service(window_snap_service.WindowSnapService(cfg, output_factory=make_output))
     BUILTIN_TOOLS['gestureControl'] = GestureControlTool()
+
+
+def configure_autopilot_tool(cfg, *, platform=None):
+    """Offer ``autopilotControl`` only on Windows when ``autopilot_enabled`` is on. A session starts only when asked
+    for (autopilot/autopilot.spec.md)."""
+    from ..autopilot import session
+    BUILTIN_TOOLS.pop('autopilotControl', None)
+    if (platform or sys.platform) != 'win32' or getattr(cfg, 'autopilot_enabled', False) is not True:
+        session.set_service(None)
+        return
+    from ..autopilot.control import Executor
+    from ..autopilot.observer import Observer
+    from ..autopilot.planner import Planner
+    from .builtin.autopilot_control import AutopilotControlTool
+
+    def run_tool(name, args, task, ref):
+        return run_tool_with_retries(None, service.cfg, name, args, "", "", "", 1, language=task.language,
+                                     quiet=task.typed, request_ref=ref, silent=True)
+
+    # Control works through the Windows tools, so it is not there without them.
+    allowed = getattr(cfg, 'windows_tools_enabled', False) is True
+    service = session.AutopilotService(cfg, Observer(cfg), Planner(), executor=Executor(cfg) if allowed else None,
+                                       run_tool=run_tool)
+    session.set_service(service)
+    BUILTIN_TOOLS['autopilotControl'] = AutopilotControlTool()
 
 
 def configure_tv_tool(cfg, *, warm=True):
@@ -638,7 +667,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         return ToolExecutionResult(success=False, reply_text=None, error_message=policy.refusal_for(name))
 
     # Central safety policy evaluation
-    tool_obj = BRIDGE_ONLY_TOOLS.get(name) or BUILTIN_TOOLS.get(name)
+    tool_obj = BRIDGE_ONLY_TOOLS.get(name) or INTERNAL_TOOLS.get(name) or BUILTIN_TOOLS.get(name)
     from .confirmation import (
         evaluate_safety,
         SafetyTier,

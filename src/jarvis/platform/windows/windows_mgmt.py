@@ -138,6 +138,39 @@ def list_windows() -> list[Window]:
     return windows
 
 
+def surfaces_above(hwnd: int) -> list[tuple[int, str]]:
+    """``(hwnd, process)`` of every visible top-level window in front of ``hwnd``, topmost first, untitled, owned and
+    shell windows included. A process that cannot be named is ``''``. Raises ``OSError`` when ``hwnd`` is not
+    among them, since what covers it is then unknown."""
+    import psutil
+    user = _user32()
+    above: list[tuple[int, str]] = []
+    names: dict[int, str] = {}
+    found = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def visit(handle, _):
+        if int(handle) == int(hwnd):
+            found.append(True)
+            return False
+        if not user.IsWindowVisible(handle) or _is_cloaked(handle):
+            return True
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+        if pid.value not in names:
+            try:
+                names[pid.value] = Path(psutil.Process(pid.value).name()).stem
+            except (psutil.Error, OSError):
+                names[pid.value] = ''
+        above.append((int(handle), names[pid.value]))
+        return True
+
+    user.EnumWindows(callback_type(visit), 0)
+    if not found:
+        raise OSError('The window is not among the visible windows.')
+    return above
+
+
 def resolve_window(target: str, windows: list[Window], *, process_only: bool = False) -> Window:
     """Pick one window. ``process_only`` matches the owning process name or a
     handle, never window titles, so a deterministic route cannot hit another

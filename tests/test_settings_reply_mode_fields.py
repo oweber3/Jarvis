@@ -109,13 +109,15 @@ class TestSaveKeepsChangesMadeElsewhere:
 class TestBridgeModelSelectors:
     """Each cloud mode's default model is picked from a list; a hand-set model is still shown and kept."""
 
-    @pytest.mark.parametrize("key", ["codex_model", "claude_model"])
+    @pytest.mark.parametrize("key", ["codex_model", "claude_model", "autopilot_codex_model",
+                                     "autopilot_claude_model"])
     def test_the_model_is_a_dropdown_offering_the_default(self, key):
         fm = field(key)
         assert fm.field_type == "choice"
         assert get_default_config()[key] in {value for value, _ in fm.choices}
 
-    @pytest.mark.parametrize("key", ["codex_model", "claude_model"])
+    @pytest.mark.parametrize("key", ["codex_model", "claude_model", "autopilot_codex_model",
+                                     "autopilot_claude_model"])
     def test_the_dropdown_offers_more_than_one_model(self, key):
         assert len({value for value, _ in field(key).choices}) > 1
 

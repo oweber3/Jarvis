@@ -142,6 +142,9 @@ LIVE_ASSISTANT_KEYS = frozenset({
     "codex_enabled", "codex_model", "codex_reasoning_effort", "codex_service_tier",
     "claude_enabled", "claude_model", "claude_effort",
     "api_enabled", "api_base_url", "api_display_name", "api_model", "api_reasoning_effort",
+    "autopilot_brain", "autopilot_local_model", "autopilot_codex_model", "autopilot_codex_effort",
+    "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort", "autopilot_share_with_cloud",
+    "autopilot_input_enabled", "autopilot_resume_ms",
 })
 
 
@@ -519,6 +522,24 @@ class Settings:
     # screen only when a request asks about it. Off removes the tool from every reply mode.
     screen_awareness_enabled: bool = True
 
+    # Autopilot (see src/jarvis/autopilot/autopilot.spec.md): a session the user starts, in which Jarvis points at
+    # things on the screen (Guide) or does them (Control). Off means nothing can start one.
+    autopilot_enabled: bool = False
+    autopilot_hotkey: str = ""
+    autopilot_excluded_apps: list = field(default_factory=list)
+    autopilot_idle_minutes: int = 5
+    autopilot_max_steps: int = 25
+    autopilot_hotkey_level: str = "guide"
+    autopilot_brain: str = "follow"
+    autopilot_local_model: str = ""
+    autopilot_codex_model: str = "gpt-6.1-terra"
+    autopilot_codex_effort: str = "low"
+    autopilot_codex_fast: bool = False
+    autopilot_claude_model: str = "sonnet"
+    autopilot_claude_effort: str = "low"
+    autopilot_share_with_cloud: bool = False
+    autopilot_input_enabled: bool = False
+    autopilot_resume_ms: int = 1500
     # Gesture snapping (see src/jarvis/gestures/gestures.spec.md, Gesture snapping): offers gestureControl, which
     # turns the webcam on only when asked. Gestures are counted raised fingers; the finger thresholds are curl
     # ratios (wrist-to-tip over wrist-to-middle-joint distance): up above finger_up, down below finger_down.
@@ -679,6 +700,29 @@ def _within(value: Any, default: float, low: float, high: float, cast=float):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
     return cast(min(max(float(value), low), high))
+
+
+def _autopilot_model_settings(merged: Dict[str, Any], defaults: Dict[str, Any]) -> Dict[str, Any]:
+    """Whose model Autopilot uses and what Control may do. Permissions count only when they are exactly true."""
+    def choice(key: str, allowed) -> str:
+        value = merged.get(key)
+        value = value.strip().lower() if isinstance(value, str) else None
+        return value if value in allowed else defaults[key]
+
+    efforts = ("", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+    return {
+        "autopilot_hotkey_level": choice("autopilot_hotkey_level", ("guide", "control")),
+        "autopilot_brain": choice("autopilot_brain", ("follow", "local", "codex", "claude", "api")),
+        "autopilot_local_model": _text(merged.get("autopilot_local_model"), ""),
+        "autopilot_codex_model": _text(merged.get("autopilot_codex_model"), defaults["autopilot_codex_model"]),
+        "autopilot_codex_effort": choice("autopilot_codex_effort", efforts),
+        "autopilot_codex_fast": merged.get("autopilot_codex_fast") is True,
+        "autopilot_claude_model": _text(merged.get("autopilot_claude_model"), defaults["autopilot_claude_model"]),
+        "autopilot_claude_effort": choice("autopilot_claude_effort", efforts),
+        "autopilot_share_with_cloud": merged.get("autopilot_share_with_cloud") is True,
+        "autopilot_input_enabled": merged.get("autopilot_input_enabled") is True,
+        "autopilot_resume_ms": _within(merged.get("autopilot_resume_ms"), 1500, 300, 10000, int),
+    }
 
 
 def _gesture_snap_settings(merged: Dict[str, Any], defaults: Dict[str, Any]) -> Dict[str, Any]:
@@ -1260,6 +1304,27 @@ def get_default_config() -> Dict[str, Any]:
         **BUILT_IN_OAUTH_CLIENTS,
         "screen_awareness_enabled": True,
         "file_delete_enabled": False,
+        "autopilot_enabled": False,
+        # A key combination such as ctrl+alt+g that starts Autopilot or ends it; empty for none
+        "autopilot_hotkey": "",
+        # Applications Autopilot never looks at, by process name
+        "autopilot_excluded_apps": [],
+        "autopilot_idle_minutes": 5,
+        "autopilot_max_steps": 25,
+        "autopilot_hotkey_level": "guide",  # guide or control
+        # Whose model looks and decides: follow (the reply mode), local, codex, claude or api
+        "autopilot_brain": "follow",
+        "autopilot_local_model": "",  # empty: the chat model
+        "autopilot_codex_model": "gpt-6.1-terra",
+        "autopilot_codex_effort": "low",
+        "autopilot_codex_fast": False,  # answers sooner and uses more of the ChatGPT allowance
+        "autopilot_claude_model": "sonnet",
+        "autopilot_claude_effort": "low",
+        # What is on the screen may be sent to a cloud model while a session is on
+        "autopilot_share_with_cloud": False,
+        # Control may use the real mouse and keyboard where a control offers no other way
+        "autopilot_input_enabled": False,
+        "autopilot_resume_ms": 1500,  # Control goes on this long after the user's last input
         "gesture_snap_enabled": False,
         "gesture_snap_camera": 0,
         "gesture_snap_hand": "any",
@@ -1858,6 +1923,12 @@ def load_settings() -> Settings:
         **{key: _text(merged.get(key), default).strip() for key, default in BUILT_IN_OAUTH_CLIENTS.items()},
         screen_awareness_enabled=merged.get("screen_awareness_enabled", True) is True,
         file_delete_enabled=merged.get("file_delete_enabled") is True,
+        autopilot_enabled=merged.get("autopilot_enabled") is True,
+        autopilot_hotkey=_text(merged.get("autopilot_hotkey"), "").strip(),
+        autopilot_excluded_apps=_string_list(merged.get("autopilot_excluded_apps"), []),
+        autopilot_idle_minutes=_within(merged.get("autopilot_idle_minutes"), 5, 1, 120, int),
+        autopilot_max_steps=_within(merged.get("autopilot_max_steps"), 25, 1, 200, int),
+        **_autopilot_model_settings(merged, defaults),
         **_gesture_snap_settings(merged, defaults),
         remote_access_enabled=merged.get("remote_access_enabled") is True,
         remote_access_host=_text(merged.get("remote_access_host"), defaults["remote_access_host"]),

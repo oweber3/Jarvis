@@ -358,6 +358,47 @@ Spec: `src/jarvis/smarthome/smarthome.spec.md`.
 
 Spec: `src/jarvis/apple_music/apple_music.spec.md`.
 
+### Autopilot
+
+Autopilot is a mode you start, in which Jarvis works with the window in front of you. It is off by default: turn on **Allow Autopilot** in Settings → Computer control → Autopilot (`autopilot_enabled`) and restart Jarvis. It has two levels:
+
+- **Guide** shows you where things are, step by step. Say "start autopilot", then ask "where do I add a page number?". It never clicks or types.
+- **Control** does it for you. Say "take control", then "fill in this form with my name and save it". It clicks, types and opens apps, looks at the result, and tells you when it is done.
+
+An amber frame in Guide or a coral-red one in Control shows that it is on. The bar at the top names who sees your screen. You can also use the hotkey or **Autopilot** in the tray. **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked, and when you change its model.
+
+If several buttons have the same name, try "the Edit button on the right in the Birch row". Jarvis can use the positions of controls and labels even with Screen Awareness off. Control waits for a loading window to settle and checks the result of an action. A visible switch can be verified immediately. A dialog, new message or longer sequence needs another decision and may take a little longer. If Windows cannot confirm whether an action went through, Jarvis ends the request. Check what happened before trying again.
+
+#### Choosing the model
+
+Autopilot has its own model, apart from the one that answers you.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `autopilot_brain` | `follow` | `follow` (whoever answers you), `local`, `codex`, `claude` or `api` |
+| `autopilot_share_with_cloud` | `false` | Lets a model that is not on this PC see your screen. Codex, Claude and API need it |
+| `autopilot_codex_model`, `autopilot_codex_effort` | `gpt-6.1-terra`, `low` | Codex model and effort |
+| `autopilot_codex_fast` | `false` | Quicker steps that use more of your ChatGPT allowance |
+| `autopilot_claude_model`, `autopilot_claude_effort` | `sonnet`, `low` | Claude model and effort |
+| `autopilot_local_model` | empty | Local model. Empty uses the chat model |
+
+The [Autopilot evaluation](AUTOPILOT_ROADMAP.md) reports results for Terra at low effort on the standard tier. The screen tasks are simulations. Small local models such as `qwen3.5:4b` can be useful in Guide and make mistakes in Control.
+
+#### What it may do
+
+| Setting | Default | What it does |
+|---|---|---|
+| `autopilot_input_enabled` | `false` | Lets Control use the real mouse and keyboard. With it off, Control can still open apps and sites and use controls that support Windows UI Automation |
+| `autopilot_resume_ms` | `1500` | How long Control waits after you last used the mouse or keyboard |
+| `autopilot_excluded_apps` | `[]` | Applications it never reads, by process name, for example `["KeePassXC"]` |
+| `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | A key such as `ctrl+alt+g`, and whether it starts `guide` or `control` |
+| `autopilot_idle_minutes` | `5` | Ends it after this long without a request or a new step |
+| `autopilot_max_steps` | `25` | Looks and decisions per request |
+
+Control pauses when you move the mouse or press a key. It looks again after the pause. It asks before sending, buying, deleting and similar things, and before clicking something Windows cannot identify. It refuses password fields, administrator windows and Jarvis's own windows. It will not type, press keys, drag or right-click in a terminal or script console.
+
+With a local model everything stays on your PC. With another, the window in front goes to that provider while Autopilot is on. What is on the screen is not saved to the log or the diary. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name, and Control needs the name.
+
 ### Gesture snapping
 
 Gesture snapping moves and scrolls windows with your hand through the webcam. It is off by default: turn on **Allow Gesture Control** in Settings → Computer control → Gesture control (`gesture_snap_enabled`) and restart Jarvis. That only makes it available; the camera turns on when you say "start gesture control" (or "start gesture controls", "turn on gestures", "enable gesture snapping" and similar) and off when you say "stop gesture control" (or "turn off gestures" and similar).

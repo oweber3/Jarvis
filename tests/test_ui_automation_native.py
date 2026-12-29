@@ -115,6 +115,28 @@ def test_snapshot_never_reveals_password_values(app):
     assert 'hunter2' not in json.dumps(snap)
 
 
+def test_autopilot_observes_the_fixture_switch_without_exposing_its_password(app):
+    from types import SimpleNamespace
+    from jarvis.autopilot.observer import Observer, WindowsScreen
+    from jarvis.platform.windows import ui_automation as ui, visible_controls
+
+    class FixtureScreen(WindowsScreen):
+        def front(self):
+            return {"hwnd": app.hwnd, "application": "Fixture"}
+
+    observer = Observer(SimpleNamespace(screen_awareness_enabled=False), FixtureScreen())
+    seen = observer.look()
+    assert not seen.captured
+    assert visible_controls.read(app.hwnd).protected
+    assert not any(t.kind == 'edit' and t.name == 'Password:' for t in seen.targets)
+    assert 'hunter2' not in repr(seen)
+    wrap = next(t for t in seen.targets if t.name == 'Word wrap')
+    assert wrap.state == 'off'
+    ui.act('toggle', app.window, 'Word wrap', 'on')
+    assert app.wait_for('toggle:Word wrap=1')
+    assert observer.glance().state_of(wrap) == 'on'
+
+
 def test_click_by_snapshot_id_and_by_name_invokes_buttons(app):
     from jarvis.platform.windows import ui_automation as ui
     snap = ui.snapshot(app.window)

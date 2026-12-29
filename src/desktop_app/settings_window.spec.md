@@ -11,7 +11,7 @@ The built-in pages, in order, are
 3. **Voice** has microphone, wake word, follow-up, speaking (including early speech), voice recognition and enrolment, interruption and dictation.
 4. **Privacy** has the provider table, memory, activity log, documents and location.
 5. **Connections** has calendar and email, smart home, TV, Apple Music, web search, phone and speaker access and MCP servers.
-6. **Computer control** has quick commands, application and window controls, screen awareness, file deletion and gestures.
+6. **Computer control** has quick commands, application and window controls, screen awareness, file deletion, Autopilot and gestures.
 7. **Advanced** has speech recognition tuning, model servers and embeddings, time limits, echo and reset.
 
 An enabled local extension can register pages after these via the extension API. Its first declaration of a key wins unless built in. Registration sees the whole configuration. A broken extension is skipped. A disabled extension's settings stay in the file.

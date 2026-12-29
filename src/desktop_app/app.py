@@ -141,6 +141,12 @@ class ReplyModeSignals(QObject):
     state = pyqtSignal(str, list)
 
 
+class AutopilotSignals(QObject):
+    """Carries Autopilot's events (``jarvis.autopilot.protocol``) to the GUI thread; ``None`` when the daemon is gone."""
+
+    event = pyqtSignal(object)
+
+
 class ConfirmIpcSignals(QObject):
     """Carries a daemon subprocess's ``__CONFIRM__:`` lines, with that daemon's relay, to the GUI thread."""
 
@@ -156,7 +162,9 @@ def _should_emit_as_log(line: str) -> bool:
     Reply-mode state events are machine data; the daemon prints its own
     readable line for every switch. The web chat announcement carries the
     server's identity token, which stays between the daemon and the app.
+    Autopilot events carry labels naming what is on the user's screen.
     """
+    from jarvis.autopilot.protocol import EVENT_PREFIX as AUTOPILOT_EVENT_PREFIX
     from jarvis.daemon import (
         ASSISTANT_STATE_IPC_PREFIX, REPLY_MODE_EVENT_PREFIX, WEB_CHAT_EVENT_PREFIX,
     )
@@ -166,7 +174,17 @@ def _should_emit_as_log(line: str) -> bool:
         return False
     # Found anywhere: another thread's output can end up in front of them on the same line.
     return (CONFIRM_IPC_PREFIX not in line and WEB_CHAT_EVENT_PREFIX not in line
-            and ASSISTANT_STATE_IPC_PREFIX not in line)
+            and ASSISTANT_STATE_IPC_PREFIX not in line and AUTOPILOT_EVENT_PREFIX not in line)
+
+
+def autopilot_configured() -> bool:
+    """Whether Settings allow Autopilot on this computer."""
+    from jarvis.config import load_settings
+    try:
+        return sys.platform == "win32" and load_settings().autopilot_enabled
+    except Exception as exc:
+        debug_log(f"autopilot setting unavailable: {type(exc).__name__}", "desktop")
+        return False
 
 
 def _face_state_from_line(line: str):
@@ -2157,6 +2175,16 @@ class JarvisSystemTray:
         self.pointer_ring = pointer_ring.PointerRing(enabled=pointer_ring.configured_enabled())
         self.pointer_ring.start()
 
+        # Autopilot: the frame, Stop button and marks of a running session (see autopilot_overlay.spec.md).
+        from desktop_app.autopilot_overlay import AutopilotOverlay
+        self.autopilot_overlay = AutopilotOverlay()
+        self.autopilot_overlay.request.connect(self._send_autopilot_request)
+        self._autopilot_signals = AutopilotSignals()
+        self._autopilot_signals.event.connect(self._on_autopilot_event)
+        if self.is_bundled:
+            from jarvis.autopilot import session as autopilot
+            autopilot.set_presenter(self._autopilot_signals.event.emit)
+
         # Create dictation history window (hidden by default)
         from desktop_app.dictation_history import DictationHistoryWindow
         from jarvis.dictation.history import DictationHistory
@@ -2274,6 +2302,36 @@ class JarvisSystemTray:
         if state is not None:
             self._reply_mode_signals.state.emit(*state)
 
+    def _on_autopilot_event(self, event: object) -> None:
+        """Show an Autopilot event (GUI thread). ``None`` or a daemon that is not running closes the overlay."""
+        if event is None or not self.is_listening:
+            self._close_autopilot_overlay()
+        else:
+            self.autopilot_overlay.handle(event)
+
+    def _close_autopilot_overlay(self) -> None:
+        overlay = getattr(self, "autopilot_overlay", None)
+        if overlay is not None:
+            overlay.shutdown()
+
+    def _send_autopilot_request(self, request: dict) -> None:
+        """Pass an answer or a click of the overlay, or the tray's toggle, to the daemon."""
+        try:
+            if self.is_bundled:
+                from jarvis.autopilot import session as autopilot
+                autopilot.handle_request(request)
+            elif self.daemon_process is not None:
+                from jarvis.autopilot.protocol import encode_request
+                self.daemon_process.stdin.write(encode_request(request) + "\n")
+                self.daemon_process.stdin.flush()
+        except Exception as exc:
+            debug_log(f"autopilot request failed: {type(exc).__name__}", "desktop")
+
+    def toggle_autopilot(self, level: str) -> None:
+        """Start an Autopilot session at ``level`` or end the one that is on (tray)."""
+        if self.is_listening:
+            self._send_autopilot_request({"type": "toggle", "level": level})
+
     def toggle_jarvis(self) -> None:
         """Wake Jarvis as if the wake word were spoken alone, or deactivate him if already woken (orb click)."""
         if not self.is_listening:
@@ -2338,6 +2396,7 @@ class JarvisSystemTray:
         ring = getattr(self, "pointer_ring", None)
         if ring is not None:
             ring.shutdown()
+        self._close_autopilot_overlay()
         if self.is_listening:
             self.stop_daemon()
         # Stop memory viewer server
@@ -2402,6 +2461,13 @@ class JarvisSystemTray:
         self.face_action = add_action(self.menu, "", "orb", self.toggle_face_window)
         self.face_window.visibility_changed.connect(self._label_face_action)
         self._label_face_action(self.face_window.isVisible())
+
+        # Autopilot: each starts a session or ends the one that is on; shown only when Settings allow it
+        self.autopilot_menu = add_submenu("Autopilot", "eye")
+        add_action(self.autopilot_menu, "Guide On or Off", "eye", lambda: self.toggle_autopilot("guide"))
+        add_action(self.autopilot_menu, "Control On or Off", "orb", lambda: self.toggle_autopilot("control"))
+        self.autopilot_menu.menuAction().setVisible(False)
+        self._autopilot_allowed = False
         self.reply_mode_menu = ReplyModeMenu()
         self.reply_mode_menu.mode_requested.connect(self.request_reply_mode)
         self.menu.addMenu(self.reply_mode_menu.menu)
@@ -2428,7 +2494,11 @@ class JarvisSystemTray:
         self.tray_icon.setContextMenu(self.menu)
 
     def _show_listening_state(self, listening: bool) -> None:
-        """Label the listening toggle and the status line, with a status dot in the status colour."""
+        """Label the listening toggle and the status line, with a status dot in the status colour, and offer
+        Autopilot while Jarvis runs with it allowed."""
+        menu = getattr(self, "autopilot_menu", None)
+        if menu is not None:
+            menu.menuAction().setVisible(listening and self._autopilot_allowed)
         if listening:
             self.toggle_action.setText("Stop Listening")
             set_menu_icon(self.toggle_action, "stop")
@@ -3007,6 +3077,7 @@ class JarvisSystemTray:
         self._notifications.reset_downloads()
         self._settings_baseline = None
         self._refresh_web_chat_setting()
+        self._autopilot_allowed = autopilot_configured()
         self._set_chat_daemon_status("starting")
         try:
             if self.is_bundled:
@@ -3047,6 +3118,10 @@ class JarvisSystemTray:
                 # treat a non-TTY stdin as "no monitor" on non-Windows, and a
                 # stray /dev/null wouldn't kill it.
                 env["JARVIS_STDIN_IPC"] = "1"
+                # Marks this daemon's Autopilot lines, so nothing it merely prints can pass for one.
+                import secrets
+                from jarvis.autopilot.protocol import KEY_VARIABLE
+                self._autopilot_key = env[KEY_VARIABLE] = secrets.token_hex(16)
 
                 # Use creationflags to prevent console window popup on Windows
                 # CREATE_NEW_PROCESS_GROUP is needed for CTRL_BREAK_EVENT to work
@@ -3110,6 +3185,7 @@ class JarvisSystemTray:
             set_dialog_callback(None)
         except Exception:
             pass
+        self._close_autopilot_overlay()
         if self.is_listening:
             status = "stopped" if self._daemon_stop_expected else "crashed"
             self._notifications.reset_downloads()
@@ -3142,13 +3218,18 @@ class JarvisSystemTray:
         if not process.stdout:
             return
 
+        from jarvis.autopilot.protocol import EVENT_PREFIX as AUTOPILOT_EVENT_PREFIX, parse_event
         from jarvis.daemon import WEB_CHAT_EVENT_PREFIX
         from jarvis.tools.confirmation_pipe import CONFIRM_IPC_PREFIX
 
+        autopilot_key = getattr(self, "_autopilot_key", "")
         try:
             while True:
                 line = process.stdout.readline()
                 if not line:
+                    signals = getattr(self, "_autopilot_signals", None)
+                    if signals is not None and self.daemon_process is process:
+                        signals.event.emit(None)
                     # EOF - process has ended
                     debug_log("log reader: EOF reached, daemon stdout closed", "desktop")
                     break
@@ -3159,10 +3240,15 @@ class JarvisSystemTray:
                 # another daemon thread at the same moment can end up in front of them.
                 confirm_at = line.find(CONFIRM_IPC_PREFIX)
                 web_chat_at = line.find(WEB_CHAT_EVENT_PREFIX)
+                autopilot_at = line.find(AUTOPILOT_EVENT_PREFIX + autopilot_key) if autopilot_key else -1
                 if confirm_at >= 0:
                     self._confirm_ipc_signals.line_received.emit(line[confirm_at:], relay)
                 elif web_chat_at >= 0 and self.daemon_process is process:
                     self._take_web_chat_announcement(line[web_chat_at:])
+                elif autopilot_at >= 0 and self.daemon_process is process:
+                    event = parse_event(line[autopilot_at:], autopilot_key)
+                    if event is not None:
+                        self._autopilot_signals.event.emit(event)
                 face_state = _face_state_from_line(line)
                 # Lines still buffered from a daemon that was stopped or replaced must not wake the
                 # face the tray has already put to sleep.
@@ -3232,6 +3318,7 @@ class JarvisSystemTray:
         proc = self.daemon_process
         try:
             self._daemon_stop_expected = True
+            self._close_autopilot_overlay()
             self._notifications.reset_downloads()
             self._set_chat_daemon_status("stopping")
             if self.is_bundled and thread:

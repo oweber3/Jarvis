@@ -79,9 +79,11 @@ def match_command(text, cfg, language=None, addressed=True, ambient=False, limit
     return None
 
 
-def dispatch(result: FastMatch, db, cfg, text, language=None, *, executor=None, quiet=False):
-    """Execute through central validation/confirmation, including reclassification."""
+def dispatch(result: FastMatch, db, cfg, text, language=None, *, executor=None, quiet=False, own_words=True):
+    """Execute through central validation/confirmation, including reclassification. ``own_words``: ``text`` is what
+    the user said or typed, so the tool runs as their own command (``request_scope.user_command``)."""
     from ..tools.registry import BUILTIN_TOOLS
+    from ..tools.request_scope import user_commanding
     if executor is None:
         from ..tools.registry import run_tool_with_retries
         executor = run_tool_with_retries
@@ -93,9 +95,10 @@ def dispatch(result: FastMatch, db, cfg, text, language=None, *, executor=None, 
         args_log = json.dumps(sorted(result.args))
     debug_log(f'FAST_ROUTE family={result.family} tool={result.tool_name} args={args_log}', 'routing')
     try:
-        outcome = executor(db=db, cfg=cfg, tool_name=result.tool_name, tool_args=result.args,
-                           system_prompt='', original_prompt=text, redacted_text=redact(text),
-                           max_retries=1, language=language, quiet=quiet)
+        with user_commanding(result.tool_name if own_words else None):
+            outcome = executor(db=db, cfg=cfg, tool_name=result.tool_name, tool_args=result.args,
+                               system_prompt='', original_prompt=text, redacted_text=redact(text),
+                               max_retries=1, language=language, quiet=quiet)
     except Exception as exc:  # noqa: BLE001 - a tool's unexpected error is a failed action, not a failed turn
         # The message can carry paths or device details, so only its type is logged and none of it is said.
         debug_log(f'FAST_ROUTE {result.command_id} raised {type(exc).__name__}; reporting failure.', 'routing')

@@ -1,26 +1,35 @@
 """
-Windows only helpers for the wake screen effect (``wake_overlay``).
+Windows only helpers for desktop overlay windows (``wake_overlay``, ``pointer_ring``, ``autopilot_overlay``).
 
 - ``fullscreen_monitor_rect``: the monitor a full-screen foreground app covers,
   so games and full-screen video are left alone.
 - ``make_never_activate``: marks an overlay window so Windows never activates it.
+- ``exclude_from_capture``: excludes an overlay window from screen captures.
+- ``client_area_animations_enabled``: reads the Windows "show animations" preference.
+- ``monitor_rects``: lists monitors with their native physical rects and device names.
 
 Every call fails safe: on any other platform, or if a Windows API call fails,
-it reports no full-screen app and leaves the window as Qt made it.
+it reports no full-screen app, no monitors, animations enabled, and leaves the
+window as Qt made it.
 """
 
 from __future__ import annotations
 
 import sys
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from jarvis.debug import debug_log
 
 # The desktop and taskbar can be the foreground window and cover a monitor.
 _SHELL_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
 _MONITOR_DEFAULTTONULL = 0
+_MONITORINFOF_PRIMARY = 0x1
 _GWL_EXSTYLE = -20
 _WS_EX_NOACTIVATE = 0x08000000
+WDA_EXCLUDEFROMCAPTURE = 0x11
+_SPI_GETCLIENTAREAANIMATION = 0x1042
+
+MonitorRecord = Tuple[str, Tuple[int, int, int, int], Tuple[int, int, int, int], bool]
 
 
 def make_never_activate(hwnd: int) -> bool:
@@ -97,3 +106,113 @@ def fullscreen_monitor_rect() -> Optional[Tuple[int, int, int, int]]:
     except Exception as exc:
         debug_log(f"full-screen check failed: {exc}", "desktop")
         return None
+
+
+def exclude_from_capture(hwnd: int) -> bool:
+    """Exclude window ``hwnd`` from screen captures using ``WDA_EXCLUDEFROMCAPTURE``.
+
+    Returns ``True`` when Windows accepts the request, ``False`` otherwise.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+        return bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+    except Exception as exc:
+        debug_log(f"capture exclusion call failed ({type(exc).__name__})", "desktop")
+        return False
+
+
+def client_area_animations_enabled() -> bool:
+    """Whether Windows client-area animations are turned on (``True`` when unavailable)."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SystemParametersInfoW.argtypes = [
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        user32.SystemParametersInfoW.restype = wintypes.BOOL
+        enabled = wintypes.BOOL(True)
+        if not user32.SystemParametersInfoW(_SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0):
+            return True
+        return bool(enabled.value)
+    except Exception as exc:
+        debug_log(f"animation preference read failed ({type(exc).__name__})", "desktop")
+        return True
+
+
+def monitor_rects() -> List[MonitorRecord]:
+    """Enumerate monitors as ``(device_name, physical_rect, work_rect, is_primary)``.
+
+    Rectangles are native ``(left, top, right, bottom)`` virtual-desktop pixels.
+    Returns ``[]`` off Windows or if enumeration fails.
+    """
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+                ("szDevice", wintypes.WCHAR * 32),
+            ]
+
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFOEXW)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+        monitor_proc = ctypes.WINFUNCTYPE(
+            wintypes.BOOL,
+            wintypes.HMONITOR,
+            wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT),
+            wintypes.LPARAM,
+        )
+        user32.EnumDisplayMonitors.argtypes = [
+            wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT),
+            monitor_proc,
+            wintypes.LPARAM,
+        ]
+        user32.EnumDisplayMonitors.restype = wintypes.BOOL
+
+        records: List[MonitorRecord] = []
+
+        @monitor_proc
+        def _collect(hmonitor, _hdc, _lprect, _lparam):
+            info = MONITORINFOEXW()
+            info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+            if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+                m, w = info.rcMonitor, info.rcWork
+                records.append((
+                    info.szDevice,
+                    (int(m.left), int(m.top), int(m.right), int(m.bottom)),
+                    (int(w.left), int(w.top), int(w.right), int(w.bottom)),
+                    bool(info.dwFlags & _MONITORINFOF_PRIMARY),
+                ))
+            return True
+
+        if not user32.EnumDisplayMonitors(None, None, _collect, 0):
+            return []
+        return records
+    except Exception as exc:
+        debug_log(f"monitor enumeration failed ({type(exc).__name__})", "desktop")
+        return []

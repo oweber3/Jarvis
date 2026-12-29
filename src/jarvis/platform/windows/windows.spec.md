@@ -12,6 +12,8 @@ Native Windows control is two layers. `jarvis.platform.windows` holds OS functio
 - All tools in this spec are routine local actions and need no confirmation, with two exceptions: an `inputControl` hotkey that closes or deletes (see below) needs voice confirmation, and `uiControl` (`ui_automation.spec.md`) needs voice confirmation to act on a control named for an irreversible action and denies typing into or reading a password field.
 - `windows_tools_enabled` (default `true`) disables every tool in this spec. A disabled tool returns a failure naming the key and touches nothing.
 - Process data is limited to executable names, counts, memory and CPU share. Command lines and window titles are never read by these tools. The one exception is the user's explicit, opt-in activity log, which records the foreground application and a redacted window title (`memory/activity_log.spec.md`).
+- `screen.session_locked()` says whether this Windows session is locked, and `screen.read_lines(image)` returns OCR lines with their word boxes; both serve Autopilot (`autopilot/autopilot.spec.md`).
+- `pointer_input.py` sends clicks, drags, wheel steps, text and key combinations with `SendInput`, for Autopilot's Control only. Every event carries Jarvis's mark, so `InputWatcher` can tell the user's own input from it. Text and drags stop between groups of events when asked. A stop during pointer movement also cancels position correction and the following click or wheel input. Clicks, key combinations and groups of typed characters check for a stop after preparation under the input lock, immediately before dispatch. `release_all` lets go of every key and button that is held. `autopilot/control.py` judges what may be done.
 
 ## systemVolume
 
