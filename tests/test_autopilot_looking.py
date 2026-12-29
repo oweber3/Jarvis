@@ -343,6 +343,15 @@ def test_separate_text_lines_cannot_run_into_a_value_the_user_asked_to_copy():
     assert not any("abc@" in line for line in lines)
 
 
+@pytest.mark.parametrize("label,value", [("token:", "invented-value"), ("Code:", "123456")])
+def test_positions_do_not_interrupt_redaction_across_adjacent_labels(label, value):
+    seen = Observation(1, "Reports", WINDOW, (), (label, value, "Ready"),
+                       text_rects=((0, 0, 30, 10), (30, 0, 60, 10), (0, 10, 30, 20)))
+    text = planning.describe(seen)
+    assert value not in text
+    assert "REDACTED" in text and "Ready" in text
+
+
 class Backend:
     def __init__(self, *replies):
         self.replies, self.calls = list(replies), []

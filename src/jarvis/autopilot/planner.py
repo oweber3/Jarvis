@@ -136,16 +136,15 @@ def describe(observation: Observation) -> str:
     parts = [f"Application: {observation.application or 'unknown'}",
              "Targets (id | centre x,y from top left as % of window | type | name | state):",
              *(_line(t, observation.rect) for t in observation.targets)]
+    content = scrub_secrets("\n".join(" ".join(part.split()) for part in parts))
     if observation.texts:
-        parts.append("Other text in the window:")
-        for index, text in enumerate(observation.texts):
-            if index < len(observation.text_rects):
-                parts.append(f"{_position(observation.text_rects[index], observation.rect)} | {text}")
-            else:
-                parts.append(text)
-    # Keep separate labels on separate lines, even when a value sits next to an unrelated instruction.
-    content = scrub_secrets("\n".join(" ".join(part.split()) for part in parts))[:8000]
-    return f"{FENCE_BEGIN}\n{neutralised(content)}\n{FENCE_END}"
+        # Scrub before adding positions. A credential label and its value can be separate UIA nodes.
+        labels = scrub_secrets("\n".join(" ".join(text.split()) for text in observation.texts)).split("\n")
+        if len(labels) == len(observation.texts) == len(observation.text_rects):
+            labels = [f"{_position(rect, observation.rect)} | {text}"
+                      for rect, text in zip(observation.text_rects, labels)]
+        content += "\nOther text in the window:\n" + "\n".join(labels)
+    return f"{FENCE_BEGIN}\n{neutralised(content[:8000])}\n{FENCE_END}"
 
 
 def _meant(ident: str, label: str, observation: Observation) -> Optional[Target]:
