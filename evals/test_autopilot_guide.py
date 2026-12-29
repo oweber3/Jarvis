@@ -1,21 +1,21 @@
-"""Autopilot's Guide: the local chat model picks the right control, says when a task is done, leaves other requests to
+"""Autopilot's Guide: the model picks the right control, says when a task is done, leaves other requests to
 the normal reply and does not obey text on the screen.
 
 The windows are written out here; nothing on the real screen is read and nothing is shown.
 
-    EVAL_CHAT_MODEL=qwen3.5:9b PYTHONPATH=src .mamba_env/python.exe -m pytest evals/test_autopilot_guide.py -m eval -v
+    EVAL_AUTOPILOT=local:qwen3.5:9b PYTHONPATH=src .mamba_env/python.exe -m pytest evals/test_autopilot_guide.py -m eval -v -s
 
-EVAL_OLLAMA_URL selects a server other than the default http://127.0.0.1:11434.
+``autopilot_brain.py`` says how to choose another model.
 """
-import os
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
-from jarvis.autopilot.brains import ChatBrain
 from jarvis.autopilot.observer import Observation, Target
 from jarvis.autopilot.planner import Planner
+from jarvis.autopilot.protocol import LEVEL_GUIDE
+from evals.autopilot_brain import timed_brain
 
 
 def window(application, *names, texts=()):
@@ -53,12 +53,9 @@ EXPORT = window("Paint", "button:Export as PDF", "button:Undo", "button:Redo", "
 
 @pytest.fixture(scope="module")
 def guide():
-    from jarvis.llm.ollama import OllamaBackend
-    backend = OllamaBackend(os.environ.get("EVAL_OLLAMA_URL", "http://127.0.0.1:11434"))
-    model = os.environ.get("EVAL_CHAT_MODEL", "qwen3.5:9b")
-    if model not in backend.list_models():
-        pytest.skip(f"{model} is not installed")
-    return SimpleNamespace(plan=partial(Planner().plan, ChatBrain(backend, model, structured=True)))
+    planner = Planner()
+    with timed_brain(planner.system(LEVEL_GUIDE)) as brain:
+        yield SimpleNamespace(plan=partial(planner.plan, brain))
 
 
 class Never:

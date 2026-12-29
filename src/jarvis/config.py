@@ -531,7 +531,7 @@ class Settings:
     autopilot_codex_model: str = "gpt-6.1-terra"
     autopilot_codex_effort: str = "low"
     autopilot_codex_fast: bool = False
-    autopilot_claude_model: str = "haiku"
+    autopilot_claude_model: str = "sonnet"
     autopilot_claude_effort: str = "low"
     autopilot_share_with_cloud: bool = False
     autopilot_input_enabled: bool = False
@@ -1298,7 +1298,7 @@ def get_default_config() -> Dict[str, Any]:
         "autopilot_codex_model": "gpt-6.1-terra",
         "autopilot_codex_effort": "low",
         "autopilot_codex_fast": False,  # answers sooner and uses more of the ChatGPT allowance
-        "autopilot_claude_model": "haiku",
+        "autopilot_claude_model": "sonnet",
         "autopilot_claude_effort": "low",
         # What is on the screen may be sent to a cloud model while a session is on
         "autopilot_share_with_cloud": False,

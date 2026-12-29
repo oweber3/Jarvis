@@ -89,6 +89,18 @@ def test_a_model_that_cannot_see_gets_no_picture():
         assert ("images" in backend.calls[0][0][-1]) is sees
 
 
+def test_a_model_that_gives_nothing_under_a_schema_is_asked_without_one_from_then_on():
+    class Picky(Backend):
+        def chat_cancellable(self, model, messages, cancel, **options):
+            answer = super().chat_cancellable(model, messages, cancel, **options)
+            return {"message": {"content": ""}} if "format" in options["extra_options"] else answer
+    backend = Picky()
+    brain = brains.ChatBrain(backend, "m", structured=True)
+    assert brain.ask("s", "t", schema={"type": "object"}) == ANSWER
+    assert brain.ask("s", "t", schema={"type": "object"}) == ANSWER
+    assert len(backend.calls) == 3
+
+
 # -- Claude ----------------------------------------------------------------------------------------------------
 
 class Claude:

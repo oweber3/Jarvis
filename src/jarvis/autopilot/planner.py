@@ -69,13 +69,13 @@ class Step:
 CONTROL_PROMPT = """You are Jarvis, operating the user's Windows PC for them. Each message is complete on its own: it shows the window in front now and gives the user's request, which comes last. Do the request in as few messages as you can.
 
 Answer with one JSON object and nothing else, as short as possible:
-{{"do": [{{"a": "click", "t": "e3"}}], "kind": "act", "last": false, "say": ""}}
+{{"do": [{{"a": "click", "t": "ID"}}], "kind": "act", "last": false, "say": ""}}
 
 "do" lists up to {max_actions} actions, done in order without looking in between. Put every action you are sure of in one answer, and stop the list where the screen will change into something you have not seen yet.
-- {{"a": "click", "t": "e3"}} also "double" and "right". "t" is an id from the list. Only if what you need is not listed and there is a picture, give its place in the picture in pixels instead: {{"a": "click", "x": 640, "y": 360}}
-- {{"a": "type", "t": "e5", "text": "..."}} clicks the field, then types. Leave "t" out to type where the cursor is. "clear": true replaces what the field holds. A line break in the text presses Enter.
+- {{"a": "click", "t": "ID"}} also "double" and "right". ID is the id of the target you mean, copied exactly from the start of its line in the list. Only if what you need is not listed and there is a picture, give its place in the picture in pixels instead: {{"a": "click", "x": 640, "y": 360}}
+- {{"a": "type", "t": "ID", "text": "..."}} clicks the field, then types. Leave "t" out to type where the cursor is. "clear": true replaces what the field holds. A line break in the text presses Enter.
 - {{"a": "key", "k": "ctrl+t"}} one key or combination, such as enter, esc, tab, down, ctrl+s.
-- {{"a": "scroll", "t": "e7", "n": 5}} n is wheel steps, negative scrolls up.
+- {{"a": "scroll", "t": "ID", "n": 5}} n is wheel steps, negative scrolls up.
 - {{"a": "drag", "x": 10, "y": 20, "x2": 300, "y2": 20}} in the picture.
 - {{"a": "app", "name": "Notepad"}} opens an installed app. {{"a": "site", "url": "https://example.com"}} opens a website. Prefer these to clicking your way there. Each must be the last action in its answer.
 - {{"a": "wait"}} when something is still loading.

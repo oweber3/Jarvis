@@ -88,7 +88,15 @@ class ChatBrain:
         if self._effort:
             options["reasoning_effort"] = self._effort
         if schema and self._structured:
-            options["format"] = schema
+            answer = self._chat(messages, cancel, {**options, "format": schema})
+            if answer:
+                return answer
+            # Some models (gpt-oss) give nothing at all when held to a schema; the instructions alone do for them.
+            self._structured = False
+            debug_log("no answer under a schema; asking without one", "autopilot")
+        return self._chat(messages, cancel, options)
+
+    def _chat(self, messages: list, cancel: Any, options: dict) -> str:
         response = self._backend.chat_cancellable(self._model, messages, cancel, timeout_sec=ANSWER_TIMEOUT_SEC,
                                                   extra_options=options, thinking=False)
         return ((response or {}).get("message") or {}).get("content") or ""
