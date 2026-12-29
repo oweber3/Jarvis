@@ -8,6 +8,8 @@ html2text>=2020.1.16
 playwright>=1.40.0
 numpy<2.0.0
 faster-whisper==1.0.3
+# Whisper model downloads. Release 1.0 and later report progress without file names, which the Logs window shows.
+huggingface_hub>=0.36,<1.0
 setuptools<81
 sounddevice==0.5.6
 pytesseract==0.3.13
