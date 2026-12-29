@@ -234,6 +234,8 @@ The guide covers local model servers, speech recognition, Low Power Mode, voices
 
 ### Dictation at a glance
 
+If history is damaged, Jarvis keeps a local copy beside the history file before saving new entries. These `dictation_history.json.*.bak` files can contain private text. Clearing history leaves recovery copies in place.
+
 | Platform | Default hotkey |
 | :--- | :--- |
 | Windows | Ctrl + Win |

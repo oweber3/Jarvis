@@ -7,11 +7,17 @@ Privacy-first: all data stays on disk, never leaves the machine.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+from filelock import FileLock
+
+from jarvis.debug import debug_log
 
 
 def _default_history_path() -> Path:
@@ -49,15 +55,14 @@ class DictationHistory:
             "timestamp": time.time(),
             "duration": round(duration, 1),
         }
-        with self._lock:
-            # Re-read from disk to pick up external changes (e.g. deletions
-            # made by the desktop app while the daemon runs in a subprocess).
-            self._entries = self._load()
-            self._entries.append(entry)
-            # Trim oldest entries if over limit
-            if len(self._entries) > self._max_entries:
-                self._entries = self._entries[-self._max_entries:]
-            self._save()
+
+        def append(entries):
+            entries.append(entry)
+            if len(entries) > self._max_entries:
+                del entries[:-self._max_entries]
+            return True
+
+        self._update(append)
         return entry
 
     def get_all(self) -> List[Dict[str, Any]]:
@@ -67,19 +72,22 @@ class DictationHistory:
 
     def delete(self, entry_id: str) -> bool:
         """Delete an entry by ID. Returns True if found and removed."""
-        with self._lock:
-            before = len(self._entries)
-            self._entries = [e for e in self._entries if e["id"] != entry_id]
-            if len(self._entries) < before:
-                self._save()
-                return True
+        def remove(entries):
+            for index, entry in enumerate(entries):
+                if entry["id"] == entry_id:
+                    del entries[index]
+                    return True
             return False
+
+        return self._update(remove)
 
     def clear(self) -> None:
         """Delete all entries."""
-        with self._lock:
-            self._entries = []
-            self._save()
+        def clear_entries(entries):
+            entries.clear()
+            return True
+
+        self._update(clear_entries)
 
     def reload_from_disk(self) -> None:
         """Re-read entries from the JSON file (thread-safe).
@@ -99,22 +107,63 @@ class DictationHistory:
     # Persistence
     # ------------------------------------------------------------------
 
+    def _read(self, *, recover=False) -> List[Dict[str, Any]]:
+        try:
+            raw = self._path.read_bytes()
+        except FileNotFoundError:
+            return []
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(data, list) or not all(
+                isinstance(e, dict) and isinstance(e.get("id"), str) and isinstance(e.get("text"), str)
+                and isinstance(e.get("timestamp", 0), (float, int))
+                and isinstance(e.get("duration", 0), (float, int))
+                for e in data
+            ):
+                raise ValueError("Invalid history entries")
+            return data
+        except (ValueError, RecursionError):
+            if recover:
+                # Keep the original in place until its replacement is complete.
+                with tempfile.NamedTemporaryFile(dir=self._path.parent, prefix=self._path.name + ".",
+                                                 suffix=".bak", delete=False) as backup:
+                    backup.write(raw)
+                    backup.flush()
+                    os.fsync(backup.fileno())
+                debug_log("Kept a backup of damaged dictation history", "dictation")
+            return []
+
     def _load(self) -> List[Dict[str, Any]]:
         try:
-            if self._path.exists():
-                with self._path.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if isinstance(data, list):
-                        return data
-        except Exception:
-            pass
-        return []
+            return self._read()
+        except OSError:
+            debug_log("Could not read dictation history", "dictation")
+            return []
 
-    def _save(self) -> None:
+    def _update(self, change: Callable[[list], bool]) -> bool:
+        """Serialise the whole read, edit and replace operation across desktop and daemon."""
+        with self._lock:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with FileLock(str(self._path) + ".lock", timeout=2):
+                    entries = self._read(recover=True)
+                    self._entries = entries.copy()
+                    if not change(entries):
+                        return False
+                    self._save(entries)
+                    self._entries = entries
+                    return True
+            except (OSError, ValueError, RecursionError):
+                debug_log("Could not save dictation history", "dictation")
+                return False
+
+    def _save(self, entries: List[Dict[str, Any]]) -> None:
+        fd, name = tempfile.mkstemp(dir=self._path.parent, prefix=self._path.name + ".", suffix=".tmp")
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("w", encoding="utf-8") as f:
-                json.dump(self._entries, f, ensure_ascii=False, indent=2)
-        except Exception as exc:
-            from jarvis.debug import debug_log
-            debug_log(f"failed to save dictation history: {exc}", "dictation")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(entries, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(name, self._path)
+        finally:
+            Path(name).unlink(missing_ok=True)
