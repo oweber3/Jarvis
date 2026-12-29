@@ -43,11 +43,49 @@ class TestVendorAccessKeys:
         assert token not in out
         assert "[REDACTED_OPENAI_KEY]" in out
 
+    def test_openai_project_key_with_separators_redacted(self):
+        token = "sk-proj-abc_DEF-1234567890abcdefghijklmnop"
+        out = redact(f"key is {token} here")
+        assert token not in out
+        assert "[REDACTED_OPENAI_KEY]" in out
+
+    def test_anthropic_key_redacted(self):
+        token = "sk-ant-api03-abcdef1234567890_ABCDEF-ghijkl"
+        out = redact(f"key is {token} here")
+        assert token not in out
+        assert "[REDACTED_ANTHROPIC_KEY]" in out
+
+    def test_github_fine_grained_pat_redacted(self):
+        token = "github_pat_11ABCDEFG0123456789abcdefghijk"
+        out = redact(f"token: {token}")
+        assert token not in out
+        assert "[REDACTED_GH_TOKEN]" in out
+
+    def test_slack_and_prefixed_tokens_redacted(self):
+        for token in ("xoxb-1234567890-abcdef", "gh_1234567890abcdef", "GCP-1234567890abcdef"):
+            out = redact(f"tok {token}")
+            assert token not in out
+            assert "[REDACTED_TOKEN]" in out
+
     def test_google_api_key_redacted(self):
         token = "AIza" + "B" * 35
         out = redact(token)
         assert token not in out
         assert "[REDACTED_GOOG_KEY]" in out
+
+
+@pytest.mark.unit
+class TestOrdinaryWordsPreserved:
+    @pytest.mark.parametrize("text", [
+        "ghostbusters film",
+        "ghostwriting guide",
+        "awesome-project-name",
+        "My github repository is public",
+        "AWS is a cloud provider",
+    ])
+    def test_ordinary_words_are_unchanged(self, text):
+        assert redact(text) == text
+        assert scrub_secrets(text) == text
 
 
 @pytest.mark.unit
@@ -84,6 +122,67 @@ class TestKeywordAnchoredCredentials:
         out = redact("oauth_token=qwertyuiop")
         assert "qwertyuiop" not in out
         assert "oauth_token=[REDACTED]" in out
+
+    @pytest.mark.parametrize("name, value", [
+        ("OPENAI_API_KEY", "abcdef123456789"),
+        ("ANTHROPIC_API_KEY", "fake1234567890abcd"),
+        ("AWS_SECRET_ACCESS_KEY", "fake1234567890"),
+        ("MY_TOKEN", "fake_value_123"),
+        ("DB_PASSWORD", "hunter2_fake"),
+    ])
+    def test_prefixed_env_credentials_redacted(self, name, value):
+        out = scrub_secrets(f"{name}={value}")
+        assert value not in out
+        assert f"{name}=[REDACTED]" in out
+
+    def test_env_assignment_with_vendor_key_keeps_vendor_label(self):
+        token = "sk-proj-abc_DEF-1234567890abcdefghijklmnop"
+        out = scrub_secrets(f"OPENAI_API_KEY={token}")
+        assert token not in out
+        assert "OPENAI_API_KEY=[REDACTED_OPENAI_KEY]" in out
+
+    def test_streaming_redaction_catches_split_keys(self):
+        from jarvis.reply.streaming import next_unit
+
+        samples = [
+            "Here is OPENAI_API_KEY=abcdef123456789. Done.",
+            "Token github_pat_11ABCDEFG0123456789abcdefghijk is fake. Done.",
+            "Key sk-proj-abc_DEF-1234567890abcdefghijklmnop here. Done.",
+            "Key sk-ant-api03-abcdef1234567890_ABCDEF-ghijkl here. Done.",
+            "Use AWS_SECRET_ACCESS_KEY=fake1234567890 next. Done.",
+            "Set MY_API_KEY= secret123456789 next. Done.",
+        ]
+        for text in samples:
+            expected = scrub_secrets(text)
+            for chunk_size in (1, 3, 7):
+                buf = ""
+                taken = 0
+                out = []
+                for idx in range(0, len(text), chunk_size):
+                    buf += text[idx:idx + chunk_size]
+                    while True:
+                        end = next_unit(buf, taken)
+                        if end is None:
+                            break
+                        out.append(scrub_secrets(buf[taken:end]))
+                        taken = end
+                out.append(scrub_secrets(buf[taken:]))
+                assert "".join(out) == expected
+
+    def test_redaction_does_not_backtrack_excessively(self):
+        import time
+
+        adversarial = [
+            "a_" * 5000 + " end",
+            "secret_" * 3000 + " end",
+            "sk-" + "a" * 10000 + "!",
+            "AWS_" + "x" * 10000 + " end",
+            "OPENAI_API_KEY=" + "x" * 10000,
+        ]
+        start = time.perf_counter()
+        for sample in adversarial:
+            scrub_secrets(sample)
+        assert time.perf_counter() - start < 1.0
 
 
 @pytest.mark.unit
