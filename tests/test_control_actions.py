@@ -78,6 +78,14 @@ def test_patterns(target):
     assert c.act(1, 2, 'tabitem', 'Save', 'set_text', 'x') == 'unsupported'
 
 
+def test_a_stop_during_the_lookup_means_nothing_is_done(target):
+    done, stop = [], threading.Event()
+    target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: done.append(1))
+    stop.set()
+    assert c.act(1, 2, 'button', 'Save', 'click', stop=stop) == 'stopped' and not done
+    assert c.hit_test(1, 2).complete
+
+
 def test_modal_invoke(target):
     closed = threading.Event()
     target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: closed.wait(3))
@@ -91,12 +99,12 @@ def test_modal_invoke(target):
 
 def test_deep_control_uses_point_window(target, monkeypatch):
     leaf = target
-    for _ in range(10):
+    for _ in range(c._MAX_PARENTS + 1):
         leaf.parent = Node(50033, 'Pane', leaf.parent)
         leaf = leaf.parent
     monkeypatch.setattr(c, '_native_window', lambda point: 77)
     hit = c.hit_test(1, 2)
-    assert hit.hwnd == 77 and len(hit.chain) == 9
+    assert hit.hwnd == 77 and len(hit.chain) == c._MAX_PARENTS and not hit.complete
 
 
 def test_default_false_does_not_allow_missing_password_property(target):

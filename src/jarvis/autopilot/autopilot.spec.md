@@ -107,20 +107,22 @@ One round is: look, one model call, up to eight actions, wait for the screen to 
 
 Every action is one call of `autopilotAction` with a single-use token, so central safety judges it and a confirmation covers exactly that action. The tool is offered to no model, bridge, extension or routine, and does nothing without the token of the action being taken.
 
-An action is judged by the control Windows reports at the point or with the focus at that moment. What the model or the screen calls it can only make it riskier.
+An action is judged by the control Windows reports at the point or with the focus at that moment. What the model or the look called it can only make it riskier. It is judged once more right before it is done, and nothing is done if the control or the verdict is another one by then.
 
 | Judged | Actions |
 |---|---|
 | Refused | Jarvis's own windows, windows that run as administrator, sign-in and security windows, password fields; typing, keys, dragging or right-clicks in terminals and script consoles; the Run box, Win+R and Win+X |
 | Confirmed in a dialog | Controls named in `needs_dialog` (`control_words/<language>.json`): uninstalling, formatting, restarting, shutting down |
-| Confirmed by voice | Controls with an irreversible name (sending, buying, deleting), a general yes in a window that offers one, running a program file, dragging, keys that delete, close or lock, Enter where it can send something, and clicks on something that Windows cannot identify |
+| Confirmed by voice | Controls with an irreversible name (sending, buying, deleting), a general yes in a window that offers one, running a program file whose name shows it is one, dragging, keys that delete, close or lock, single letters outside a text field, Enter where it can send something, and clicks, typing or activating keys on something that Windows cannot identify |
 | Routine | Everything else |
 
-- Enter is routine in search fields, a browser's address bar and an application's own text document.
-- One yes to clicking what Windows cannot identify covers that window until the request ends. It never covers a control that has a name.
+- Enter is routine in search fields (by the name Windows gives the field), a browser's address bar and an application's own text document. Enter or Space on a button is judged like a click on it.
+- Text goes only into a field. A line break at its end is an Enter of its own, judged where the focus is by then. Line breaks and tabs inside text are typed only into an application's own text document. Any other field gets such text set as its value, in place of what it holds, without a key being pressed.
+- One yes to clicking what Windows cannot identify covers that window until the request ends. It never covers a control that has a name, or another window of the application.
 - If the window or control is no longer what was looked at, nothing is done and the screen is looked at again. Before typing, the focus is checked once more after the click into the field.
+- A stop counts up to the last moment: it is checked after every lookup and before every click, key and message to a provider.
 - A control is used through its own UI Automation pattern first, and with the real pointer otherwise. Without `autopilot_input_enabled` only patterns are used, and an action that needs more says so.
-- A no, or no answer in time, ends the request. A new request or the end of the session withdraws the question.
+- A no, or no answer in time, ends the request. A new request or the end of the session withdraws the question; a question on the side leaves it open.
 
 ## Privacy
 

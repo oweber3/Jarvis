@@ -126,14 +126,19 @@ class ControlLoop:
     def begin(self, session: Any, task: Any, cancel: Any = None) -> Optional[str]:
         """Take on a new request: the words of the reply, empty when the work goes on, or ``None`` when it is not
         about the PC's windows."""
-        self._drop_pending()
         with self._lock:
             before = dict(self._work)
             work = self._work[id(task)] = _Work()
+        aside = False
         try:
             signal, check = self._checker(session, task, cancel)
-            step, seen, looked = self._decide(session, task, work, signal, check)
-            if step is not None and step.kind == "other":
+            try:
+                step, seen, looked = self._decide(session, task, work, signal, check)
+                aside = step is not None and step.kind == "other"
+            finally:
+                if not aside:
+                    self._drop_pending()  # a side question leaves an open question open
+            if aside:
                 return None
             words = self._advance(session, task, work, step, seen, looked, signal, check)
         except CannotAct as exc:
@@ -151,8 +156,12 @@ class ControlLoop:
         """Carry on with a request that a side question interrupted."""
         with self._lock:
             work = self._work.get(id(task))
-        if work is not None and work.asked is None:
+        if work is None:
+            return
+        if work.asked is None:
             self._spawn(session, task, work)
+        else:
+            self._service._phase(session, "asking")
 
     def _spawn(self, session: Any, task: Any, work: _Work) -> None:
         threading.Thread(target=self._run, args=(session, task, work), daemon=True, name="autopilot-control").start()
@@ -344,7 +353,7 @@ class ControlLoop:
             pending.judgement = Judgement(CONFIRM, "do something I cannot identify")
         with self._lock:
             work = self._work.get(id(pending.task))
-        if pending.problem is None and pending.judgement.blind and work and pending.seen.hwnd in work.blind:
+        if pending.problem is None and pending.judgement.blind and work and pending.judgement.hwnd in work.blind:
             pending.judgement = Judgement(SAFE)
         # ``perform`` reports a problem without acting.
         return Judgement(SAFE) if pending.problem is not None else pending.judgement
@@ -380,7 +389,7 @@ class ControlLoop:
             self._forget(pending)
             work.asked = None
             if pending.judgement is not None and pending.judgement.blind:
-                work.blind.add(pending.seen.hwnd)
+                work.blind.add(pending.judgement.hwnd)
             work.history.append(f"{told(act)}: " + (pending.done or "not done, the screen had changed"))
             self._spawn(session, task, work)
         if pending.done is not None:

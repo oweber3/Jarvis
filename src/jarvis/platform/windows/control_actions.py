@@ -15,6 +15,7 @@ from ._bounded import ActionOutcomeUnknown, WorkerUnavailable
 _PROPERTIES = (30001, 30003, 30005, 30010, 30011, 30019, 30020)
 _SLOTS = threading.BoundedSemaphore(8)
 _TIMEOUT = 3.0
+_MAX_PARENTS = 40
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Hit:
     process: str
     elevated: bool
     chain: tuple[Element, ...]
+    complete: bool = True  # the chain reaches the window, so what is not in it is not there
 
     def find(self, kind, name) -> Element | None:
         return next((e for e in self.chain if e.kind == kind and e.name == name), None)
@@ -98,7 +100,7 @@ def _inspect(client, point):
         nodes.append(node)
         kinds.append(kind)
         hwnd = hwnd or uia._cached(node, 30020, 0)
-        if kind == 'window' or len(nodes) == 9:
+        if kind == 'window' or len(nodes) == _MAX_PARENTS:
             break
         node = client.walker.GetParentElementBuildCache(node, cache)
     if not nodes:
@@ -107,6 +109,7 @@ def _inspect(client, point):
     if not hwnd:
         return None, ()
     window = _window(hwnd)
+    complete = not node or kinds[-1] == 'window'
     chain = []
     for index, node in enumerate(nodes):
         box = node.CachedBoundingRectangle
@@ -115,7 +118,7 @@ def _inspect(client, point):
                              (box.left, box.top, box.right, box.bottom), password,
                              bool(uia._cached(node, 30010, False)), str(uia._cached(node, 30011, '')),
                              'document' in kinds[index:]))
-    return Hit(*window, tuple(chain)), nodes
+    return Hit(*window, tuple(chain), complete), nodes
 
 
 def _perform(client, hit, nodes, kind, name, action, text, send):
@@ -159,7 +162,7 @@ def _perform(client, hit, nodes, kind, name, action, text, send):
     return 'unsupported'
 
 
-def _run(point, request=None):
+def _run(point, request=None, stop=None):
     """Bound each COM apartment, returning plain values before COM teardown.
 
     The dispatch deadline prevents a stalled lookup from acting after the caller
@@ -173,6 +176,8 @@ def _run(point, request=None):
     def send(method, *args, invoke=False):
         if time.monotonic() >= deadline:
             raise TimeoutError('Control lookup expired.')
+        if stop is not None and stop.is_set():
+            return 'stopped'
         if invoke:
             results.put(('invoke', time.monotonic()))
         method(*args)
@@ -225,5 +230,7 @@ def focused() -> Hit | None:
     return _run(None)
 
 
-def act(x, y, kind, name, action, text=None) -> str:
-    return _run((x, y), (kind, name, action, text))
+def act(x, y, kind, name, action, text=None, stop=None) -> str:
+    """``done``, ``changed`` (no such control there any more), ``unsupported`` or ``stopped`` (``stop`` was set
+    before anything was done)."""
+    return _run((x, y), (kind, name, action, text), stop)

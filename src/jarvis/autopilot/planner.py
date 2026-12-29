@@ -6,7 +6,7 @@ anything is shown or done: a target the look did not contain is never guessed at
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, List, Optional, Sequence, Tuple
 
 from ..debug import debug_log
@@ -73,7 +73,7 @@ Answer with one JSON object and nothing else, as short as possible:
 
 "do" lists up to {max_actions} actions, done in order without looking in between. Put every action you are sure of in one answer, and stop the list where the screen will change into something you have not seen yet.
 - {{"a": "click", "t": "ID"}} also "double" and "right". ID is the id of the target you mean, copied exactly from the start of its line in the list. Only if what you need is not listed and there is a picture, give its place in the picture in pixels instead: {{"a": "click", "x": 640, "y": 360}}
-- {{"a": "type", "t": "ID", "text": "..."}} clicks the field, then types. Leave "t" out to type where the cursor is. "clear": true replaces what the field holds. A line break in the text presses Enter.
+- {{"a": "type", "t": "ID", "text": "..."}} clicks the field, then types. Leave "t" out to type where the cursor is. "clear": true replaces what the field holds. A line break at the end presses Enter afterwards. Text with line breaks inside needs "clear": true, except in a text editor.
 - {{"a": "key", "k": "ctrl+t"}} one key or combination, such as enter, esc, tab, down, ctrl+s.
 - {{"a": "scroll", "t": "ID", "n": 5}} n is wheel steps, negative scrolls up.
 - {{"a": "drag", "x": 10, "y": 20, "x2": 300, "y2": 20}} in the picture.
@@ -251,6 +251,10 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
         if act is None:
             whole = False
             break
+        if act.kind == "type" and act.text.endswith("\n") and act.text.strip("\n"):
+            # Enter after the text is an action of its own, judged where the focus is by then.
+            actions += [replace(act, text=act.text.rstrip("\n")), Act("key", text="enter")]
+            continue
         actions.append(act)
         if act.kind in (APP, SITE):
             whole = item is items[-1]

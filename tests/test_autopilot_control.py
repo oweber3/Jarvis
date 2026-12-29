@@ -10,6 +10,7 @@ from jarvis.autopilot import loop as loops, planner as planning, session as sess
 from jarvis.autopilot.control import Act, CannotAct, Changed, Executor
 from jarvis.autopilot.observer import Glance, Observation, Target
 from jarvis.autopilot.planner import Step
+from jarvis.llm.errors import RequestCancelled
 from jarvis.platform.windows.control_actions import Element, Hit
 from jarvis.tools.confirmation import get_confirmation_store
 from tests.test_autopilot_session import Brain, Overlay
@@ -22,8 +23,8 @@ def element(kind, name="", *, password=False, web=False, ident=""):
     return Element(kind, name, (10, 10, 60, 30), password, True, ident, web)
 
 
-def hit(*chain, process="editor.exe", pid=APP_PID, hwnd=APP_WINDOW, elevated=False):
-    return Hit(hwnd, pid, process, elevated, tuple(chain))
+def hit(*chain, process="editor.exe", pid=APP_PID, hwnd=APP_WINDOW, elevated=False, complete=True):
+    return Hit(hwnd, pid, process, elevated, tuple(chain), complete)
 
 
 def target(name, kind="button", ident="e1"):
@@ -41,6 +42,7 @@ class Hands:
         self.at = self.focus = hit(*(chain or (element("button", "Save"),)), **window)
         self.done, self.pattern, self.classes = [], "done", "Editor"
         self.on_user = None
+        self.during = lambda: None    # happens while Windows looks the control up
         self.alive = self.starts = True
         self.released = 0
 
@@ -50,7 +52,8 @@ class Hands:
     def focused(self):
         return self.focus
 
-    def act(self, x, y, kind, name, action, text=None):
+    def act(self, x, y, kind, name, action, text=None, stop=None):
+        self.during()
         if self.pattern == "done":
             self.done.append((action, name) if text is None else (action, name, text))
         return self.pattern
@@ -172,14 +175,14 @@ def test_protected_windows_are_never_touched(act, window):
     assert judge(act, element("edit", "Name"), **window).tier == "DENY"
 
 
-@pytest.mark.parametrize("act", [Act("type", text="dir\n"), Act("key", text="enter"), click(how="right"),
+@pytest.mark.parametrize("act", [Act("type", text="dir"), Act("key", text="enter"), click(how="right"),
                                  Act("drag", (1, 1), end=(9, 9))], ids=lambda a: a.kind)
 def test_nothing_is_typed_or_pasted_into_a_terminal(act):
     assert judge(act, element("document", "Text"), process="WindowsTerminal.exe").tier == "DENY"
 
 
 def test_the_run_box_and_password_fields_are_refused():
-    typing = Act("type", text="calc\n")
+    typing = Act("type", text="calc")
     assert judge(typing, element("edit", "Open:"), process="explorer.exe", window_class="#32770").tier == "DENY"
     assert judge(Act("key", text="win+r"), element("edit", "x")).tier == "DENY"
     assert judge(Act("type", (35, 20), target("", "edit"), "x"), element("edit", "", password=True)).tier == "DENY"
@@ -196,7 +199,6 @@ def test_the_run_box_and_password_fields_are_refused():
     ids=["address bar", "text editor", "web chat", "web mail", "chat app"])
 def test_enter_is_asked_about_where_it_can_send_something(chain, window, tier):
     assert judge(Act("key", text="enter"), *chain, **window).tier == tier
-    assert judge(Act("type", text="hello\n"), *chain, **window).tier == tier
     assert judge(Act("type", text="hello"), *chain, **window).tier == "SAFE"
 
 
@@ -217,12 +219,93 @@ def test_another_window_at_the_place_means_looking_again():
         judge(click(), element("button", "Save"), pid=99, hwnd=8)
 
 
+def test_text_goes_only_into_a_field():
+    for kind in ("button", "hyperlink", "menuitem"):
+        with pytest.raises(CannotAct):
+            judge(Act("type", (35, 20), target("Send", kind), "x"), element(kind, "Send"))
+    assert judge(Act("type", (35, 20), text="x"), element("pane")).tier == "CONFIRM_VOICE"
+    page = element("document", "Mail", web=True, ident="RootWebArea")
+    assert judge(Act("type", text="x"), page).tier == "CONFIRM_VOICE", "a letter is a command there"
+    assert judge(Act("key", text="e"), page).tier == "CONFIRM_VOICE"
+
+
+def test_line_breaks_and_tabs_are_never_typed_where_they_could_press_something():
+    for text in ("one\ntwo", "\t\n", "\n"):
+        with pytest.raises(CannotAct):
+            judge(Act("type", text=text), element("edit", "Search"))
+        assert judge(Act("type", text=text), element("document", "Text")).tier == "SAFE"
+    hands = Hands(element("edit", "Notes"))
+    do(hands, Act("type", (35, 20), target("Notes", "edit"), "one\ntwo", clear=True))
+    assert hands.done == [("set_text", "Notes", "one\ntwo")]
+
+
+def test_enter_after_the_text_is_judged_on_its_own():
+    step = answer({"a": "type", "t": "e2", "text": "hello\n"})
+    assert [(a.kind, a.text) for a in step.actions] == [("type", "hello"), ("key", "enter")]
+
+
+@pytest.mark.parametrize("chord", ["enter", "space", "shift+space", "shift+enter"])
+def test_pressing_a_button_by_key_is_judged_like_clicking_it(chord):
+    key = Act("key", text=chord)
+    assert judge(key, element("button", "Send")).tier != "SAFE"
+    assert judge(key, element("button", "OK"), texts=("Delete 12 files permanently?",)).tier != "SAFE"
+    assert judge(key, element("button", "")).tier != "SAFE"
+    assert judge(key, element("button", "Bold")).tier == "SAFE"
+
+
+def test_enter_on_a_checkbox_is_asked_about_because_it_presses_the_default_button():
+    assert judge(Act("key", text="enter"), element("checkbox", "Remember me")).tier == "CONFIRM_VOICE"
+
+
+def test_a_program_file_is_never_run_unasked():
+    long = "one two three four five.exe"
+    for name in ("demo.exe", long):
+        assert judge(click(name, "listitem", "double"), element("listitem", name)).tier != "SAFE"
+        assert judge(Act("key", text="enter"), element("listitem", name)).tier != "SAFE"
+        assert judge(click(name, "listitem"), element("listitem", name)).tier == "SAFE", "it only selects it"
+    assert judge(click("setup.exe"), element("button", "setup.exe")).tier != "SAFE"
+
+
+def test_a_named_control_that_is_gone_is_looked_for_again():
+    with pytest.raises(Changed):
+        judge(click("Save"), element("pane"))
+    read = Act("click", (35, 20), Target("t1", "text", "Save", (10, 10, 60, 30)))
+    assert judge(read, element("pane")).tier == "CONFIRM_VOICE", "words read off a picture identify nothing"
+
+
+def test_a_field_whose_surroundings_are_unknown_is_no_address_bar():
+    assert judge(Act("key", text="enter"), element("edit", "Message"), process="chrome.exe",
+                 complete=False).tier == "CONFIRM_VOICE"
+
+
 # -- doing it --------------------------------------------------------------------------------------------------
 
 def do(hands, act, allowed=True):
     executor = Executor(SimpleNamespace(autopilot_input_enabled=allowed), hands)
     executor.judge(act, SEEN)
     return executor.perform(act, SEEN, threading.Event())
+
+
+@pytest.mark.parametrize("now", [element("button", "Send"), element("button", "Open")])
+def test_what_was_judged_must_still_be_there_when_it_is_done(now):
+    hands = Hands(element("button", "Save"))
+    executor = Executor(SimpleNamespace(autopilot_input_enabled=True), hands)
+    act_ = Act("key", text="enter")
+    assert executor.judge(act_, SEEN).tier == "SAFE"
+    hands.focus = hit(now)
+    with pytest.raises(Changed):
+        executor.perform(act_, SEEN, threading.Event())
+    assert hands.done == []
+
+
+def test_a_stop_while_the_control_is_looked_up_leaves_the_mouse_alone():
+    hands, stop = Hands(element("button", "Save")), threading.Event()
+    hands.pattern, hands.during = "unsupported", stop.set
+    executor, act_ = Executor(SimpleNamespace(autopilot_input_enabled=True), hands), click()
+    executor.judge(act_, SEEN)
+    with pytest.raises(RequestCancelled):
+        executor.perform(act_, SEEN, stop)
+    assert hands.done == []
 
 
 def test_a_control_is_used_by_its_own_pattern_before_the_mouse():
@@ -408,9 +491,45 @@ def test_one_yes_covers_what_has_no_name_in_that_window_but_never_a_risky_contro
     store.schedule(store.claim_approved(), cfg=rig.cfg)
     wait(lambda: any("Delete" in words for words in rig.said))
     assert len(rig.hands.done) == 3
-    rig.hands.at = hit(element("pane"))
+    rig.hands.at = hit(element("pane"), hwnd=APP_WINDOW + 1)
     rig.planner.steps = [blind]
     assert "cannot identify" in rig.service.instruct("play another"), "a new request asks again"
+
+
+def test_one_yes_does_not_reach_another_window_of_the_application(rig):
+    rig.hands.at = hit(element("pane"))
+
+    def covered():
+        rig.hands.at = hit(element("pane"), hwnd=APP_WINDOW + 1)
+        return act(Act("click", (35, 20)))
+    rig.planner.steps = [act(Act("click", (35, 20))), covered]
+    rig.service.instruct("play the game")
+    store = get_confirmation_store()
+    store.handle_voice_response("yes")
+    store.schedule(store.claim_approved(), cfg=rig.cfg)
+    wait(lambda: any("cannot identify" in words for words in rig.said))
+    assert len(rig.hands.done) == 1
+
+
+def test_a_side_question_leaves_the_open_question_open(rig):
+    rig.planner.steps = [risky(rig), Step("other"), Step("done", "It is sent.")]
+    rig.service.instruct("send it")
+    assert rig.service.instruct("what is the weather") is None
+    assert rig.overlay.last("phase")["phase"] == "asking"
+    store = get_confirmation_store()
+    store.handle_voice_response("yes")
+    store.schedule(store.claim_approved(), cfg=rig.cfg)
+    wait(lambda: "It is sent." in rig.said)
+    assert len(rig.hands.done) == 1
+
+
+def test_a_side_question_after_which_the_question_is_gone_ends_the_request(rig):
+    rig.planner.steps = [risky(rig), Step("other")]
+    rig.service.instruct("send it")
+    get_confirmation_store().clear_pending()
+    rig.service.instruct("what is the weather")
+    rig.service.tick(), rig.service.tick()
+    assert rig.hands.done == [] and rig.overlay.last("phase")["phase"] == "listening"
 
 
 def test_a_no_ends_the_request_and_nothing_is_done(rig):

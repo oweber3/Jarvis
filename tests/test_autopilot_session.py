@@ -194,12 +194,13 @@ def test_a_chosen_model_outlives_a_change_of_reply_mode(rig):
     assert rig.service.active
 
 
-def test_saving_another_model_ends_the_session(rig):
+@pytest.mark.parametrize("key", ["autopilot_codex_model", "api_model", "api_reasoning_effort"])
+def test_saving_another_model_ends_the_session(rig, key):
     rig.service.start()
     same = SimpleNamespace(**vars(rig.cfg))
     rig.service.adopt(same)
     assert rig.service.active
-    rig.service.adopt(SimpleNamespace(**{**vars(rig.cfg), "autopilot_codex_model": "another"}))
+    rig.service.adopt(SimpleNamespace(**{**vars(rig.cfg), key: "another"}))
     assert not rig.service.active
 
 

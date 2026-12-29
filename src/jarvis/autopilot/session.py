@@ -450,9 +450,9 @@ class AutopilotService:
                         if before is not None:
                             before.cancel = threading.Event()
                         session.task = before
+                self._phase(session, "showing" if session.marks else "listening")
                 if loop is not None and before is not None:
                     loop.go_on(session, before)
-                self._phase(session, "showing" if session.marks else "listening")
                 self._require(session)
                 return None
             if step is None or step.kind in ("look", "wait"):
@@ -628,7 +628,7 @@ class AutopilotService:
 _SESSION_KEYS = ("autopilot_brain", "autopilot_local_model", "autopilot_codex_model", "autopilot_codex_effort",
                  "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort",
                  "autopilot_share_with_cloud", "autopilot_input_enabled", "codex_enabled", "claude_enabled",
-                 "api_enabled", "api_base_url")
+                 "api_enabled", "api_base_url", "api_model", "api_reasoning_effort")
 
 
 class _Check:

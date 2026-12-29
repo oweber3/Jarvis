@@ -222,6 +222,9 @@ class SessionBrain:
                 # A session that has not seen the first answer to correct gets the whole message again.
                 message = text if unusable is None else f"{text}\n\n{again}"
                 try:
+                    _check(cancel)
+                    if self._closed:
+                        raise RequestCancelled()
                     answer = session.ask(message, image, cancel)
                 except RequestCancelled:
                     if not session.usable:
@@ -307,6 +310,7 @@ class _ClaudeTalk:
         if not self._settle(cancel, _INTERRUPTED_SEC):
             self._failed = True
             raise BrainError("Claude did not finish its last answer")
+        _check(cancel)
         self._session.send_user_text(text, [_Image(image)] if image else [])
         self.turns += 1
         self._busy = True
@@ -433,6 +437,7 @@ class _CodexTalk:
             content.append({"type": "image", "url": f"data:image/jpeg;base64,{image}"})
         params: dict = {"threadId": self._thread, "input": content, **self._brain.turn_options()}
         self._settle(cancel)
+        _check(cancel)
         try:
             turn = (self._client.request("turn/start", params, START_TIMEOUT_SEC).get("turn") or {}).get("id")
             self._active = turn

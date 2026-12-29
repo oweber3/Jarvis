@@ -303,3 +303,21 @@ def test_closing_stops_the_codex_child():
     brain.ask("s", "one")
     brain.close()
     wait(lambda: server.closes)
+
+
+@pytest.mark.parametrize("make", [lambda: claude(Claude()), lambda: codex()[0]], ids=["claude", "codex"])
+def test_nothing_is_sent_when_the_request_is_cancelled_just_as_the_session_is_ready(make, monkeypatch):
+    brain, stop = make(), threading.Event()
+    ready = brains._Opening.get
+
+    def get(self, *args, **kwargs):
+        session = ready(self, *args, **kwargs)
+        stop.set()
+        sent.append(session)
+        return session
+    sent = []
+    monkeypatch.setattr(brains._Opening, "get", get)
+    with pytest.raises(RequestCancelled):
+        brain.ask("s", "my screen", cancel=stop)
+    assert sent[0].turns == 0
+    brain.close()
