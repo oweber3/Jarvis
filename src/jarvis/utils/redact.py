@@ -20,7 +20,8 @@ _CREDENTIAL_CORE = (
     r"(?:(?:refresh|access|id|oauth)[-_]?)?token|api[-_]?key|"
     r"session(?:[-_]?id)?|sid|private[-_]?key|access[-_]?key)"
 )
-_CREDENTIAL = rf"(?:[A-Za-z0-9][A-Za-z0-9_\-]*[_-])?{_CREDENTIAL_CORE}"
+# The prefix is bounded: a match may start at every hyphen, so an open-ended one takes quadratic time.
+_CREDENTIAL = rf"(?:[A-Za-z0-9][A-Za-z0-9_\-]{{0,80}}[_-])?{_CREDENTIAL_CORE}"
 
 _EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,}", re.IGNORECASE)
 

@@ -272,6 +272,26 @@ def test_reading_sensitive_files_in_other_case_or_trailing_dots_requires_confirm
     assert tier({'operation': 'read', 'path': rel_path}) == SafetyTier.CONFIRM_DIALOG
 
 
+@pytest.mark.parametrize('operation', ['copy', 'move', 'rename'])
+@pytest.mark.parametrize('rel_path', [
+    '.ssh/id_rsa', '.aws/credentials', '.env', 'AppData/Local/Google/Chrome/User Data/Default/Cookies'])
+def test_a_sensitive_file_cannot_be_taken_elsewhere_and_read_without_confirmation(home, operation, rel_path):
+    source = home / rel_path
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text('FAKE_SECRET=123', encoding='utf-8')
+    args = {'operation': operation, 'path': rel_path}
+    args.update({'new_name': 'plain.txt'} if operation == 'rename' else {'destination': 'Downloads', 'new_name': 'plain.txt'})
+    assert tier(args) == SafetyTier.CONFIRM_DIALOG
+    assert run(args).success is False
+    assert source.exists() and not (home / 'Downloads' / 'plain.txt').exists()
+
+
+def test_copying_an_ordinary_document_stays_safe(home):
+    (home / 'Downloads' / 'notes.txt').write_text('hello', encoding='utf-8')
+    assert tier({'operation': 'copy', 'path': 'Downloads/notes.txt', 'destination': 'Downloads',
+                 'new_name': 'second.txt'}) == SafetyTier.SAFE
+
+
 def test_reading_ordinary_document_stays_safe(home):
     doc = home / 'Downloads' / 'environment_notes.txt'
     doc.write_text('hello', encoding='utf-8')

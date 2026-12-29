@@ -307,6 +307,10 @@ class LocalFilesTool(Tool):
             if important:
                 return request(SafetyTier.CONFIRM_DIALOG, f'{operation} file', target, mutates=True,
                                consequence=f'This will {operation} an item in or into an important system or user folder.')
+            if _is_sensitive_read_location(source):
+                # Otherwise the file could be put somewhere ordinary and read there without a question.
+                return request(SafetyTier.CONFIRM_DIALOG, f'{operation} sensitive file', str(source), mutates=True,
+                               consequence='This item may contain passwords, keys or saved sign-ins.')
             return request(action=f'{operation} file', target=target, mutates=True)
         path_arg = args.get("path")
         if not operation or not path_arg:

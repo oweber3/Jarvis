@@ -175,6 +175,7 @@ class TestKeywordAnchoredCredentials:
         adversarial = [
             "a_" * 5000 + " end",
             "secret_" * 3000 + " end",
+            "a-" * 5000 + " end",
             "sk-" + "a" * 10000 + "!",
             "AWS_" + "x" * 10000 + " end",
             "OPENAI_API_KEY=" + "x" * 10000,
