@@ -90,11 +90,18 @@ class TestEveryWindowUsesThePalette:
         assert dominant in _palette_surfaces(), (name, dominant)
 
     def test_accent_is_blue_not_amber(self, qapp, ui_windows, name):
-        from PyQt6.QtWidgets import QMessageBox
+        from PyQt6.QtGui import QFont
+        from PyQt6.QtWidgets import QMessageBox, QWidget
         widget = ui_windows.build(name)
         if isinstance(widget, QMessageBox):
             # The warning triangle is the platform's own icon, not part of the theme.
             widget.setIcon(QMessageBox.Icon.NoIcon)
+        # RGB subpixel smoothing adds amber and blue fringes to neutral text.
+        # Use greyscale antialiasing for this colour measurement only.
+        for control in [widget, *widget.findChildren(QWidget)]:
+            font = control.font()
+            font.setStyleStrategy(font.styleStrategy() | QFont.StyleStrategy.NoSubpixelAntialias)
+            control.setFont(font)
         amber, blue, total = _hue_share(ui_windows.render(widget))
         # A few amber pixels are fine (a real warning line, emoji); amber chrome is not.
         assert amber <= blue or amber < total * 0.006, (name, amber, blue)
