@@ -28,7 +28,7 @@ def set_service(service: Optional[SchedulerService]) -> None:
         _service = service
 
 
-def start(cfg: Any, announce: Callable[[str], None], *, db=None,
+def start(cfg: Any, announce: Callable[..., None], *, db=None,
           exclusive: Callable[[], ContextManager] = contextlib.nullcontext) -> Optional[SchedulerService]:
     """Open the store in the Jarvis database and start the scheduler thread.
 

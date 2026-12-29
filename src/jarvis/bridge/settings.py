@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, FrozenSet, Iterable
 
-from .tools import CLOUD_GATED_TOOLS
+from .tools import CLOUD_GATED_TOOLS, LISTS_REMINDERS_TOOLS
 
 
 @dataclass(frozen=True)
@@ -91,4 +91,7 @@ def share_private_turn(settings: BridgeSettings, sources: Iterable[str]) -> bool
     """Whether a private turn that quoted ``sources`` may reach the cloud model: only when it records at
     least one source and every one is turned on and shared now. An unknown source is never shared."""
     recorded = frozenset(sources)
-    return bool(recorded) and recorded <= settings.shared_private_sources
+    allowed = settings.shared_private_sources
+    if settings.share_lists_reminders:
+        allowed = allowed | LISTS_REMINDERS_TOOLS
+    return bool(recorded) and recorded <= allowed

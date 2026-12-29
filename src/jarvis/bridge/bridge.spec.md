@@ -65,6 +65,8 @@ The other mode's choice is untouched. The web chat's model picker is the interfa
 
 ## Per-mode settings
 
+The lists and reminders switch also controls recent dialogue from `listControl`, `noteControl` and `scheduleControl`, including due and missed announcements. The same check applies to reopened chats.
+
 Each bridge has the same bounds and sharing switches under its own prefix (`codex_*`, `claude_*`, `api_*`), one `FieldMeta` entry each, so the user can share differently with each provider.
 
 Calendar, email, documents, activity log and smart home each need their own explicit grant per provider. Configuration version 7 transfers a true source permission only to the Codex, Claude and API modes already allowed by the user. Unconfigured recipients and future modes inherit nothing. The bridge reads sharing settings for the request's recipient from the saved configuration on each request. It checks source grants again before execution and before returning data. A changed API address cannot grant a running connection access to the new recipient's sources.

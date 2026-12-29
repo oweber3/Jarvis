@@ -50,7 +50,7 @@ def routine_runs_between(schedule, start: float, end: float) -> List[float]:
 
 
 class SchedulerService:
-    def __init__(self, store: ScheduleStore, announce: Callable[[str], None], *,
+    def __init__(self, store: ScheduleStore, announce: Callable[..., None], *,
                  clock: Callable[[], float] = time.time,
                  routines: Optional[Callable[[], Iterable[Any]]] = None,
                  run_routine: Optional[Callable[[Any], None]] = None,
@@ -173,7 +173,7 @@ class SchedulerService:
 
     def _say(self, text: str) -> None:
         try:
-            self._announce(text)
+            self._announce(text, private_sources=("scheduleControl",))
         except Exception as exc:  # noqa: BLE001 - one failed announcement never stops the others
             debug_log(f"scheduler announcement failed ({type(exc).__name__})", "scheduler")
 
