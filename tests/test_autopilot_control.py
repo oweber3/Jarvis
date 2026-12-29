@@ -8,10 +8,11 @@ import pytest
 
 from jarvis.autopilot import loop as loops, planner as planning, session as sessions
 from jarvis.autopilot.control import Act, CannotAct, Changed, Executor
-from jarvis.autopilot.observer import Glance, Observation, Target
+from jarvis.autopilot.observer import Glance, Observation, Observer, Target
 from jarvis.autopilot.planner import Step
 from jarvis.llm.errors import RequestCancelled
 from jarvis.platform.windows.control_actions import Element, Hit
+from jarvis.platform.windows.visible_controls import Control, VisibleControls
 from jarvis.tools.confirmation import get_confirmation_store
 from tests.test_autopilot_session import Brain, Overlay
 
@@ -416,6 +417,95 @@ def wait(predicate):
     while not predicate() and time.monotonic() < deadline:
         time.sleep(0.002)
     assert predicate()
+
+
+class TestTransitions:
+    """Scripted decisions through the real session, observer, safety gate and executor. No desktop access."""
+
+    @pytest.fixture
+    def surface(self, rig):
+        class Surface:
+            hwnd = APP_WINDOW
+            controls_now = (Control("button", "Save", (10, 10, 60, 30)),)
+            texts = ()
+
+            def front(self):
+                return {"hwnd": self.hwnd, "application": "Editor"}
+
+            def bounds(self, hwnd):
+                return WINDOW
+
+            def controls(self, hwnd, rect):
+                return VisibleControls(self.controls_now, self.texts)
+
+        surface = Surface()
+        observer = Observer(SimpleNamespace(screen_awareness_enabled=False), surface)
+        rig.screen.look, rig.screen.glance = observer.look, observer.glance
+        rig.screen.captures_allowed = False
+        return surface
+
+    @pytest.mark.parametrize("outcome", ["dialog", "inline", "replaced"])
+    def test_failure_on_last_action_is_not_success(self, rig, surface, outcome):
+        def failed():
+            if outcome == "dialog":
+                surface.hwnd += 1
+            if outcome == "replaced":
+                surface.controls_now = (Control("button", "Retry", (10, 10, 60, 30)),)
+            surface.texts = ("Document is read only",)
+
+        rig.hands.during = failed
+        rig.planner.steps = [act(last=True, say="Saved."), Step("say", "The document is read only.")]
+        assert rig.service.instruct("Save this") == ""
+        wait(lambda: rig.said)
+        assert rig.said == ["The document is read only."] and rig.hands.done == [("click", "Save")]
+
+    @pytest.mark.parametrize("change", ["status", "enabled"])
+    def test_a_slow_window_is_making_progress_without_pictures(self, rig, surface, change):
+        def progress():
+            if change == "status":
+                surface.texts = (f"Page {len(rig.hands.done) + 1}",)
+            else:
+                surface.controls_now = (surface.controls_now[0], Control(
+                    "button", "Next", (70, 10, 140, 30), enabled=bool(len(rig.hands.done) % 2)))
+
+        progress()
+        rig.hands.during = progress
+        rig.planner.steps = [act()] * (loops.MAX_IDLE + 1) + [Step("done", "All pages saved.")]
+        rig.service.instruct("Save each page")
+        wait(lambda: rig.said)
+        assert rig.said == ["All pages saved."]
+
+    def test_user_takes_over_during_judgement(self, rig, surface):
+        def interrupted(x, y):
+            rig.hands.on_user()
+            return rig.hands.at
+
+        rig.hands.hit = interrupted
+        rig.planner.steps = [act(), Step("say", "You have taken over.")]
+        rig.service.instruct("Save this")
+        wait(lambda: rig.said)
+        assert rig.hands.done == [] and rig.said == ["You have taken over."]
+
+    def test_a_dialog_in_the_same_application_cannot_take_the_next_action(self, rig, surface):
+        def dialog():
+            surface.hwnd += 1
+            rig.hands.focus = hit(element("button", "Continue"), hwnd=surface.hwnd)
+
+        rig.hands.during = dialog
+        rig.planner.steps = [act(click(), Act("key", text="enter")), Step("say", "There is a conflict.")]
+        rig.service.instruct("Save this and press Enter")
+        wait(lambda: rig.said)
+        assert rig.hands.done == [("click", "Save")] and rig.said == ["There is a conflict."]
+
+    def test_a_redirected_click_never_types_in_the_other_field(self, rig, surface):
+        surface.controls_now = (Control("edit", "Reference", (10, 10, 60, 30)),)
+        rig.hands.at = hit(element("edit", "Reference"))
+        rig.hands.focus = hit(element("edit", "Address"))
+        rig.planner.steps = [act(Act("type", (35, 20), target("Reference", "edit"), "A5", clear=True)),
+                             Step("say", "The field changed.")]
+        rig.service.instruct("Enter A5 as reference")
+        wait(lambda: rig.said)
+        assert rig.hands.done == [("mouse", "left", 1)] and rig.said == ["The field changed."]
 
 
 def test_a_simple_request_is_done_with_one_question_to_the_model(rig):
