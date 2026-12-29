@@ -509,39 +509,45 @@ class TestProviderChoicePage:
         finally:
             cfg_path.unlink(missing_ok=True)
 
-    def test_validate_removes_provider_override_for_ollama(self):
-        """Selecting Ollama clears the openai_compatible overrides so the
-        Ollama settings become authoritative again (no stale base URL /
-        model / key left pointing at a former OpenAI-compatible server)."""
-        import tempfile, json
-        from pathlib import Path
-        page = ProviderChoicePage.__new__(ProviderChoicePage)
+    def test_switch_to_ollama_keeps_other_connection_and_keys(self, qapp, tmp_path, monkeypatch):
+        from jarvis import credentials
 
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump({
-                "llm_provider": "openai_compatible",
-                "llm_base_url": "http://localhost:1234/v1",
-                "llm_api_key": "sk-x",
-                "llm_chat_model": "lmstudio/gemma",
-                "embedding_model": "text-embedding-3-small",
-            }, f)
-            cfg_path = Path(f.name)
-        import jarvis.credentials as credentials
-        credentials.set_secret("embedding_api_key", "sk-embed")
-        try:
-            with patch("jarvis.config.default_config_path", return_value=cfg_path):
-                page._selected = "ollama"
-                assert page.validatePage() is True
-            saved = json.loads(cfg_path.read_text())
-            assert saved.get("llm_provider", "ollama") == "ollama"
-            for stale in ("llm_base_url", "llm_api_key", "llm_chat_model",
-                          "embedding_model", "embedding_base_url", "embedding_api_key"):
-                assert stale not in saved, f"{stale} must be cleared on the Ollama path"
-            # Stored keys for the former server go too.
-            assert credentials.get_secret("llm_api_key") == ""
-            assert credentials.get_secret("embedding_api_key") == ""
-        finally:
-            cfg_path.unlink(missing_ok=True)
+        path = tmp_path / "config.json"
+        connection = {"llm_base_url": "http://localhost:1234/v1", "llm_chat_model": "lmstudio/gemma",
+                      "embedding_model": "text-embedding-3-small"}
+        path.write_text(json.dumps({"llm_provider": "openai_compatible", **connection}))
+        monkeypatch.setattr("jarvis.config.default_config_path", lambda: path)
+        for key in ("llm_api_key", "embedding_api_key"):
+            credentials.set_secret(key, "saved")
+        page = ProviderChoicePage()
+        page._selected = "ollama"
+        assert page.validatePage()
+        assert json.loads(path.read_text()) == connection
+        for key in ("llm_api_key", "embedding_api_key"):
+            assert credentials.get_secret(key) == "saved"
+
+    @pytest.mark.parametrize("route", [
+        {"embedding_provider": "openai_compatible", "embedding_base_url": "https://embed.example/v1"},
+        {"embedding_provider": "openai_compatible"},
+        {"embedding_base_url": "https://embed.example/v1"},
+    ])
+    def test_switch_to_ollama_stops_embedding_on_the_former_server(self, qapp, tmp_path, monkeypatch, route):
+        from jarvis.config import load_settings
+        from jarvis.llm import get_embedding_backend
+        from jarvis.llm.ollama import OllamaBackend
+
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"_config_version": 7, "llm_provider": "openai_compatible",
+                                    "llm_base_url": "https://chat.example/v1", **route}))
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+        monkeypatch.setattr("jarvis.config.default_config_path", lambda: path)
+        page = ProviderChoicePage()
+        page._selected = "ollama"
+        assert page.validatePage()
+        settings = load_settings()
+        backend = get_embedding_backend(settings)
+        assert isinstance(backend, OllamaBackend)
+        assert backend._base_url == settings.ollama_base_url
 
     def test_nextid_routes_openai_to_config_page(self):
         """OpenAI-compatible selection jumps to the connection-config page."""
@@ -1659,7 +1665,7 @@ class TestWizardMemoryBudget:
         page._chat_model_combo.setCurrentText("candidate-one")
         assert chat.value() == 6.5
 
-    def test_whisper_budget_refreshes_after_returning_from_voice_step(self, qapp):
+    def test_whisper_budget_refreshes_after_returning_from_voice_step(self, qapp, tmp_path):
         from PyQt6.QtWidgets import QDoubleSpinBox, QLabel
 
         with patch("desktop_app.setup_wizard.load_settings",
@@ -1677,7 +1683,9 @@ class TestWizardMemoryBudget:
         }
         with patch("desktop_app.setup_wizard.load_settings",
                    return_value=SimpleNamespace(whisper_model="medium")):
-            with patch("jarvis.config._load_json", return_value=saved):
+            path = tmp_path / "config.json"
+            path.write_text(json.dumps(saved))
+            with patch("jarvis.config.default_config_path", return_value=path):
                 page.initializePage()
         assert "Whisper ~5.0 GB" in summary.text()
 
@@ -2215,3 +2223,72 @@ class TestSearchProvidersPage:
             assert saved["mcps"] == {"x": {}}
         finally:
             cfg_path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai_compatible"])
+def test_revisit_preserves_models_embeddings_and_keys(qapp, tmp_path, monkeypatch, provider):
+    from desktop_app import setup_wizard as wizard
+    from jarvis import credentials
+
+    path = tmp_path / "config.json"
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+    monkeypatch.setattr("jarvis.config.default_config_path", lambda: path)
+    monkeypatch.setattr(wizard, "default_config_path", lambda: path)
+    monkeypatch.setattr(wizard, "detect_total_vram_mb", lambda: 512)
+    saved = {
+        "_config_version": 7, "ollama_chat_model": "custom:chat", "fast_model": "custom:fast",
+        "ollama_embed_model": "custom:embed", "llm_chat_model": "other-chat",
+        "llm_base_url": "http://localhost:9876/v1", "embedding_model": "separate-embed",
+        "embedding_base_url": "http://localhost:9877/v1", "whisper_model": "custom.en-v2",
+        "embedding_provider": "ollama" if provider == "openai_compatible" else "openai_compatible",
+    }
+    if provider != "ollama":
+        saved["llm_provider"] = provider
+    path.write_text(json.dumps(saved))
+    for key in ("llm_api_key", "embedding_api_key"):
+        credentials.set_secret(key, "saved")
+    assert ProviderChoicePage().validatePage()
+    models = wizard.ModelsPage() if provider == "ollama" else OpenAICompatiblePage()
+    models.initializePage()
+    assert models.validatePage()
+    assert json.loads(path.read_text()) == saved
+    for key in ("llm_api_key", "embedding_api_key"):
+        assert credentials.get_secret(key) == "saved"
+
+
+def test_whisper_current_choice_survives_and_can_be_changed(qapp, tmp_path, monkeypatch):
+    from desktop_app import setup_wizard as wizard
+
+    path = tmp_path / "config.json"
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+    monkeypatch.setattr(wizard, "default_config_path", lambda: path)
+    path.write_text(json.dumps({"_config_version": 7, "whisper_model": "custom.en-v2"}))
+    page = wizard.WhisperSetupPage()
+    page.initializePage()
+    assert "current" in page._model_info_label.text().lower()
+    assert page.validatePage()
+    assert json.loads(path.read_text())["whisper_model"] == "custom.en-v2"
+    page._model_slider.setValue(0)
+    assert page.validatePage()
+    assert json.loads(path.read_text())["whisper_model"] == page.WHISPER_MODEL_OPTIONS[0][0]
+
+
+@pytest.mark.parametrize("key", ["llm_api_key", "brave_search_api_key"])
+def test_failed_key_migration_keeps_newer_file_value(qapp, monkeypatch, tmp_path, key):
+    from jarvis import credentials
+
+    path = tmp_path / "config.json"
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(path))
+    monkeypatch.setattr("jarvis.config.default_config_path", lambda: path)
+    credentials.set_secret(key, "older")
+    monkeypatch.setattr(credentials, "set_secret", lambda *_: False)
+    path.write_text(json.dumps({"_config_version": 7, key: "newer", "llm_chat_model": "custom",
+                                "llm_base_url": "http://localhost:9876/v1"}))
+    if key == "llm_api_key":
+        page = OpenAICompatiblePage()
+        page.initializePage()
+    else:
+        page = SearchProvidersPage()
+    assert page.validatePage()
+    assert json.loads(path.read_text())[key] == "newer"
+    assert credentials.get_secret(key) == "older"

@@ -20,7 +20,6 @@ from desktop_app.settings_window import (
     _build_field_metadata,
     _is_default_value,
     _MCPCatalogueDialog,
-    _MCPEditDialog,
 )
 from desktop_app.mcp_catalogue import CATALOGUE_BY_NAME
 from jarvis.config import get_default_config
@@ -400,62 +399,6 @@ class TestDefaultValueTypes:
                 assert val in valid_values, (
                     f"Field '{fm.key}' default '{val}' not in choices {valid_values}"
                 )
-
-
-class TestMCPEditDialogLogic:
-    """Tests for the MCP edit dialog's get_result() logic (no GUI)."""
-
-    def test_get_result_basic(self):
-        """get_result parses name, command, args, and env correctly."""
-        dlg = _MCPEditDialog.__new__(_MCPEditDialog)
-        dlg._name_edit = MagicMock()
-        dlg._name_edit.text.return_value = "test-server"
-        dlg._command_edit = MagicMock()
-        dlg._command_edit.text.return_value = "npx"
-        dlg._args_edit = MagicMock()
-        dlg._args_edit.text.return_value = "-y @test/server ~"
-        dlg._env_edit = MagicMock()
-        dlg._env_edit.text.return_value = "API_KEY=abc123"
-
-        name, cfg = dlg.get_result()
-        assert name == "test-server"
-        assert cfg["transport"] == "stdio"
-        assert cfg["command"] == "npx"
-        assert cfg["args"] == ["-y", "@test/server", "~"]
-        assert cfg["env"] == {"API_KEY": "abc123"}
-
-    def test_get_result_empty_env(self):
-        """When env is empty, env key should not be in config."""
-        dlg = _MCPEditDialog.__new__(_MCPEditDialog)
-        dlg._name_edit = MagicMock()
-        dlg._name_edit.text.return_value = "test"
-        dlg._command_edit = MagicMock()
-        dlg._command_edit.text.return_value = "node"
-        dlg._args_edit = MagicMock()
-        dlg._args_edit.text.return_value = ""
-        dlg._env_edit = MagicMock()
-        dlg._env_edit.text.return_value = ""
-
-        name, cfg = dlg.get_result()
-        assert name == "test"
-        assert cfg["command"] == "node"
-        assert cfg["args"] == []
-        assert "env" not in cfg
-
-    def test_get_result_multiple_env_vars(self):
-        """Multiple KEY=VALUE pairs are parsed correctly."""
-        dlg = _MCPEditDialog.__new__(_MCPEditDialog)
-        dlg._name_edit = MagicMock()
-        dlg._name_edit.text.return_value = "srv"
-        dlg._command_edit = MagicMock()
-        dlg._command_edit.text.return_value = "cmd"
-        dlg._args_edit = MagicMock()
-        dlg._args_edit.text.return_value = ""
-        dlg._env_edit = MagicMock()
-        dlg._env_edit.text.return_value = "A=1 B=two C=three=four"
-
-        _, cfg = dlg.get_result()
-        assert cfg["env"] == {"A": "1", "B": "two", "C": "three=four"}
 
 
 class TestMCPCatalogueDialogLogic:

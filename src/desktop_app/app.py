@@ -1168,6 +1168,50 @@ def _wait_for_exit(proc, timeout: float) -> bool:
     return True
 
 
+_DAEMON_CHECKOUT = Path(__file__).resolve().parents[2]
+
+
+def _daemon_record_path() -> Path:
+    import hashlib
+    from jarvis.config import _config_path
+
+    checkout = hashlib.sha256(os.fsencode(_DAEMON_CHECKOUT)).hexdigest()[:16]
+    return _config_path().with_name(f"daemon-{checkout}.json")
+
+
+def _record_daemon(pid: int) -> None:
+    from jarvis.config import _write_json
+
+    if type(pid) is not int:
+        return
+    try:
+        daemon = psutil.Process(pid)
+        if daemon.ppid() != os.getpid():
+            return
+        record = {"pid": pid, "started": daemon.create_time(),
+                  "checkout": str(_DAEMON_CHECKOUT), "owner": os.getpid()}
+        if _write_json(_daemon_record_path(), record):
+            debug_log("Recorded daemon ownership", "desktop")
+            return
+    except (OSError, psutil.Error):
+        pass
+    debug_log("Could not record daemon ownership", "desktop")
+
+
+def _forget_daemon(pid: int) -> None:
+    from jarvis.config import _load_json
+
+    if type(pid) is not int:
+        return
+    try:
+        path = _daemon_record_path()
+        record = _load_json(path)
+        if record.get("pid") == pid and record.get("owner") == os.getpid():
+            path.unlink(missing_ok=True)
+    except OSError:
+        debug_log("Could not remove daemon record", "desktop")
+
+
 def kill_existing_instance(pid: int) -> bool:
     """
     Terminate an existing Jarvis instance by PID, with the helper processes it started.
@@ -2089,8 +2133,8 @@ class JarvisSystemTray:
             ollama_runtime_ownership or OllamaRuntimeOwnership()
         )
 
-        # Kill any orphaned Jarvis processes from previous sessions
-        self.cleanup_orphaned_processes()
+        if not self.is_bundled:
+            self.cleanup_orphaned_processes()
 
         # Create log viewer window (hidden by default)
         self.log_viewer = LogViewerWindow()
@@ -2247,25 +2291,43 @@ class JarvisSystemTray:
             debug_log(f"tray wake failed: {exc}", "desktop")
 
     def cleanup_orphaned_processes(self) -> None:
-        """Kill any orphaned Jarvis daemon processes from previous sessions."""
+        """Only a verified daemon whose owning tray has exited can be stopped."""
+        from jarvis.config import _read_json_object
+
         try:
-            current_pid = os.getpid()
-            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+            path = _daemon_record_path()
+            record = _read_json_object(path)
+            pid, owner = record.get("pid"), record.get("owner")
+            if (record.get("checkout") != str(_DAEMON_CHECKOUT)
+                    or type(pid) is not int or pid <= 0 or pid == os.getpid()
+                    or type(owner) is not int or owner <= 0 or psutil.pid_exists(owner)):
+                return
+            daemon = psutil.Process(pid)
+            if (daemon.create_time() != record.get("started")
+                    or Path(daemon.cwd()).resolve() != _DAEMON_CHECKOUT
+                    or daemon.cmdline()[1:] != ["-m", "jarvis.main"]):
+                return
+            # On Windows the original parent PID survives the parent's exit.
+            if sys.platform == "win32" and daemon.ppid() != owner:
+                return
+            helpers = []
+            for child in daemon.children(recursive=True):
                 try:
-                    cmdline = proc.info.get('cmdline', [])
-                    if cmdline and 'jarvis.main' in ' '.join(cmdline):
-                        # This is a Jarvis daemon process
-                        if proc.pid != current_pid:
-                            debug_log(f"killing orphaned jarvis process: {proc.pid}", "desktop")
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=2)
-                            except psutil.TimeoutExpired:
-                                proc.kill()
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    if child.pid != os.getpid() and _is_helper_process(child.name()):
+                        helpers.append(child)
+                except psutil.Error:
                     continue
-        except Exception as e:
-            debug_log(f"error cleaning up orphaned processes: {e}", "desktop")
+            debug_log(f"Stopping orphaned daemon with {len(helpers)} helpers", "desktop")
+            _signal_process(daemon, "terminate")
+            for child in helpers:
+                _signal_helper(child, "terminate")
+            _, alive = psutil.wait_procs([daemon, *helpers], timeout=2)
+            for proc in alive:
+                _signal_helper(proc, "kill")
+            if _read_json_object(path) == record:
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError, OverflowError, RecursionError, psutil.Error):
+            debug_log("Could not verify or stop an orphaned daemon", "desktop")
 
     def cleanup_on_exit(self) -> None:
         """Cleanup when app is exiting."""
@@ -2292,6 +2354,7 @@ class JarvisSystemTray:
                 except subprocess.TimeoutExpired:
                     self.daemon_process.kill()
                     self.daemon_process.wait()
+                _forget_daemon(self.daemon_process.pid)
             except Exception as e:
                 debug_log(f"error during exit cleanup: {e}", "desktop")
         _stop_owned_ollama_runtime(self._ollama_runtime_ownership)
@@ -2993,6 +3056,7 @@ class JarvisSystemTray:
 
                 self.daemon_process = subprocess.Popen(
                     [python_exe, "-m", "jarvis.main"],
+                    cwd=_DAEMON_CHECKOUT,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     stdin=subprocess.PIPE,
@@ -3005,6 +3069,7 @@ class JarvisSystemTray:
                 )
 
                 _proc = self.daemon_process
+                _record_daemon(_proc.pid)
 
                 def _write_daemon_line(line: str) -> None:
                     _proc.stdin.write(line + "\n")
@@ -3366,6 +3431,7 @@ class JarvisSystemTray:
                     time.sleep(0.5)
                     diary_dialog.close()
 
+                _forget_daemon(self.daemon_process.pid)
                 self.daemon_process = None
 
             self._daemon_stop_expected = False
@@ -3408,6 +3474,7 @@ class JarvisSystemTray:
             poll = self.daemon_process.poll()
             if poll is not None:
                 # Process has terminated
+                _forget_daemon(self.daemon_process.pid)
                 self.daemon_process = None
                 if self.is_listening:
                     self._notifications.reset_downloads()

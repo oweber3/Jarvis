@@ -187,8 +187,8 @@ def save_reported_models(mode: str, models: List[CloudModel], path: Optional[Pat
         return
     data = _read_reported(target)
     data[mode] = [model.to_dict() for model in models]
-    from ..config import _save_json
-    if _save_json(target, data):
+    from ..config import _write_json
+    if _write_json(target, data):
         debug_log(f"{mode} model list kept for settings ({len(models)} models)", "bridge")
     else:
         debug_log(f"{mode} model list could not be kept for settings", "bridge")

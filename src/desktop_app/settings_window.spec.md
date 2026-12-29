@@ -34,6 +34,8 @@ Each switch, choice, number and list change saves its own value. Line edits save
 
 The desktop and daemon use a common interprocess lock and atomic replacement. Writes merge only edited keys into the latest readable file and remove values equal to defaults. Unknown keys and hidden settings survive. Empty choices such as Model default are distinct from a missing property. An editor cannot replace a concurrently changed value or activate a provider whose permission has been withdrawn. A visible window follows external changes without disturbing an edit in progress.
 
+A UTF-8 byte order mark is accepted. Only a missing file starts empty. If the file cannot be read as a JSON object, saving fails visibly and leaves its bytes intact. At runtime a malformed number uses the setting's default and warns with its name only.
+
 Appearance applies immediately. The application handles live changes and displays one quiet restart notice for changes requiring the running daemon to restart. Reverting the pending change clears its notice. A stopped daemon reads settings on its next start.
 
 Reset to defaults requires confirmation. It resets the displayed configuration and clears MCP servers, retaining unknown and platform-hidden settings, connected accounts, stored credentials, files and history.
@@ -45,7 +47,7 @@ Reset to defaults requires confirmation. It resets the displayed configuration a
 - The computer control page reports Windows capabilities and the current quick command and tool switches, explains the three safety tiers and names the settings edited only in config.json.
 - Secret controls show only stored status, accept masked replacement text and require an explicit Store key action or confirmed removal. The credential store is Windows Credential Manager on Windows and Keychain on macOS. A failed store operation is shown without disclosing the secret.
 - Connections embeds the account manager and smart home controls. Sign-in and tests run off the GUI thread. Closing cancels a waiting sign-in. Account changes refresh the corresponding switches. A non-empty Home Assistant or MQTT connection saves only after a passing test of that exact combination. Tokens and passwords use the credential store. Device visibility and confirmation choices apply to the relevant device IDs.
-- The MCP list shows configured servers and their details. The catalogue disables installed entries and requests required keys. Custom and edit dialogues require a name and command and accept arguments and environment variables. An existing name is read-only. Removing a server requires confirmation. An empty list omits the config key.
+- The MCP list shows configured servers and their details. The catalogue disables installed entries and requests required keys. Custom and edit dialogues require a name and command and accept arguments and environment variables. Each argument and each variable has a separate row. Whitespace, empty arguments, equals signs in values, absent fields and extra server options survive editing. Argument and environment values are masked until explicitly shown, catalogue key prompts are masked and the summary shows only the argument count and environment names. The editor explains that the file stores these values in plain text. An existing name is read-only. Removing a server requires confirmation. An empty list omits the config key.
 
 ## Fields NOT Exposed in UI
 

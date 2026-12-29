@@ -39,7 +39,7 @@ Your conversation memory stays on your computer by default. Sensitive informatio
 | Windows · x64 | `Jarvis-Windows-x64.zip` | Extract, then run `Jarvis.exe` |
 | Linux · x64 | `Jarvis-Linux-x64.tar.gz` | Extract, then run `./Jarvis/Jarvis` |
 
-**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp. An optional step lets you allow the Claude and Codex reply modes; leave them off to stay fully offline.
+**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Running it again keeps custom models and saved keys. Remove keys separately in Settings. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp. An optional step lets you allow the Claude and Codex reply modes; leave them off to stay fully offline.
 
 **3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 
@@ -220,7 +220,9 @@ This fork is developed and tested on Windows 11, and the desktop controls are Wi
 
 ## Configuration
 
-Most people can use **Settings…** from the tray. Advanced setups can edit `~/.config/jarvis/config.json`. API keys stay in Windows Credential Manager or macOS Keychain. Settings shows only whether one is stored.
+Most people can use **Settings…** from the tray. Advanced setups can edit `~/.config/jarvis/config.json`. API keys stay in Windows Credential Manager or macOS Keychain. Settings shows only whether one is stored. MCP server definitions are separate. Their arguments and environment values are masked in the editor but stored in plain text in `config.json`.
+
+Save the file as UTF-8, with or without a byte order mark. If Jarvis cannot read it as a JSON object, it leaves the file untouched. Correct the file before trying to save again. A malformed number uses the default at runtime and the warning names the setting.
 
 [**Open the configuration guide →**](docs/CONFIGURATION.md)
 
@@ -231,6 +233,8 @@ Ollama inference uses a stable context window (`llm_num_ctx`, default 8192) and 
 The guide covers local model servers, speech recognition, Low Power Mode, voices, dictation, location, MCP integrations, [monitor and zone placement](docs/CONFIGURATION.md#monitor-and-zone-placement) and troubleshooting.
 
 ### Dictation at a glance
+
+If history is damaged, Jarvis keeps a local copy beside the history file before saving new entries. These `dictation_history.json.*.bak` files can contain private text. Clearing history leaves recovery copies in place.
 
 | Platform | Default hotkey |
 | :--- | :--- |

@@ -105,6 +105,72 @@ class TestDictationHistory:
         h = DictationHistory(path=path)
         assert h.count == 0
 
+    @pytest.mark.parametrize("damaged", [b'[{', b'\xff', b'{}', b'[null]', b'[{"id":"lost"}]'])
+    def test_add_preserves_damaged_bytes_before_recovery(self, tmp_path, damaged):
+        path = tmp_path / "history.json"
+        path.write_bytes(damaged)
+        history = self._make_history(tmp_path)
+        entry = history.add("new")
+        assert [p.read_bytes() for p in tmp_path.glob("history.json*.bak")] == [damaged]
+        assert json.loads(path.read_bytes()) == [entry]
+
+    def test_failed_backup_prevents_replacement(self, tmp_path, monkeypatch):
+        path = tmp_path / "history.json"
+        path.write_bytes(b"damaged")
+        history = self._make_history(tmp_path)
+
+        def no_space(*args, **kwargs):
+            raise OSError("no space left")
+
+        monkeypatch.setattr(tempfile, "NamedTemporaryFile", no_space)
+        history.add("new")
+        assert path.read_bytes() == b"damaged"
+        assert not history.get_all()
+
+    def test_failed_atomic_replace_keeps_old_entries(self, tmp_path, monkeypatch):
+        import os
+
+        history = self._make_history(tmp_path)
+        entry = history.add("old")
+        path = tmp_path / "history.json"
+        original = path.read_bytes()
+
+        def fail_replace(source, target):
+            assert Path(source).parent == tmp_path
+            assert path.read_bytes() == original
+            assert json.loads(Path(source).read_bytes())[-1]["text"] == "new"
+            raise OSError("interrupted")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        history.add("new")
+        assert path.read_bytes() == original
+        assert history.get_all() == [entry]
+        assert not list(tmp_path.glob("*.tmp"))
+
+    def test_stale_delete_preserves_external_add_and_delete(self, tmp_path):
+        first = self._make_history(tmp_path)
+        one, two = first.add("one"), first.add("two")
+        other = self._make_history(tmp_path)
+        assert other.delete(one["id"])
+        three = other.add("three")
+        assert first.delete(two["id"])
+        assert self._make_history(tmp_path).get_all() == [three]
+        assert not first.delete(one["id"])
+
+    def test_concurrent_writers_keep_both_sets(self, tmp_path):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def write(prefix):
+            history = self._make_history(tmp_path)
+            for i in range(10):
+                history.add(f"{prefix}{i}")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(write, ["a", "b"]))
+        assert {entry["text"] for entry in self._make_history(tmp_path).get_all()} == {
+            f"{prefix}{i}" for prefix in ("a", "b") for i in range(10)
+        }
+
     def test_count_property(self, tmp_path):
         h = self._make_history(tmp_path)
         assert h.count == 0

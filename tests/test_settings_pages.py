@@ -294,3 +294,14 @@ def test_large_text_can_reach_a_control_at_the_bottom_of_each_page(window, qapp)
 def test_setup_and_accounts_use_the_same_store_name_as_settings(platform, expected):
     from jarvis.credentials import store_name
     assert store_name(platform) == expected
+
+
+def test_unreadable_settings_report_failure_and_keep_file(window):
+    damaged = b'{"other": 1,}'
+    window._config_path.write_bytes(damaged)
+    wake = window._widgets["wake_word"]
+    wake.setText("Pear")
+    wake.editingFinished.emit()
+    assert "Could not save" in window._errors["wake_word"].text()
+    assert wake.text() != "Pear"
+    assert window._config_path.read_bytes() == damaged

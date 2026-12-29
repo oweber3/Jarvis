@@ -217,6 +217,10 @@ After transcription, text passes through these stages in order:
   The `discard=True` path keeps the synchronous teardown so shutdown can
   reliably wait for everything to finish.
 
+## Local history
+
+The daemon and history window share a file lock across each read, edit and atomic replacement. Deletion starts from the latest entries on disk. A failed read or write leaves the existing file intact. Before replacing malformed JSON or invalid entries, Jarvis saves the original bytes in a unique adjacent `dictation_history.json.*.bak` file. Failure to preserve that copy prevents replacement. Browsing alone never creates a backup. Backups are local and can contain dictated text. Neither entries nor paths appear in logs.
+
 ## Beeps
 
 Three short beeps generated the same way as the existing `TunePlayer` sonar ping:
