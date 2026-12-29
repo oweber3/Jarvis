@@ -6,6 +6,20 @@ from ..debug import debug_log
 from .audio_lock import portaudio_lock
 
 
+def import_sounddevice():
+    """Keep missing-library diagnostics distinct from an unavailable audio server."""
+    try:
+        import sounddevice
+    except (ImportError, OSError):
+        raise  # The caller reports missing packages and native libraries.
+    except Exception as exc:
+        # PortAudio starts during import. Its PortAudioError class isn't available
+        # to catch when the import itself fails.
+        debug_log(f"Audio backend unavailable during initialisation ({type(exc).__name__})", "voice")
+        return None
+    return sounddevice
+
+
 def resolve_input_device(sounddevice, voice_device, devices=None):
     """Resolve a configured input name or numeric device index for capture."""
     selected = str(voice_device if voice_device is not None else '').strip()

@@ -21,14 +21,14 @@ from typing import Any, Callable, Optional
 from .. import voice_levels
 from ..debug import debug_log
 from ..utils.audio_lock import portaudio_lock, stream_closed, stream_opened
-from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
+from ..utils.audio_capture import import_sounddevice, mono_capture, open_input_stream, resolve_input_device
 from .history import DictationHistory
 
 # Optional imports — graceful degradation when dependencies are missing.
 # sounddevice raises OSError (not ImportError) when the PortAudio shared
 # library itself is missing, so both must be treated as "no audio".
 try:
-    import sounddevice as sd
+    sd = import_sounddevice()
     import numpy as np
 except (ImportError, OSError) as _audio_import_error:
     sd = None

@@ -24,7 +24,7 @@ from rapidfuzz import fuzz
 from .echo_detection import EchoDetector
 from .state_manager import StateManager, ListeningState
 from ..utils.audio_lock import open_stream_count, portaudio_lock, stream_closed, stream_opened
-from ..utils.audio_capture import mono_capture, open_input_stream, resolve_input_device
+from ..utils.audio_capture import import_sounddevice, mono_capture, open_input_stream, resolve_input_device
 from .wake_detection import is_wake_word_detected, extract_query_after_wake, is_bare_wake_word
 from .transcript_buffer import TranscriptBuffer
 from .latency import TurnLatency
@@ -126,7 +126,7 @@ def _judge(call, cancel: threading.Event) -> Optional[IntentJudgment]:
 
 # Audio processing imports (optional)
 try:
-    import sounddevice as sd
+    sd = import_sounddevice()
     import warnings
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', message='pkg_resources is deprecated',
