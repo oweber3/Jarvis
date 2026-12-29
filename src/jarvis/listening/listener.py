@@ -84,6 +84,7 @@ class _TranscriptionJob:
     captured_tts_start_time: float
     # When the VAD heard voice (start_time is backdated by the pre-roll); 0 when unknown.
     voice_onset_time: float = 0.0
+    live: Any = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ class _TranscriptionResult:
     captured_tts_start_time: float
     speaker_verdict: Verdict = Verdict.UNKNOWN
     voice_onset_time: float = 0.0
+    live: Any = None
 
 
 @dataclass
@@ -362,7 +364,7 @@ def _faster_whisper_model_class():
     return WhisperModel if FASTER_WHISPER_AVAILABLE else None
 
 
-def _faster_whisper_source(model_name: str) -> str:
+def _faster_whisper_source(model_name: str, *, local_only: bool = False) -> str:
     """Resolve Turbo to the same local snapshot on every load, including retries."""
     if model_name != "large-v3-turbo":
         return model_name
@@ -385,6 +387,8 @@ def _faster_whisper_source(model_name: str) -> str:
     else:
         if all(os.path.isfile(os.path.join(cached, name)) for name in snapshot["allow_patterns"]):
             return cached
+    if local_only:
+        raise FileNotFoundError("Whisper snapshot incomplete")
     return snapshot_download(**snapshot)
 
 
@@ -515,6 +519,8 @@ class VoiceListener(threading.Thread):
     _request_may_control = False
 
     # Diagnostics state; class defaults keep partially constructed listeners valid.
+    _rolling = None
+    _live_decoder = None
     _whisper_backend: Optional[str] = None  # "mlx" or "faster-whisper"
     _whisper_device: Optional[str] = None  # "cpu" or "cuda" (resolved from CTranslate2)
     _whisper_compute: Optional[str] = None  # CTranslate2 compute type that loaded
@@ -833,7 +839,7 @@ class VoiceListener(threading.Thread):
         debug_log(f"scheduling hot window activation (echo_tolerance={self.state_manager.echo_tolerance}s, hot_window={self.state_manager.hot_window_seconds}s)", "voice")
         self.state_manager.schedule_hot_window_activation(self.cfg.voice_debug)
 
-    def _process_transcript(self, text: str, utterance_energy: float = 0.0, utterance_start_time: float = 0.0, utterance_end_time: float = 0.0, *, captured_during_tts: bool, captured_tts_start_time: float, speaker_rejected: bool = False, voice_onset_time: float = 0.0, speaker_accepted: bool = False) -> None:
+    def _process_transcript(self, text: str, utterance_energy: float = 0.0, utterance_start_time: float = 0.0, utterance_end_time: float = 0.0, *, captured_during_tts: bool, captured_tts_start_time: float, speaker_rejected: bool = False, voice_onset_time: float = 0.0, speaker_accepted: bool = False, live=None) -> None:
         """
         Process a transcript from speech recognition.
 
@@ -925,12 +931,11 @@ class VoiceListener(threading.Thread):
         # rejection ends only its own engagement, never a reply being worked on.
         engaged_here = False
 
-        # While an Autopilot session is on, speech needs no wake word (autopilot/autopilot.spec.md, Listening). It
-        # is not a hot window: the judge's "not directed" stands, and a pending confirmation is not answered by it.
-        # In Control, where words become actions, that holds only for speech known to be the owner's.
+        # Only audio pinned to the visible session at onset can direct Control without the name or
+        # a recognised owner. This does not open a follow-up window or authorise an answer.
         from ..autopilot import session as _autopilot
         autopilot_active, controlling = _autopilot.active(), _autopilot.in_control()
-        autopilot_on = autopilot_active and (not controlling or speaker_accepted)
+        autopilot_on = autopilot_active and (live is not None or not controlling or speaker_accepted)
 
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
@@ -989,17 +994,19 @@ class VoiceListener(threading.Thread):
                                 and len(salvaged.split()) >= min_words):
                             debug_log("salvaged user speech after echo", "voice")
                             preview = salvaged[:60] + ("..." if len(salvaged) > 60 else "")
-                            print(f'  ✂️ Stripped echo prefix, kept: "{preview}"', flush=True)
-                            self._transcript_buffer.update_last_segment_text(salvaged)
+                            if live is None:
+                                print(f'  ✂️ Stripped echo prefix, kept: "{preview}"', flush=True)
+                                self._transcript_buffer.update_last_segment_text(salvaged)
                             # text_lower now carries the salvaged query — the rest
                             # of _process_transcript reads from this variable.
                             text_lower = salvaged
                         else:
                             debug_log(f"early echo rejection (score={echo_score})", "voice")
-                            self._show_echo(text_lower)
+                            if live is None:
+                                self._show_echo(text_lower)
                             return
 
-            if received_during_tts:
+            if received_during_tts or live is not None:
                 # Non-echo speech captured during TTS goes to the intent judge
                 # below without early engagement.
                 pass
@@ -1037,11 +1044,13 @@ class VoiceListener(threading.Thread):
                 if (salvaged and salvaged.strip() and salvaged != text_lower
                         and len(salvaged.split()) >= min_words):
                     debug_log("salvaged speech during TTS", "voice")
-                    self._transcript_buffer.update_last_segment_text(salvaged)
+                    if live is None:
+                        self._transcript_buffer.update_last_segment_text(salvaged)
                     text_lower = salvaged
                 else:
                     debug_log("echo rejected during TTS", "echo")
-                    self._show_echo(text_lower)
+                    if live is None:
+                        self._show_echo(text_lower)
                     return
 
         # Salvage user speech from merged echo+speech chunks.
@@ -1077,7 +1086,8 @@ class VoiceListener(threading.Thread):
             if (salvaged and salvaged.strip() and salvaged != text_lower
                     and len(salvaged.split()) >= min_words):
                 debug_log("salvaged speech after TTS", "voice")
-                self._transcript_buffer.update_last_segment_text(salvaged)
+                if live is None:
+                    self._transcript_buffer.update_last_segment_text(salvaged)
                 text_lower = salvaged
 
         # Check hot window expiry
@@ -1153,6 +1163,10 @@ class VoiceListener(threading.Thread):
                     return
 
         # A stop for a running request must not answer an unrelated pending question.
+        if live is not None:
+            from .rolling import finish
+            finish(self, live, text_lower, utterance_start_time, utterance_end_time)
+            return
         if controlling and self._session_only:
             self._transcript_buffer.mark_segment_processed(text_lower)
             self._end_own_engagement(engaged_here)
@@ -1540,9 +1554,20 @@ class VoiceListener(threading.Thread):
             self._submit_reply(query, cancelled, self._request_addressed, not self._request_session_only,
                                self._request_own_words)
 
+    def _reply_to_aside(self, query, language, turn, addressed):
+        """An authorised side question classified by Autopilot needs just the ordinary reply."""
+        with self._reply_lock:
+            if self._should_stop or self._dictation_active:
+                return
+            if self._reply_executor is None:
+                self._reply_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-reply")
+            flag = threading.Event()
+            self._pending_replies += (flag,)
+            self._reply_executor.submit(self._generate_reply, query, language, turn, flag, addressed, aside=True)
+
     def _generate_reply(self, query: str, language: Optional[str], turn: Optional[TurnLatency],
                         cancelled: threading.Event, addressed: bool = True, may_confirm: bool = True,
-                        own_words: bool = True, selection_request=None, may_control: bool = True) -> None:
+                        own_words: bool = True, selection_request=None, may_control: bool = True, *, aside=False) -> None:
         """Run the reply engine for one query on the reply worker and speak it."""
         voice = None
         if getattr(self.tts, "speaks_sentences", None) is True and self.tts.enabled:
@@ -1569,7 +1594,7 @@ class VoiceListener(threading.Thread):
                         self.db, self.cfg, None, query, self.dialogue_memory,
                         language=language, addressed=addressed, may_confirm=may_confirm,
                         own_words=own_words, voice=voice, may_control=may_control,
-                        selection_request=selection_request,
+                        selection_request=selection_request, **({"autopilot_aside": True} if aside else {}),
                     )
                     wait_for_approval()  # A provider can finish without a deliverable reply.
                     if turn is not None:
@@ -1788,6 +1813,9 @@ class VoiceListener(threading.Thread):
         Call this on state transitions to prevent old audio from being
         incorrectly concatenated with new input.
         """
+        if self._rolling is not None:
+            self._rolling.voice.cancel.set()
+            self._rolling = None
         self._utterance_frames = []
         self._pre_roll.clear()
         self._pending_audio = None
@@ -1861,7 +1889,7 @@ class VoiceListener(threading.Thread):
         except Exception as exc:
             debug_log(f"low-confidence callback failed ({type(exc).__name__})", "voice")
 
-    def _filter_noisy_segments(self, segments):
+    def _filter_noisy_segments(self, segments, *, private=False):
         """Filter out low-confidence Whisper segments."""
         min_confidence = getattr(self.cfg, "whisper_min_confidence", 0.3)
         marginal_threshold = min_confidence / 3  # Show user-visible log for marginal confidence
@@ -1872,7 +1900,7 @@ class VoiceListener(threading.Thread):
         filtered = []
         low_confidence_events = []
 
-        private = getattr(self.cfg, "whisper_hints_enabled", False) is True
+        private = private or getattr(self.cfg, "whisper_hints_enabled", False) is True
         for seg in segments:
             # Hard filter: high no_speech_prob means no real speech regardless of logprob.
             if hasattr(seg, 'no_speech_prob') and is_whisper_hallucination(seg.no_speech_prob, no_speech_threshold):
@@ -2497,7 +2525,10 @@ class VoiceListener(threading.Thread):
             return
         transcribe_started = time.time()
         try:
-            text, language, low_confidence_events = self._transcribe_audio(job.audio)
+            if getattr(job, "live", None) is not None:
+                text, language, low_confidence_events = self._transcribe_audio(job.audio, private=True)
+            else:
+                text, language, low_confidence_events = self._transcribe_audio(job.audio)
         except Exception as exc:
             debug_log(f"transcription worker error: {type(exc).__name__}", "voice")
             text, language, low_confidence_events = "", None, ()
@@ -2522,6 +2553,7 @@ class VoiceListener(threading.Thread):
                 captured_during_tts=job.captured_during_tts,
                 captured_tts_start_time=job.captured_tts_start_time,
                 speaker_verdict=speaker_verdict,
+                live=getattr(job, "live", None),
                 voice_onset_time=getattr(job, "voice_onset_time", 0.0) or 0.0,
             )
         )
@@ -2643,6 +2675,10 @@ class VoiceListener(threading.Thread):
         """Process one transcript; a failure costs that utterance, never the listener loop."""
         try:
             if not self._transcription_is_current(result.dictation_generation):
+                return
+            if getattr(result, "live", None) is not None:
+                if not result.live.is_set():
+                    self._apply_transcription_result(result)
                 return
             if not replay and result.text and result.text.strip():
                 separator = "" if self._first_utterance else f"\n{'─' * 50}"
@@ -2784,6 +2820,9 @@ class VoiceListener(threading.Thread):
         self._last_detected_language = result.language
         self._turn = TurnLatency(result.speech_end_time)
         text = result.text
+        live = getattr(result, "live", None)
+        if live is not None:
+            live.service._phase(live.session, live.session.phase, "")
         if not text or not text.strip():
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
             return
@@ -2793,13 +2832,14 @@ class VoiceListener(threading.Thread):
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
             return
 
-        self._transcript_buffer.add(
-            text=text,
-            start_time=result.start_time,
-            end_time=result.end_time,
-            energy=result.energy,
-            is_during_tts=result.captured_during_tts,
-        )
+        if live is None:
+            self._transcript_buffer.add(
+                text=text,
+                start_time=result.start_time,
+                end_time=result.end_time,
+                energy=result.energy,
+                is_during_tts=result.captured_during_tts,
+            )
         self._process_transcript(
             text, result.energy, result.start_time, result.end_time,
             captured_during_tts=result.captured_during_tts,
@@ -2807,6 +2847,7 @@ class VoiceListener(threading.Thread):
             speaker_rejected=getattr(result, "speaker_verdict", None) is Verdict.OTHER,
             voice_onset_time=getattr(result, "voice_onset_time", 0.0) or 0.0,
             speaker_accepted=getattr(result, "speaker_verdict", None) is Verdict.OWNER,
+            **({"live": live} if live is not None else {}),
         )
 
     def _show_echo(self, text: str) -> None:
@@ -3650,6 +3691,9 @@ class VoiceListener(threading.Thread):
 
                 if item is None:
                     # Reset marker
+                    if self._rolling is not None:
+                        self._rolling.voice.cancel.set()
+                        self._rolling = None
                     if self._silero is not None:
                         self._silero.reset()
                     self._pending_audio = None
@@ -3713,6 +3757,9 @@ class VoiceListener(threading.Thread):
             if self._wake_sound is not None:
                 self._listen_for_wake_sound(frame, frame_timestamp)
 
+            if getattr(self.cfg, "autopilot_enabled", False) is True:
+                from .rolling import prepare
+                prepare(self)
             was_active = self.is_speech_active
             if is_voice:
                 if not was_active:
@@ -3726,6 +3773,9 @@ class VoiceListener(threading.Thread):
                     # Track utterance timing for echo detection
                     self.echo_detector.track_utterance_timing(utterance_start_time, 0.0)
                     self._utterance_onset_time = frame_timestamp
+                    if self._live_decoder is not None:
+                        from .rolling import begin
+                        self._rolling = begin(self)
 
                 if self._pre_roll:
                     self._utterance_frames.extend(self._pre_roll)
@@ -3736,6 +3786,9 @@ class VoiceListener(threading.Thread):
                 # Silero can hold silence over the start of a word, including
                 # after a pause within a phrase. Keep one window of native audio.
                 keep = 0 if was_active else self._pre_roll_max_frames
+                if was_active and self._rolling is not None:
+                    # Preserve quiet consonants and word boundaries between live readings.
+                    keep = self._endpoint_silence_frames
                 if self._silero is not None:
                     window_frames = (self._silero.window_ms + self._frame_ms - 1) // self._frame_ms
                     keep = max(keep, window_frames)
@@ -3756,11 +3809,18 @@ class VoiceListener(threading.Thread):
                 current_max_frames = self._tts_max_utt_frames if (self.tts and self.tts.is_speaking()) else self._normal_max_utt_frames
                 frames = len(self._utterance_frames)
                 cut_in_pause = frames >= current_max_frames and not is_voice
-                forced_cut = frames >= current_max_frames + self._cap_grace_frames
-                if self._silence_frames >= self._endpoint_silence_frames or cut_in_pause or forced_cut:
+                forced_cut = (frames >= current_max_frames + self._cap_grace_frames
+                              or self._rolling is not None and self._rolling.at_limit(frame_timestamp))
+                settled = self._rolling is not None and not forced_cut and self._rolling.tick(frame_timestamp)
+                if self._silence_frames >= self._endpoint_silence_frames or cut_in_pause or forced_cut or settled:
+                    if self._rolling is not None and not settled and self._silence_frames < self._endpoint_silence_frames:
+                        self._rolling.voice.cut = True
                     if forced_cut and is_voice:
                         self._pre_roll.extend(self._utterance_frames[-self._pre_roll_max_frames:])
                         debug_log(f"utterance cut at {frames * self._frame_ms} ms while speech continues", "voice")
+                    if self._rolling is not None:
+                        while len(self._pre_roll) > self._pre_roll_max_frames:
+                            self._pre_roll.popleft()
                     self._finalize_utterance(end_time=frame_timestamp)
 
             self._barge_in_tick(is_voice)
@@ -3770,6 +3830,7 @@ class VoiceListener(threading.Thread):
 
     def _finalize_utterance(self, end_time: Optional[float] = None) -> None:
         """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
+        rolling, self._rolling = self._rolling, None
         if self._silero is not None:
             self._silero.reset()
         self._barge_in_voiced_frames = 0
@@ -3833,6 +3894,7 @@ class VoiceListener(threading.Thread):
 
         job = _TranscriptionJob(
             audio=audio,
+            live=rolling.voice if rolling else None,
             start_time=utterance_start_time,
             end_time=utterance_end_time,
             speech_end_time=speech_end_time,
@@ -3859,7 +3921,7 @@ class VoiceListener(threading.Thread):
             print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
-    def _transcribe_audio(self, audio) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
+    def _transcribe_audio(self, audio, *, private=False) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
         """Run Whisper and return filtered text, language and rejection events."""
         language = getattr(self.cfg, "whisper_language", "")
         language = (language.strip().lower() or None) if isinstance(language, str) else None
@@ -3905,7 +3967,7 @@ class VoiceListener(threading.Thread):
                                 low_confidence_events.append(
                                     LowConfidenceEvent(confidence, seg.get("text", ""))
                                 )
-                            if confidence >= marginal_threshold and not hints_enabled:
+                            if confidence >= marginal_threshold and not hints_enabled and not private:
                                 preview = seg.get("text", "").strip()[:50]
                                 print(f'🔇 Low confidence ({confidence:.2f}): "{preview}..."', flush=True)
                             else:
@@ -3945,7 +4007,7 @@ class VoiceListener(threading.Thread):
                 # on the info object). Guard against older API variants
                 # where the attribute may be absent.
                 detected = getattr(_info, "language", None)
-                filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list)
+                filtered_segments, low_confidence_events = self._filter_noisy_segments(segments_list, private=private)
                 text = " ".join(seg.text for seg in filtered_segments).strip()
         except Exception as e:
             error = type(e).__name__

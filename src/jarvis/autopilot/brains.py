@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import requests
+
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 
@@ -64,6 +66,7 @@ class ChatBrain:
         self.name = name
         self._backend, self._model, self._structured, self._effort = backend, model, structured, effort
         self._sees = sees_images
+        self._warm_at = float("-inf")
 
     @property
     def sees_images(self) -> bool:
@@ -74,7 +77,19 @@ class ChatBrain:
             raise BrainError("no chat model is chosen in Settings")
 
     def prepare(self, system: str) -> None:
-        """The chat backend keeps its own model loaded."""
+        """Page in a local model without a screen or user text. A recent probe covers further speech."""
+        now = time.monotonic()
+        if self.name or now - self._warm_at < 60:
+            return
+        self._warm_at = now
+
+        def warm():
+            try:
+                self._backend.warm_up(self._model, timeout_sec=START_TIMEOUT_SEC)
+            except Exception as exc:
+                debug_log(f"local warm-up unavailable ({type(exc).__name__})", "autopilot")
+
+        threading.Thread(target=warm, name="autopilot-warm", daemon=True).start()
 
     def ask(self, system: str, text: str, *, image: Optional[str] = None, cancel: Any = None,
             schema: Optional[dict] = None, unusable: Optional[str] = None, again: str = "") -> str:
@@ -97,9 +112,16 @@ class ChatBrain:
         return self._chat(messages, cancel, options)
 
     def _chat(self, messages: list, cancel: Any, options: dict) -> str:
-        response = self._backend.chat_cancellable(self._model, messages, cancel, timeout_sec=ANSWER_TIMEOUT_SEC,
-                                                  extra_options=options, thinking=False)
-        return ((response or {}).get("message") or {}).get("content") or ""
+        try:
+            response = self._backend.chat_cancellable(self._model, messages, cancel, timeout_sec=ANSWER_TIMEOUT_SEC,
+                                                      extra_options=options, thinking=False)
+        except (requests.Timeout, TimeoutError):
+            raise BrainError("The model took too long to answer.") from None
+        except (requests.ConnectionError, ConnectionError):
+            raise BrainError("I cannot connect to the model. Check that its server is running.") from None
+        if response is None:
+            raise BrainError("The model did not return an answer. Check its connection and sign-in.")
+        return (response.get("message") or {}).get("content") or ""
 
     def close(self) -> None:
         """Nothing of its own to stop."""

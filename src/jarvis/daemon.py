@@ -787,7 +787,7 @@ def install_chat_result_delivery() -> None:
 
 
 @contextlib.contextmanager
-def query_lock():
+def query_lock(*, timeout=-1):
     """Context manager that acquires the shared voice+text query lock (blocking).
 
     Used by the voice path so a voice query waits for any in-flight text query
@@ -796,7 +796,8 @@ def query_lock():
     ``submit_text_query``; the voice path blocks because voice queries should
     not be silently dropped when text is running.
     """
-    _chat_query_lock.acquire()
+    if not _chat_query_lock.acquire(timeout=timeout):
+        raise TimeoutError("Another request is still running.")
     try:
         yield
     finally:

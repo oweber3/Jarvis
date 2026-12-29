@@ -1053,7 +1053,7 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                     own_words: bool = True,
                     may_control: bool = True,
                     voice: Optional[VoiceReply] = None,
-                    selection_request=None) -> Optional[str]:
+                    selection_request=None, autopilot_aside: bool = False) -> Optional[str]:
     """
     Main entry point for reply generation.
 
@@ -1113,7 +1113,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
                 check_cancelled()
                 try:
                     return _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                                             attachments, confirmation_ref, voice, may_confirm, own_words, may_control)
+                                             attachments, confirmation_ref, voice, may_confirm, own_words, may_control,
+                                             autopilot_aside)
                 except Exception as exc:
                     if voice is None or not voice.begun:
                         raise
@@ -1135,7 +1136,8 @@ def run_reply_engine(db: "Database", cfg, tts: Optional[Any],
 
 
 def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addressed, origin,
-                      attachments, _confirmation_ref, voice, may_confirm=True, own_words=True, may_control=True) -> Optional[str]:
+                      attachments, _confirmation_ref, voice, may_confirm=True, own_words=True, may_control=True,
+                      autopilot_aside=False) -> Optional[str]:
     origin = origin or ("chat" if quiet else "voice")
     policy = current_policy()  # None for the owner's own requests
     # Step 1: Redact sensitive information
@@ -1221,7 +1223,7 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
         if refused is not None:
             debug_log(f'FAST_ROUTE {refused.command_id} refused for a {origin} request', 'routing')
             return _deliver_reply(policy.refusal_for(refused.tool_name), redacted, cfg, tts, dialogue_memory, quiet)
-    if not attachments and origin in ("voice", "chat"):
+    if not attachments and not autopilot_aside and origin in ("voice", "chat"):
         guide = autopilot.get_service()
         # During an Autopilot session a request about the screen is answered by showing it; any other
         # (``None``) goes on below as usual.

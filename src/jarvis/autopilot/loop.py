@@ -94,6 +94,15 @@ def _seems_changed(before: Optional[Glance], after: Optional[Glance]) -> bool:
             and changed_share(before.thumb, after.thumb) > _VISIBLE_SHARE)
 
 
+def _spoken_action(act: Act) -> Act:
+    """Listing ids and toggle state may change as a result of the very click we must not replay."""
+    if act.target:
+        return replace(act, target=replace(act.target, id="", state=""))
+    if act.kind == APP:
+        return replace(act, text=act.text.casefold())
+    return act
+
+
 def _named_launch(act: Act, target: Any, task: Any) -> bool:
     """Only the user's own words can name the resolved app or exact site host."""
     if not task.own_words:
@@ -203,7 +212,10 @@ class ControlLoop:
     def _wait_for_the_user(self, session: Any, check: Callable[[], None]) -> None:
         """Hold while the user is using the mouse or the keyboard."""
         paused = False
+        deadline = time.monotonic() + 60
         while self._clock() - self._user_at < self._resume_after():
+            if time.monotonic() >= deadline:
+                raise CannotAct("I stopped while you were using the mouse or keyboard. Ask me to carry on.")
             if not paused:
                 paused = True
                 debug_log("paused: the user is using the mouse or keyboard", "autopilot")
@@ -230,13 +242,13 @@ class ControlLoop:
         about the PC's windows."""
         with self._lock:
             before = dict(self._work)
-            work = self._work[id(task)] = _Work()
+            work = self._work[id(task)] = _Work(history=task.history)
         aside = False
         try:
             signal, check = self._checker(session, task)
             try:
                 step, seen, looked = self._decide(session, task, work, signal, check)
-                aside = step is not None and step.kind == "other"
+                aside = step is not None and step.kind == "other" and not task.partial
             finally:
                 if not aside:
                     self._drop_pending()  # a side question leaves an open question open
@@ -250,6 +262,11 @@ class ControlLoop:
         with self._lock:
             for key in before:
                 self._work.pop(key, None)  # a side question keeps the request before it; a new request does not
+        if task.partial:
+            if words == OUTCOME_UNKNOWN_REPLY:
+                task.voice.failed = True
+            self._rest(session, work)
+            return words or ""
         if words is None:
             self._spawn(session, task, work)
             return ON_IT if task.typed else ""
@@ -311,12 +328,18 @@ class ControlLoop:
             self._service._phase(session, "looking")
             looked = self._clock()
             sees = brain.sees_images
-            seen = self._observer.look(capture=work.capture, read_text=not sees, cancel=signal)
+            first = task.voice.first_look() if task.voice and not work.capture else None
+            if first and first[0] > self._user_at:
+                looked, seen = first
+            else:
+                seen = self._observer.look(capture=work.capture, read_text=not sees, cancel=signal)
             check()
             self._service._phase(session, "thinking")
             task.steps += 1
             session.active_at = looked
-            step = self._planner.act(brain, task.instruction, seen, language=task.language,
+            if task.voice:
+                task.voice.steps = task.steps
+            step = self._planner.act(brain, task.request(), seen, language=task.language,
                                      history=tuple(work.history[-HISTORY:]),
                                      can_look=self._observer.captures_allowed, cancel=signal)
             check()
@@ -333,6 +356,16 @@ class ControlLoop:
             return LOST
         if step.kind != "act" or seen is None:
             return step.say or LOST
+        if task.voice:
+            actions = list(step.actions)
+            actions = [act for act in actions if _spoken_action(act) not in task.voice.done]
+            if not actions:
+                return "" if task.partial else "I have already done that step. What would you like next?"
+            if task.partial:
+                if actions[0].kind == WAIT:
+                    return ""
+                actions = actions[:1]
+            step = replace(step, actions=tuple(actions), last=step.last and len(actions) == len(step.actions))
         before = self._observer.glance(picture=True, cancel=signal)
         if before is None or before.hwnd != seen.hwnd or before.rect != seen.rect:
             work.history.append("the window changed before anything was done")
@@ -393,6 +426,8 @@ class ControlLoop:
                 break
             if work.asked is not None:
                 return outcome
+            if task.partial:
+                task.voice.done.append(_spoken_action(act))
             work.history.append(f"{told(act)}: {outcome}")
             self._closed.wait(_GAP_SEC)
         check()
@@ -402,6 +437,8 @@ class ControlLoop:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
                 if _verified(step, before, after):
+                    if task.partial:
+                        task.voice.shown = task.instruction, step.say
                     return step.say
                 debug_log("checking the outcome of the last action", "autopilot")
             return None
@@ -509,6 +546,9 @@ class ControlLoop:
                 for point, hit in ((act.point, judgement.hit), (act.end, judgement.destination)):
                     if point in pending.batch_hits and pending.batch_hits[point] != hit:
                         raise Changed()
+            if pending.task.partial and judgement.tier != SAFE:
+                debug_log("waiting for the full instruction before asking", "autopilot")
+                judgement = Judgement(DENY, reason="Waiting for the full instruction.")
             if judgement.tier in (CONFIRM, DIALOG):
                 pending.focus = self._executor.hands.focused()
         except (Changed, CannotAct) as exc:

@@ -1,0 +1,332 @@
+"""Speech within a visible session, with no real desktop, model or audio devices."""
+import threading
+import time
+from concurrent.futures import Future
+from types import SimpleNamespace
+
+import pytest
+
+from jarvis.autopilot import protocol
+from jarvis.autopilot.planner import Step
+from jarvis.listening.rolling import Agreement
+from jarvis.tools.confirmation import get_confirmation_store
+from tests.test_autopilot_control import act, click, element, hit, rig, wait
+from tests.test_autopilot_session import rig as guide, show
+
+
+def test_two_passes_must_agree_and_an_unchanged_transcript_can_end_in_noise():
+    heard = Agreement()
+    assert heard.update("Ouvre la carte", .7) == ("", False)
+    assert heard.update("ouvre la porte", 1.1) == ("ouvre la", False)
+    assert heard.update("Ouvre la porte.", 1.4) == ("Ouvre la porte.", False)
+    assert heard.update("Ouvre la porte.", 2.6) == ("Ouvre la porte.", True)
+    assert heard.update("", 3.1) == ("", False)
+    assert heard.update("Ouvre la porte.", 3.5) == ("", False)
+
+
+def test_overlay_only_accepts_bounded_plain_status():
+    event = protocol.valid_event(dict(type="phase", phase="listening", session=1, detail="a\nb" + "c" * 500))
+    assert event["detail"].startswith("a b") and len(event["detail"]) <= 120
+
+
+def test_guide_shows_a_step_while_speaking_and_does_not_repeat_it(guide):
+    guide.service.start()
+    guide.planner.steps = [show()]
+    voice = guide.service.speech()
+    wait(lambda: guide.screen.captures)
+    voice.submit("Show Save", "en")
+    wait(lambda: guide.overlay.marks)
+    voice.submit("Show Save.", "en", final=True)
+    wait(lambda: guide.said)
+    assert guide.said == ["Press this."]
+
+
+def test_new_words_arriving_during_a_decision_keep_progress_and_prevent_replay(rig):
+    started, release = threading.Event(), threading.Event()
+
+    def first():
+        started.set()
+        assert release.wait(2)
+        return act(click(), click())
+
+    rig.planner.steps = [first, act(last=True, say="Saved.")]
+    voice = rig.service.speech()
+    voice.submit("Click save", "en")
+    assert started.wait(1)
+    voice.submit("Click save and tell me what happened", "en", final=True)
+    release.set()
+    wait(lambda: rig.said)
+    assert len(rig.hands.done) == 1
+    assert rig.planner.asked[-1].history and "happened" in rig.planner.asked[-1].instruction
+
+
+@pytest.mark.parametrize("name", ["Send", "Uninstall"])
+def test_only_the_full_sentence_can_ask_about_an_action(rig, name):
+    rig.hands.at = hit(element("button", name))
+    rig.screen.targets = (click(name).target,)
+    rig.planner.steps = [act(click(name)), act(click(name))]
+    voice = rig.service.speech()
+    voice.submit("Click " + name, "en")
+    wait(lambda: voice.idle.is_set())
+    assert not get_confirmation_store().has_pending() and not rig.hands.done
+    if name == "Send":
+        voice.submit("Click Send", "en", final=True)
+        wait(lambda: get_confirmation_store().has_pending_voice())
+        assert not rig.hands.done
+
+
+def test_only_a_named_launch_can_start_while_the_sentence_grows(rig):
+    from jarvis.autopilot.control import Act
+
+    launch = act(Act("app", text="Notepad"))
+    rig.planner.steps = [launch, launch, Step("done", "Open.")]
+    voice = rig.service.speech()
+    voice.submit("Open the editor", "en")
+    assert voice.idle.wait(2)
+    assert not rig.opened and not get_confirmation_store().has_pending()
+    voice.submit("Open Notepad", "en")
+    wait(lambda: rig.opened)
+    voice.submit("Open Notepad and start a shopping list", "en", final=True)
+    wait(lambda: rig.said)
+    assert rig.opened == [("appControl", "Notepad")]
+    assert "shopping list" in rig.planner.asked[-1].instruction
+
+
+def test_new_speech_interrupts_a_decision_and_old_audio_cannot_cross_sessions(rig):
+    started, release = threading.Event(), threading.Event()
+
+    def first():
+        started.set()
+        release.wait(1)
+        return act()
+
+    rig.planner.steps = [first, Step("say", "Waiting.")]
+    voice = rig.service.speech()
+    voice.submit("Click save", "en")
+    assert started.wait(1)
+    rig.service.speech().submit("Wait", "en", final=True)
+    release.set()
+    wait(lambda: rig.said)
+    assert rig.said == ["Waiting."] and not rig.hands.done
+    rig.service.stop()
+    rig.service.start("control")
+    voice.submit("Click save", "en", final=True)
+    assert not rig.hands.done and not get_confirmation_store().has_pending()
+
+
+@pytest.fixture
+def microphone(monkeypatch):
+    from jarvis.listening.listener import VoiceListener
+    cfg = SimpleNamespace(autopilot_enabled=True, fast_commands_enabled=False, speaker_verification="off",
+                          wake_word="jarvis", wake_aliases=[], stop_commands=["stop"], voice_debug=False,
+                          vad_enabled=False)
+    monkeypatch.setattr("jarvis.listening.listener.create_intent_judge", lambda cfg: None)
+    listener = VoiceListener(None, cfg, None, None)
+    listener._configure_audio(20)
+    yield listener
+    listener.stop()
+
+
+def feed(listener, count):
+    import numpy as np
+    frame = np.full(320, .05, dtype=np.float32)
+    for _ in range(count):
+        listener._process_audio_block(frame, time.time() + listener._speech_frames_seen * .02)
+
+
+def reading(listener, text):
+    def decode(*_):
+        future = Future()
+        future.set_result((text, "en"))
+        return future
+    listener._live_decoder = SimpleNamespace(start=decode, unavailable=False)
+
+
+def deliver(listener, text):
+    listener._transcribe_audio = lambda *_args, **_kwargs: (text, "en", ())
+    listener._transcribe_job(listener._transcription_jobs_q.get(timeout=1))
+    listener._transcription_jobs_q.task_done()
+    listener._handle_transcription_result(listener._transcription_results_q.get(timeout=1))
+
+
+def test_continuous_noise_and_no_wake_word(microphone, rig, capsys):
+    rig.planner.steps = [act(last=True, say="Saved."), Step("done", "Saved.")]
+    reading(microphone, "Click save privately")
+    feed(microphone, 52)
+    wait(lambda: rig.hands.done)
+    assert microphone.is_speech_active
+    assert any("privately" in e.get("detail", "") for e in rig.overlay.events)
+    feed(microphone, 40)
+    deliver(microphone, "Click save privately")
+    wait(lambda: rig.said)
+    assert rig.said == ["Saved."] and len(rig.hands.done) == 1
+    assert "privately" not in capsys.readouterr().out
+    assert not microphone._transcript_buffer.get_all()
+
+
+def test_slow_partial_never_holds_the_final_reading(microphone, rig):
+    rig.planner.steps = [act(last=True, say="Saved.")]
+    pending = Future()
+    microphone._live_decoder = SimpleNamespace(start=lambda *_: pending, unavailable=False)
+    feed(microphone, 64)
+    microphone._finalize_utterance()
+    deliver(microphone, "Click Save")
+    wait(lambda: rig.hands.done)
+    pending.set_result(("stop", "en"))
+    assert rig.service.active
+
+
+def test_a_short_correction_is_heard_over_speech_and_an_echo_is_ignored(microphone, rig):
+    rig.planner.steps = [Step("say", "Waiting.")]
+    microphone.tts = SimpleNamespace(is_speaking=lambda: True, enabled=True)
+    microphone.track_tts_start("I am looking at the Save button")
+    reading(microphone, "I am looking at the Save button")
+    feed(microphone, 45)
+    microphone._finalize_utterance()
+    deliver(microphone, "I am looking at the Save button")
+    feed(microphone, 20)
+    microphone._finalize_utterance()
+    deliver(microphone, "wait")
+    wait(lambda: rig.said)
+    assert [a.instruction for a in rig.planner.asked] == ["wait"]
+
+
+def test_a_stable_stop_ends_the_session_during_continuous_noise(microphone, rig):
+    reading(microphone, "Stop.")
+    feed(microphone, 55)
+    assert not rig.service.active
+
+
+def test_a_partial_answer_and_an_unaddressed_answer_cannot_approve(microphone, rig):
+    rig.hands.at = hit(element("button", "Send"))
+    rig.screen.targets = (click("Send").target,)
+    rig.planner.steps = [act(click("Send")), Step("done", "Sent.")]
+    rig.service.instruct("Click Send")
+    store = get_confirmation_store()
+    assert store.has_pending_voice()
+    reading(microphone, "Jarvis yes")
+    feed(microphone, 52)
+    assert store.has_pending_voice() and not rig.hands.done
+    microphone._finalize_utterance()
+    deliver(microphone, "yes")
+    assert store.has_pending_voice() and not rig.hands.done
+    feed(microphone, 25)
+    microphone._finalize_utterance()
+    deliver(microphone, "Jarvis yes")
+    wait(lambda: rig.hands.done)
+    assert len(rig.hands.done) == 1
+
+
+def test_slow_decision_has_an_explanation_and_failure_is_said(guide):
+    from jarvis.autopilot.brains import BrainError
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(2)
+        raise BrainError("Please sign in to the model.")
+
+    guide.service.start()
+    guide.planner.steps = [slow]
+    guide.service.speech().submit("Show save", "en")
+    assert started.wait(1)
+    guide.time += 2.1
+    guide.service.tick()
+    assert "model" in guide.overlay.last("phase")["detail"]
+    release.set()
+    wait(lambda: len(guide.said) == 2)
+    assert "model" in guide.said[0] and "sign in" in guide.said[1]
+    assert not guide.overlay.last("phase").get("detail")
+
+
+def test_local_brain_warms_without_sending_a_screen():
+    from jarvis.autopilot.brains import ChatBrain
+    warm = threading.Event()
+
+    def warm_up(model, timeout_sec):
+        if model == "test" and timeout_sec <= 20:
+            warm.set()
+
+    ChatBrain(SimpleNamespace(warm_up=warm_up), "test").prepare("system")
+    assert warm.wait(1)
+
+
+def test_connection_failure_explains_the_problem_without_the_server_address():
+    import requests
+    from jarvis.autopilot.brains import BrainError, ChatBrain
+
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError("PrivateAddress")
+
+    brain = ChatBrain(SimpleNamespace(chat_cancellable=offline), "model")
+    with pytest.raises(BrainError, match="connect") as reason:
+        brain.ask("system", "request")
+    assert "PrivateAddress" not in str(reason.value)
+
+
+def test_revised_words_supersede_an_in_flight_plan(rig):
+    started, release = threading.Event(), threading.Event()
+
+    def old():
+        started.set()
+        release.wait(2)
+        return act()
+
+    rig.planner.steps = [old, Step("say", "Waiting.")]
+    voice = rig.service.speech()
+    voice.submit("Click save", "en")
+    assert started.wait(1)
+    voice.submit("Wait", "en", final=True)
+    release.set()
+    wait(lambda: rig.said)
+    assert rig.said == ["Waiting."] and not rig.hands.done
+
+
+def test_only_an_authorised_side_question_reaches_the_ordinary_reply(microphone, rig):
+    questions = []
+    microphone._reply_to_aside = lambda text, *_: questions.append(text)
+    rig.planner.steps = [Step("other"), Step("other")]
+    reading(microphone, "")
+    for phrase in ("What time is it?", "Jarvis what time is it?"):
+        feed(microphone, 22)
+        microphone._finalize_utterance()
+        deliver(microphone, phrase)
+        wait(lambda: rig.service._session.speech and rig.service._session.speech.idle.is_set())
+    wait(lambda: questions)
+    assert questions == ["what time is it?"]
+
+
+def test_an_unusually_long_voice_limit_never_stops_rolling_passes(microphone, rig, monkeypatch):
+    from jarvis.listening import rolling
+
+    monkeypatch.setattr(rolling, "MAX_SEC", 1.)
+    reading(microphone, "")
+    feed(microphone, 60)
+    assert not microphone._transcription_jobs_q.empty()
+    assert microphone.is_speech_active  # the next window is already collecting
+
+
+def test_a_cut_off_answer_never_confirms(microphone, rig):
+    rig.hands.at = hit(element("button", "Send"))
+    rig.screen.targets = (click("Send").target,)
+    rig.planner.steps = [act(click("Send"))]
+    rig.service.instruct("Click Send")
+    reading(microphone, "")
+    microphone._normal_max_utt_frames = 20
+    microphone._cap_grace_frames = 1
+    feed(microphone, 21)
+    deliver(microphone, "Jarvis yes")
+    assert not rig.hands.done and get_confirmation_store().has_pending_voice()
+
+
+def test_a_changed_state_or_listing_id_does_not_repeat_a_click(rig):
+    from dataclasses import replace
+    action = click()
+    updated = replace(action, target=replace(action.target, id="e3", state="on"))
+    rig.planner.steps = [act(action), act(updated)]
+    voice = rig.service.speech()
+    voice.submit("Click Save", "en")
+    wait(lambda: rig.hands.done)
+    voice.submit("Click Save and check that it worked", "en", final=True)
+    wait(lambda: voice.idle.is_set())
+    assert len(rig.hands.done) == 1

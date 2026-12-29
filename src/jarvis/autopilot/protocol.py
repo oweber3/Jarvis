@@ -85,7 +85,10 @@ def valid_event(raw: Any) -> Optional[Dict[str, Any]]:
     if kind == "cursor" and raw.get("action") in CURSOR_ACTIONS and all(_coordinate(raw.get(k)) for k in ("x", "y")):
         return {"type": kind, "session": session, "x": raw["x"], "y": raw["y"], "action": raw["action"]}
     if kind == "phase" and raw.get("phase") in PHASES:
-        return {"type": kind, "session": session, "phase": raw["phase"]}
+        event = {"type": kind, "session": session, "phase": raw["phase"]}
+        if isinstance(raw.get("detail"), str):
+            event["detail"] = " ".join(raw["detail"].split())[:120]
+        return event
     if kind == "marks" and isinstance(raw.get("marks"), list):
         marks = [_mark(m) for m in raw["marks"][:MAX_MARKS]]
         return None if None in marks else {"type": kind, "session": session, "marks": marks}

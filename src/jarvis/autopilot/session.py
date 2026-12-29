@@ -77,6 +77,20 @@ class _Task:
     reply_cancel: Any = None                # belongs to the entire instruction, including later approvals
     own_words: bool = True                  # a model interpretation cannot authorise a launch
     typed: bool = False                     # asked in the text chat, which also gets any question
+    voice: Any = None
+    partial: bool = False
+
+    def request(self):
+        request = self.instruction
+        if self.voice and self.voice.previous:
+            request = ("Previous spoken request for context only: " + self.voice.previous +
+                       "\nCurrent instruction (a correction takes precedence): " + request)
+        if self.partial:
+            return (request + "\n\nLive speech, still speaking. Take only the first clear, complete "
+                    "instruction. If incomplete, ambiguous, paused or corrected, answer with kind say and "
+                    "say 'Waiting' to wait. Never guess missing words or type unfinished text. Respect the latest "
+                    "correction. Do not repeat completed steps.")
+        return request
 
 
 @dataclass
@@ -94,6 +108,12 @@ class _Session:
     pending: Optional[Glance] = None        # a changed screen, waiting to settle
     advanced_at: float = 0.0
     phase: str = ""                         # as the overlay shows it
+    phase_at: float = 0.
+    detail: str = ""
+    slow: bool = False
+    speech: Any = None
+    generation: int = 0
+    utterances: int = 0
 
 
 def _reply_mode() -> str:
@@ -196,10 +216,51 @@ class AutopilotService:
         self._end(session, "overlay gone")
         return False
 
-    def _phase(self, session: _Session, phase: str) -> None:
-        if session.phase != phase:
-            session.phase = phase
-            self._show(session, {"type": "phase", "phase": phase})
+    def _phase(self, session: _Session, phase: str, detail: Optional[str] = None) -> None:
+        if session.phase != phase or detail is not None and session.detail != detail:
+            if session.phase != phase:
+                if session.slow:
+                    session.detail = ""
+                    session.slow = False
+                session.phase_at = self._clock()
+                session.phase = phase
+            if detail is not None:
+                session.detail = detail
+            event = {"type": "phase", "phase": phase}
+            if session.detail:
+                event["detail"] = session.detail
+            self._show(session, event)
+
+    def speech(self, valid=lambda: True):
+        """Pin a microphone utterance to the visible session, including its level."""
+        from .live import Speech
+        with self._lock:
+            session = self._session
+            if session is None:
+                return None
+            generation = session.generation
+            session.utterances += 1
+            return Speech(self, session, lambda: session.generation == generation and valid())
+
+    def claim_speech(self, voice):
+        with self._lock:
+            session = self._session
+            if session is not voice.session or voice.is_set():
+                return False
+            if session.speech is not voice and session.speech is not None:
+                if session.speech.number > voice.number:
+                    return False
+                # A pending answer takes the live confirmation path first. Preserve the old
+                # cancellation signal until a side question has been distinguished.
+                if session.phase != "asking":
+                    if session.task and session.task.voice is session.speech:
+                        voice.previous = session.task.instruction
+                        if session.loop:
+                            voice.history.extend(session.task.history[-HISTORY_STEPS:])
+                    session.speech.cancel.set()
+            if session.speech is not voice:
+                session.speech = voice
+            return True
 
     # -- starting and ending --------------------------------------------------------------------------
 
@@ -311,6 +372,9 @@ class AutopilotService:
             if current:
                 if session.task is not None:
                     session.task.cancel.set()
+                session.generation += 1
+                session.speech = None
+                session.detail = ""
                 before, session.loop, session.level, session.task = session.loop, loop, level, None
                 session.active_at = self._clock()
         if not current:
@@ -414,7 +478,8 @@ class AutopilotService:
                 self._session.task.cancel.set()
 
     def instruct(self, text: str, language: Optional[str] = None, cancel: Any = None, *,
-                 typed: bool = False, guide_only: bool = False, own_words: bool = True) -> Optional[str]:
+                 typed: bool = False, guide_only: bool = False, own_words: bool = True,
+                 voice: Any = None, partial: bool = False) -> Optional[str]:
         """What to say to a request made during a session, or ``None`` when it is not about the screen (or no
         session is on), which the normal reply path then answers. Empty words mean that Control is at work and says
         how it ended later. Raises ``RequestCancelled`` when the session ends, or ``cancel`` is set, while it is
@@ -423,10 +488,18 @@ class AutopilotService:
             session = self._session
             if session is None or guide_only and session.level != LEVEL_GUIDE:
                 return None
+            if voice is not None and (session.speech is not voice or cancel.is_set()):
+                raise RequestCancelled()
+            if voice is None and session.speech is not None and session.phase != "asking":
+                session.speech.cancel.set()
+                session.speech = None
             self.interrupt()
             before = session.task
             task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel,
-                         own_words=own_words)
+                         own_words=own_words, voice=voice, partial=partial)
+            if voice is not None:
+                task.steps = voice.steps
+                task.history = voice.history
             session.task = task
             session.active_at = self._clock()
             loop = session.loop
@@ -445,6 +518,9 @@ class AutopilotService:
                 step, seen = Step("other"), None
             else:
                 step, seen = self._work(session, task, changed=False)
+            if partial and (step is None or step.kind != "show"):
+                self._phase(session, "listening")
+                return ""
             if step is not None and step.kind == "other":
                 # A question on the side. The step on screen stays, and guiding carries on from it.
                 with self._lock:
@@ -460,14 +536,20 @@ class AutopilotService:
             if step is None or step.kind in ("look", "wait"):
                 return without_step(NO_PLAN)
             self._apply(session, task, step, seen)
+            if partial:
+                voice.shown = text, step.say
             return step.say
         except (CannotLook, BrainError) as exc:
+            if voice is not None:
+                voice.failed = True
             return without_step(str(exc))
         except RequestCancelled:
             self._phase(session, "listening")
             raise
         except Exception as exc:  # noqa: BLE001 - the model did not answer
             debug_log(f"no step ({type(exc).__name__})", "autopilot")
+            if voice is not None:
+                voice.failed = True
             return without_step(NO_MODEL)
 
     def _require(self, session: _Session, task: Optional[_Task] = None) -> None:
@@ -494,11 +576,14 @@ class AutopilotService:
             if task.steps >= int(getattr(self._cfg, "autopilot_max_steps", 25)):
                 return Step("say", STEP_LIMIT), None
             self._phase(session, "looking")
-            observation: Observation = self._observer.look(capture=capture, cancel=signal)
+            first = task.voice.first_look() if task.voice and not capture else None
+            observation = first[1] if first else self._observer.look(capture=capture, cancel=signal)
             check()
             self._phase(session, "thinking")
             task.steps += 1
-            step = self._planner.plan(session.brain, task.instruction, observation, language=task.language,
+            if task.voice:
+                task.voice.steps = task.steps
+            step = self._planner.plan(session.brain, task.request(), observation, language=task.language,
                                       history=tuple(task.history[-HISTORY_STEPS:]), changed=changed, cancel=signal)
             check()
             if step is None or step.kind != "look" or observation.captured or not self._observer.captures_allowed:
@@ -578,10 +663,18 @@ class AutopilotService:
         if now - session.active_at >= 60.0 * float(getattr(self._cfg, "autopilot_idle_minutes", 5)):
             self._end(session, "idle")
             return
+        if now - session.phase_at >= 2:
+            slow = {"thinking": "The model is still working out the next step",
+                    "looking": "Waiting for the window to respond",
+                    "acting": "Waiting for Windows to finish"}
+            if session.phase in slow and not session.slow and self._is_current(session, task):
+                session.slow = True
+                self._phase(session, session.phase, slow[session.phase])
+                self._deliver_text(slow[session.phase] + ".")
         if loop is not None:
             loop.tick(session)
             return
-        following = task is not None and task.following and not task.cancel.is_set()
+        following = task is not None and task.following and not task.partial and not task.cancel.is_set()
         if not marks and not following:
             return
         glance = self._observer.glance(cancel=session.ended)
