@@ -27,7 +27,9 @@ def clean_state(monkeypatch):
 
 
 @pytest.fixture
-def cfg(mock_config, tmp_path):
+def cfg(mock_config, tmp_path, monkeypatch):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     mock_config.db_path = str(tmp_path / "jarvis.db")
     mock_config.document_search_enabled = True
     mock_config.codex_share_document_search = False
@@ -137,6 +139,13 @@ class TestResults:
 
 @pytest.mark.unit
 class TestRuntime:
+    def test_removing_the_last_folder_withholds_old_passages(self, seeded):
+        seeded.document_search_folders = []
+        assert runtime.start(seeded) is None
+        result = call(seeded, query="cat")
+        assert "no documents" in result.reply_text.lower()
+        assert "lease.pdf" not in result.reply_text
+
     def test_nothing_starts_unless_enabled(self, cfg):
         cfg.document_search_enabled = False
         assert runtime.start(cfg) is None

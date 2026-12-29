@@ -158,6 +158,14 @@ class TestStore:
 
 @pytest.mark.unit
 class TestIndexer:
+    def test_changing_the_size_limit_rechecks_an_unchanged_document(self, store, tmp_path):
+        folder = tmp_path / "source"
+        folder.mkdir()
+        (folder / "memo.txt").write_text("The cat sat on the mat.", encoding="utf-8")
+        for limit, expected in [(100, 1), (10, 0), (100, 1)]:
+            make_indexer(store, [folder], max_file_bytes=limit).run_pass()
+            assert len(store.search(fake_embed("cat"))) == expected
+
     def test_first_pass_indexes_every_file(self, store, docs):
         report = make_indexer(store, [docs]).run_pass()
         assert report.indexed == 3 and report.stopped is None

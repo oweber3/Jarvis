@@ -76,6 +76,12 @@ def test_vectors_of_another_length_are_ignored(store):
     assert texts(store, [1.0, 0.0, 0.0]) == ['old model']
 
 
+def test_one_long_file_cannot_hide_all_other_matches(store):
+    store.replace_file('long.txt', 1, 1, [(None, 'first', [1.0, 0.0])] * 40)
+    hits = store.search([1.0, 0.0], limit=5)
+    assert sorted(h.path for h in hits) == ['a.txt', 'a.txt', 'b.txt', 'long.txt', 'long.txt']
+
+
 def test_the_ranking_is_exact(tmp_path):
     rng = np.random.default_rng(1)
     vectors = rng.standard_normal((400, 16)).astype(np.float32)
