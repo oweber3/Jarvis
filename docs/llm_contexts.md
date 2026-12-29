@@ -26,6 +26,10 @@ By default #2 finishes before the listener starts the reply engine or acquires t
 
 The optional [CLI event probe](../evals/probe_bridge_stream.py) runs #0b or #0c only with `--live` and explicit provider names. Each name sends one fixed question about lunar phases with the default model and effort, an empty tool snapshot and no personal context. At most three requests share a 50-second budget. Only event metadata reaches the console. No answer enters Jarvis history or speech.
 
+### Shared speakers for #0b, #0c and #0d
+
+The request origin selects the speaker policy for both tool access and character text. Codex and Claude restore the origin on the start-up worker before matching a spare. API resolves the character on the query thread. A satellite never receives the owner's custom text. Codex checks sign-in before requesting the model list.
+
 ### Long-term memory for #0b, #0c and #0d
 
 The fixed contracts (Codex 7, Claude 4, API 2) direct the model to use `memorySearch` for past conversations or personal facts missing from recent context and skip it for ordinary requests. Only the active mode's saved `<mode>_share_long_term_memory` permission (default false) offers this tool and the meal tools. Shared speakers never receive them. The local router and prompt are unchanged.

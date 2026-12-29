@@ -86,6 +86,8 @@ Size bounds are constants: utterance 4000 characters, context 4000 characters pe
 
 ## Request lifecycle
 
+The start-up worker restores the request origin when choosing instructions and matching a spare. A shared speaker gets the default character in place of the owner's custom text, even when an owner session is already warm.
+
 States: `queued`, `submitted`, `active`, `awaiting_confirmation`, `completed`, `failed`, `cancelled`, `expired`. The last four are terminal.
 
 | From | To | Trigger |
