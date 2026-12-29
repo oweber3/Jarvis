@@ -354,7 +354,9 @@ Autopilot is a mode you start, in which Jarvis works with the window in front of
 - **Guide** shows you where things are, step by step. Say "start autopilot", then ask "where do I add a page number?". It never clicks or types.
 - **Control** does it for you. Say "take control", then "fill in this form with my name and save it". It clicks, types and opens apps, looks at the result, and tells you when it is done.
 
-An amber frame and a small bar at the top show that it is on and who sees your screen. You can also use the hotkey or **Autopilot** in the tray. **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked, and when you change its model.
+An amber frame in Guide or a coral-red one in Control shows that it is on. The bar at the top names who sees your screen. You can also use the hotkey or **Autopilot** in the tray. **End it** by saying "stop", pressing Esc twice, clicking Stop, or using the hotkey or tray. It also ends when idle, when Windows is locked, and when you change its model.
+
+If several buttons have the same name, try "the Edit button on the right in the Birch row". Jarvis can use the positions of controls and labels even with Screen Awareness off. Control waits for a loading window to settle and checks the result of an action. A visible switch can be verified immediately. A dialog, new message or longer sequence needs another decision and may take a little longer. If Windows cannot confirm whether an action went through, Jarvis ends the request. Check what happened before trying again.
 
 #### Choosing the model
 
@@ -369,20 +371,20 @@ Autopilot has its own model, apart from the one that answers you.
 | `autopilot_claude_model`, `autopilot_claude_effort` | `sonnet`, `low` | Claude model and effort |
 | `autopilot_local_model` | empty | Local model. Empty uses the chat model |
 
-In Jarvis's own test of 24 tasks, Terra and Sonnet at low effort got all of them right, in about 1.4 and 0.9 seconds per answer. Medium effort did not help. Haiku was slightly faster with one mistake, and GPT-6 Luna made six. `qwen3.5:4b` works well in Guide but makes too many mistakes for Control.
+The [Autopilot evaluation](AUTOPILOT_ROADMAP.md) reports results for Terra at low effort on the standard tier. The screen tasks are simulations. Small local models such as `qwen3.5:4b` can be useful in Guide and make mistakes in Control.
 
 #### What it may do
 
 | Setting | Default | What it does |
 |---|---|---|
-| `autopilot_input_enabled` | `false` | Lets Control use the real mouse and keyboard. Without it, Control can only press buttons and fill in fields that support it |
+| `autopilot_input_enabled` | `false` | Lets Control use the real mouse and keyboard. With it off, Control can still open apps and sites and use controls that support Windows UI Automation |
 | `autopilot_resume_ms` | `1500` | How long Control waits after you last used the mouse or keyboard |
 | `autopilot_excluded_apps` | `[]` | Applications it never reads, by process name, for example `["KeePassXC"]` |
 | `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | A key such as `ctrl+alt+g`, and whether it starts `guide` or `control` |
 | `autopilot_idle_minutes` | `5` | Ends it after this long without a request or a new step |
 | `autopilot_max_steps` | `25` | Looks and decisions per request |
 
-Control pauses when you move the mouse or press a key. It asks before sending, buying, deleting and similar things, and before clicking something Windows cannot identify. It never touches password fields, administrator windows, terminals or Jarvis's own windows.
+Control pauses when you move the mouse or press a key. It looks again after the pause. It asks before sending, buying, deleting and similar things, and before clicking something Windows cannot identify. It refuses password fields, administrator windows and Jarvis's own windows. It will not type, press keys, drag or right-click in a terminal or script console.
 
 With a local model everything stays on your PC. With another, the window in front goes to that provider while Autopilot is on. What is on the screen is not saved to the log or the diary. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name, and Control needs the name.
 
