@@ -33,9 +33,14 @@ jobs:
           # PortAudio connects to PulseAudio when sounddevice is imported during collection.
           pulseaudio --start --exit-idle-time=-1
       - name: Install deps
+        shell: bash
+        # The optional Chatterbox voice and the CUDA libraries add gigabytes that no unit test uses.
+        # The release build leaves them out as well, and both workflows share one pip cache.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          grep -v -E '^(chatterbox-tts|nvidia-)' requirements.txt > "$RUNNER_TEMP/requirements-tests.txt"
+          # The audio tests resample with SciPy, otherwise installed only through Chatterbox.
+          python -m pip install -r "$RUNNER_TEMP/requirements-tests.txt" scipy
       - name: Run unit tests
         run: |
           python -m pytest -q -m unit
