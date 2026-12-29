@@ -10,10 +10,10 @@ from dataclasses import dataclass, replace
 from typing import Any, List, Optional, Sequence, Tuple
 
 from ..debug import debug_log
-from ..utils.redact import redact
+from ..utils.redact import redact, scrub_secrets
 from .brains import first_object
 from .control import APP, CLICKS, MAX_NOTCHES, MAX_TEXT, SITE, WAIT, Act
-from .observer import Observation, Target
+from .observer import Observation, Rect, Target
 from .protocol import LEVEL_CONTROL, LEVEL_GUIDE, MAX_LABEL_CHARS, MAX_MARKS, SHAPES
 
 MAX_SAY_CHARS = 600
@@ -113,21 +113,38 @@ def _response_schema() -> dict:
     }
 
 
-def _line(target: Target) -> str:
+def _position(rect: Rect, window: Rect) -> str:
+    """The centre relative to the window, independent of desktop position and display scaling."""
+    left, top, right, bottom = window
+    x = round(50 * (rect[0] + rect[2] - 2 * left) / max(1, right - left))
+    y = round(50 * (rect[1] + rect[3] - 2 * top) / max(1, bottom - top))
+    return f"{x}%,{y}%"
+
+
+def _line(target: Target, window: Rect) -> str:
     name = " ".join(target.name.split())
     if len(name) > MAX_NAME_CHARS:
         name = name[:MAX_NAME_CHARS - 1] + "…"
-    return f"{target.id} | {target.kind} | {name or '(no name)'}" + (f" | {target.state}" if target.state else "")
+    return (f"{target.id} | {_position(target.rect, window)} | {target.kind} | {name or '(no name)'}"
+            + (f" | {target.state}" if target.state else ""))
 
 
 def describe(observation: Observation) -> str:
     """The look as fenced text. Nothing in it can close the fence, and it is redacted like any model input."""
     from ..tools.builtin.screenshot import neutralised
-    parts = [f"Application: {observation.application or 'unknown'}", "Targets (id | type | name | state):",
-             *(_line(t) for t in observation.targets)]
+    parts = [f"Application: {observation.application or 'unknown'}",
+             "Targets (id | centre x,y from top left as % of window | type | name | state):",
+             *(_line(t, observation.rect) for t in observation.targets)]
     if observation.texts:
-        parts += ["Other text in the window:", *observation.texts]
-    return f"{FENCE_BEGIN}\n{neutralised(redact(chr(10).join(parts)))}\n{FENCE_END}"
+        parts.append("Other text in the window:")
+        for index, text in enumerate(observation.texts):
+            if index < len(observation.text_rects):
+                parts.append(f"{_position(observation.text_rects[index], observation.rect)} | {text}")
+            else:
+                parts.append(text)
+    # Keep separate labels on separate lines, even when a value sits next to an unrelated instruction.
+    content = scrub_secrets("\n".join(" ".join(part.split()) for part in parts))[:8000]
+    return f"{FENCE_BEGIN}\n{neutralised(content)}\n{FENCE_END}"
 
 
 def _meant(ident: str, label: str, observation: Observation) -> Optional[Target]:

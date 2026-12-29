@@ -63,6 +63,7 @@ class VisibleControls:
     texts: Tuple[str, ...] = ()
     protected: Tuple[Rect, ...] = ()   # where password fields are, to be hidden from any picture
     complete: bool = True              # the whole tree was read, so ``protected`` misses none
+    text_rects: Tuple[Rect, ...] = ()  # in the same order as texts
 
 
 def _clip(value: object, limit: int) -> str:
@@ -75,7 +76,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     protected: List[Rect] = []
     complete = not root.cut
     controls: List[Control] = []
-    texts: List[str] = []
+    texts: dict[str, Rect] = {}
     stack = list(reversed(root.children))
     while stack:
         node = stack.pop()
@@ -92,7 +93,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
         if node.kind == 'text':
             text = _clip(node.name, MAX_TEXT)
             if text and text not in texts and len(texts) < MAX_TEXTS:
-                texts.append(text)
+                texts[text] = node.rect
             continue
         if node.kind not in uia.INTERACTIVE_TYPES or len(controls) >= MAX_CONTROLS:
             continue
@@ -100,8 +101,8 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
         if name or node.kind in _FIELDS:
             controls.append(Control(node.kind, name, node.rect, node.enabled, node.state))
     names = {control.name for control in controls}
-    return VisibleControls(tuple(controls), tuple(text for text in texts if text not in names),
-                           tuple(protected), complete)
+    labels = tuple(text for text in texts if text not in names)
+    return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels))
 
 
 def _get(element, prop: str, default=None):

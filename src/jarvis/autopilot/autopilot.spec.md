@@ -79,7 +79,7 @@ Model and effort defaults come from `evals/test_autopilot_control.py`, which mea
 
 ## Deciding
 
-- One call of the brain per look. The window's contents are redacted and fenced as untrusted data, and the user's request comes after them. The answer is a JSON object: `say`, `marks`, `kind`, `more`.
+- One call of the brain per look. The window's contents are redacted and fenced as untrusted data, with one line per target or static text. The list gives centres as percentages from the top left of the window, so the model can distinguish identical buttons and match them to nearby labels even with captures off. The position of the window on the desktop stays local. The user's request comes after the screen. The answer is a JSON object with `say`, `marks`, `kind` and `more`.
 - Kinds in Guide: `show` (marks and words), `say` (words), `look` (capture first), `wait` (the step is not finished), `done`, `other`.
 - The answer is checked before anything is shown. A target that the look did not contain is dropped; a `show` left without marks is unusable and asked for once more. A label that is exactly the name of one other target corrects a wrong id.
 - Marks appear only if the window and the marked controls, named or not, are still where they were when it was read; otherwise only the words are said.

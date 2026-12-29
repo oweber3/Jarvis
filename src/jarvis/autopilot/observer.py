@@ -51,6 +51,7 @@ class Observation:
     image: Optional[str] = None      # base64 JPEG, only when the window was captured
     captured: bool = False
     image_size: Optional[Tuple[int, int]] = None   # of ``image`` in pixels, which is ``rect`` scaled down
+    text_rects: Tuple[Rect, ...] = ()             # optional positions of the static texts, in order
 
     def target(self, ident: str) -> Optional[Target]:
         return next((t for t in self.targets if t.id == ident), None)
@@ -263,7 +264,7 @@ class Observer:
             raise CannotLook("I could not read anything in that window.")
         debug_log(f"looked: targets={len(targets)} texts={len(texts)} captured={captured}", "autopilot")
         return Observation(hwnd, str(front.get("application") or front.get("process") or ""), rect, tuple(targets),
-                           texts, image, captured, size)
+                           texts, image, captured, size, found.text_rects if found else ())
 
     def _text_targets(self, picture: Any, rect: Rect, known: List[Target]) -> List[Target]:
         """The lines OCR read, as things to point at; a line that is a control's own name is left out."""

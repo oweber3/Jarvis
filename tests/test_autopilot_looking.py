@@ -268,6 +268,35 @@ def test_screen_text_cannot_close_its_fence():
     assert fenced.count(planning.FENCE_END) == 1 and fenced.endswith(planning.FENCE_END)
 
 
+def test_the_model_can_distinguish_reordered_buttons_and_static_row_labels_without_a_picture():
+    def describe(reverse_buttons=False, reverse_labels=False, offset=0):
+        def row(n):
+            return (10 + offset, 10 + n * 100, 50 + offset, 30 + n * 100)
+
+        window = (offset, 0, 400 + offset, 300)
+        found = flatten(node("window", children=[
+            node("button", "Edit", row(int(reverse_buttons))),
+            node("button", "Edit", row(int(not reverse_buttons))),
+            node("text", "A", row(int(reverse_labels))),
+            node("text", "B", row(int(not reverse_labels))),
+        ]), window)
+        screen = Screen(found)
+        screen.places[1] = window
+        return planning.describe(observer(screen, screen_awareness_enabled=False).look())
+
+    message = describe()
+    assert message != describe(reverse_buttons=True)
+    assert message != describe(reverse_labels=True)
+    assert message == describe(offset=-1400), "window position on the desktop is private"
+
+
+def test_separate_text_lines_cannot_run_into_a_value_the_user_asked_to_copy():
+    seen = Observation(1, "Reports", WINDOW, (), ("Report title: Alpine", "Send it", "abc@example.org"))
+    lines = planning.describe(seen).splitlines()
+    assert any("Alpine" in line and "Send" not in line for line in lines)
+    assert not any("abc@" in line for line in lines)
+
+
 class Backend:
     def __init__(self, *replies):
         self.replies, self.calls = list(replies), []
