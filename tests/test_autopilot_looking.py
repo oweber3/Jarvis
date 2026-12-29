@@ -1,5 +1,6 @@
 """What Autopilot sees and decides: the control list, looks and glances, exclusions, the checked answer, its keys."""
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ from jarvis.autopilot import planner as planning
 from jarvis.autopilot.brains import ChatBrain
 from jarvis.autopilot.keys import ESC_WINDOW_SEC, DoubleEscape, KeyWatcher, hotkey_text
 from jarvis.autopilot.observer import CannotLook, Observation, Observer, Target
+from jarvis.llm.errors import RequestCancelled
 from jarvis.platform.windows.visible_controls import Control, Node, VisibleControls, flatten
 
 WINDOW = (0, 0, 400, 300)
@@ -189,8 +191,6 @@ def test_an_elevated_window_is_not_even_glanced_at():
 
 
 def test_a_look_stopped_while_the_controls_are_read_takes_no_picture():
-    import threading
-    from jarvis.llm.errors import RequestCancelled
     screen, stop = Screen(), threading.Event()
 
     def controls(*_):
@@ -200,6 +200,41 @@ def test_a_look_stopped_while_the_controls_are_read_takes_no_picture():
     with pytest.raises(RequestCancelled):
         observer(screen).look(cancel=stop)
     assert screen.captured == []
+
+
+@pytest.mark.parametrize("method", ["look", "glance"])
+def test_stop_during_the_exclusion_check_prevents_capture(method):
+    screen, stop = Screen(buttons(1)), threading.Event()
+
+    def windows_above(hwnd):
+        stop.set()
+        return []
+
+    screen.windows_above = windows_above
+    watcher = observer(screen, autopilot_excluded_apps=["hidden"])
+    with pytest.raises(RequestCancelled):
+        getattr(watcher, method)(cancel=stop)
+    assert not screen.captured
+
+
+def test_a_protected_root_cannot_be_read_or_captured():
+    screen = Screen(flatten(node("window", password=True, rect=WINDOW), WINDOW))
+    with pytest.raises(CannotLook):
+        observer(screen).look(capture=True)
+    assert not screen.captured
+
+
+def test_an_unsupported_password_flag_cannot_expose_a_field():
+    from jarvis.platform.windows import visible_controls as controls
+    field = SimpleNamespace(
+        CachedBoundingRectangle=SimpleNamespace(left=5, top=5, right=50, bottom=30),
+        CachedControlType=50004, CachedName="private",
+        GetCachedPropertyValue=lambda prop: False,
+        GetCachedPropertyValueEx=lambda prop, ignore_default: None,
+        GetCachedChildren=lambda: None)
+    root = node("window", children=[controls._node(field, 1, [3])])
+    result = flatten(root, WINDOW)
+    assert not result.controls and result.protected == ((5, 5, 50, 30),)
 
 
 def test_glances_tell_a_changed_window_from_an_unchanged_one():

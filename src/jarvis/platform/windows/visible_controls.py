@@ -73,6 +73,8 @@ def _clip(value: object, limit: int) -> str:
 def flatten(root: Node, window: Rect) -> VisibleControls:
     """The controls worth listing and the static texts, in reading order: with a size, their centre inside
     ``window``, and never a password field's name or anything inside one: only where it is."""
+    if root.password:
+        return VisibleControls(complete=False)
     protected: List[Rect] = []
     complete = not root.cut
     controls: List[Control] = []
@@ -127,7 +129,7 @@ def _node(element, depth: int, budget: List[int]) -> Node:
     budget[0] -= 1
     box = element.CachedBoundingRectangle
     kind = uia.CONTROL_TYPES.get(int(element.CachedControlType), 'custom')
-    password = bool(_get(element, 'password', True))  # one that cannot say is treated as a password field
+    password = uia.cached_password(element)
     node = Node(kind, '' if password else str(element.CachedName or ''), (box.left, box.top, box.right, box.bottom),
                 automation_id=str(_get(element, 'automation_id', '') or ''), enabled=bool(_get(element, 'enabled', True)),
                 password=password, offscreen=bool(_get(element, 'offscreen', False)), state=_state(element, kind))

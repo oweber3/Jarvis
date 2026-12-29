@@ -47,14 +47,6 @@ def _native_window(point):
     return win32gui.GetForegroundWindow() if point is None else win32gui.WindowFromPoint(point)
 
 
-def _password(node):
-    try:
-        # Ignore UIA's default False for an unsupported property.
-        return node.GetCachedPropertyValueEx(30019, True) is not False
-    except Exception:
-        return True
-
-
 def _window(hwnd):
     import psutil
     import pywintypes
@@ -113,7 +105,7 @@ def _inspect(client, point):
     chain = []
     for index, node in enumerate(nodes):
         box = node.CachedBoundingRectangle
-        password = _password(node)
+        password = uia.cached_password(node)
         chain.append(Element(kinds[index], '' if password else str(uia._cached(node, 30005, '')),
                              (box.left, box.top, box.right, box.bottom), password,
                              bool(uia._cached(node, 30010, False)), str(uia._cached(node, 30011, '')),

@@ -378,7 +378,7 @@ class Screen:
         self.captures.append(capture)
         return Observation(self.hwnd, "Editor", WINDOW, self.targets, captured=capture, image_size=(400, 300))
 
-    def glance(self, *, picture=False):
+    def glance(self, *, picture=False, cancel=None):
         # The test editor has a latching Save button. Each successful click visibly changes its state.
         state = "on" if self.follows and len(self.hands.done) % 2 else "off"
         button = self.targets[0]

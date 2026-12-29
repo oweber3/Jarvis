@@ -254,7 +254,7 @@ class ControlLoop:
             return LOST
         if step.kind != "act" or seen is None:
             return step.say or LOST
-        before = self._observer.glance(picture=True)
+        before = self._observer.glance(picture=True, cancel=signal)
         if before is None or before.hwnd != seen.hwnd or before.rect != seen.rect:
             work.history.append("the window changed before anything was done")
             return self._stuck(work)
@@ -292,8 +292,8 @@ class ControlLoop:
             self._closed.wait(_GAP_SEC)
         check()
         self._service._phase(session, "looking")
-        changed, after = self._settle(before, check, _WINDOW_SEC if step.actions[-1].kind in (APP, SITE) else
-                                      _FIRST_CHANGE_SEC)
+        changed, after = self._settle(before, signal, check, _WINDOW_SEC if step.actions[-1].kind in (APP, SITE)
+                                      else _FIRST_CHANGE_SEC)
         if changed:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
@@ -310,7 +310,7 @@ class ControlLoop:
         work.idle += 1
         return NO_PROGRESS if work.idle >= MAX_IDLE else None
 
-    def _settle(self, before: Glance, check: Callable[[], None], first_change: float
+    def _settle(self, before: Glance, signal: Any, check: Callable[[], None], first_change: float
                 ) -> Tuple[bool, Optional[Glance]]:
         """Report progress and the settled screen. An animation at the deadline proves no outcome."""
         began = time.monotonic()
@@ -318,7 +318,8 @@ class ControlLoop:
         while True:
             self._closed.wait(_POLL_SEC)
             check()
-            now = self._observer.glance(picture=True)
+            now = self._observer.glance(picture=True, cancel=signal)
+            check()
             waited = time.monotonic() - began
             if now is not None:
                 steady = not _seems_changed(last, now)

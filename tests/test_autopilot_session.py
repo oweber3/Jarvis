@@ -39,7 +39,7 @@ class Screen:
         self.captures.append(capture)
         return Observation(self.now.hwnd, "Editor", self.now.rect, (SAVE, OPEN), captured=capture)
 
-    def glance(self, *, picture=False):
+    def glance(self, *, picture=False, cancel=None):
         return self.now
 
     def locked(self):

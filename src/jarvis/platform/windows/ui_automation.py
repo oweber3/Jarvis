@@ -279,6 +279,14 @@ class _Node:
         return 'value' in self.patterns and not self.readonly
 
 
+def cached_password(element) -> bool:
+    """Autopilot requires explicit IsPassword=False. UIA's default for an unsupported property is also False."""
+    try:
+        return element.GetCachedPropertyValueEx(30019, True) is not False
+    except Exception:
+        return True
+
+
 def _cached(element, prop, default=None):
     try:
         value = element.GetCachedPropertyValue(prop)

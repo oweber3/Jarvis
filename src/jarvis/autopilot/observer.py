@@ -210,13 +210,19 @@ class Observer:
                 hidden.append(covered)
         return hidden
 
-    def _capture(self, hwnd: int, rect: Rect, controls: Any) -> Any:
+    def _capture(self, hwnd: int, rect: Rect, controls: Any, cancel: Any) -> Any:
         """The window's pixels, with password fields and everything of an excluded application blacked out. Raises
         ``OSError`` when it cannot be known what has to be hidden."""
         if controls is None or not controls.complete:
             raise OSError("password fields unknown")
+        def take():
+            # Enumeration and worker scheduling can both outlast the session.
+            if cancel is not None and cancel.is_set():
+                raise RequestCancelled()
+            return self._screen.capture(rect)
+
         hidden = self._hidden(hwnd, rect)
-        image = _bounded(lambda: self._screen.capture(rect), _CAPTURE_TIMEOUT_SEC)
+        image = _bounded(take, _CAPTURE_TIMEOUT_SEC)
         if self._screen.bounds(hwnd) != rect or self._hidden(hwnd, rect) != hidden:
             raise OSError("windows moved during the capture")
         hidden += [covered for field_rect in controls.protected if (covered := overlaps(rect, field_rect))]
@@ -258,7 +264,7 @@ class Observer:
         if self.captures_allowed and (capture or named < MIN_NAMED_CONTROLS):
             check()
             try:
-                picture = self._capture(hwnd, rect, found)
+                picture = self._capture(hwnd, rect, found, cancel)
                 check()
                 if read_text:
                     targets.extend(self._text_targets(picture, rect, targets))
@@ -292,7 +298,7 @@ class Observer:
                 break
         return found
 
-    def glance(self, *, picture: bool = False) -> Optional[Glance]:
+    def glance(self, *, picture: bool = False, cancel: Any = None) -> Optional[Glance]:
         """The window in front now, or ``None`` when there is none to look at (or it is excluded). ``picture`` asks
         for the small picture even of a window that lists its controls."""
         try:
@@ -314,7 +320,7 @@ class Observer:
         thumb = None
         if self.captures_allowed and (picture or len(named) < MIN_NAMED_CONTROLS):
             try:
-                thumb = self._capture(hwnd, rect, found).convert("L")
+                thumb = self._capture(hwnd, rect, found, cancel).convert("L")
                 thumb.thumbnail((_THUMB_EDGE, _THUMB_EDGE))
             except Exception as exc:  # noqa: BLE001 - without a picture the controls alone tell
                 debug_log(f"glance capture unavailable ({type(exc).__name__})", "autopilot")

@@ -512,7 +512,7 @@ class AutopilotService:
 
     def _apply(self, session: _Session, task: _Task, step: Step, observation: Optional[Observation]) -> None:
         """Show ``step``. Its marks appear only if everything is still where it was when it was read."""
-        glance = self._observer.glance()
+        glance = self._observer.glance(cancel=AnyCancel(session.ended, task.cancel))
         marks = step.marks
         if marks and (glance is None or observation is None or glance.hwnd != observation.hwnd
                       or glance.rect != observation.rect or not all(self._in_place(m, glance) for m in marks)):
@@ -582,7 +582,7 @@ class AutopilotService:
         following = task is not None and task.following and not task.cancel.is_set()
         if not marks and not following:
             return
-        glance = self._observer.glance()
+        glance = self._observer.glance(cancel=session.ended)
         if marks and (glance is None or session.seen is None or not glance.same_place(session.seen)
                       or not all(self._in_place(m, glance) for m in marks)):
             debug_log("marks removed: their window or controls changed", "autopilot")
@@ -614,7 +614,7 @@ class AutopilotService:
         if step is None or step.kind in ("other", "look"):
             step = Step("say", LOST_TRACK)
         if step.kind == "wait":
-            glance = self._observer.glance()
+            glance = self._observer.glance(cancel=AnyCancel(session.ended, task.cancel))
             with self._lock:
                 session.seen, session.pending = glance, None
                 session.advanced_at = self._clock()
