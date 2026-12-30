@@ -776,11 +776,16 @@ class TestMissingMicrophone:
             "desktop_app.settings_window.get_input_devices",
             lambda: [("", "System Default"), ("0", "Built-in Microphone")],
         )
+        from PyQt6.QtTest import QTest
         from desktop_app.settings_window import SettingsWindow
 
         win = SettingsWindow()
         try:
             combo = win._widgets["voice_device"]
+            for _ in range(100):
+                if combo.currentText() == "99 (unavailable)":
+                    break
+                QTest.qWait(10)
             assert combo.currentData() == "99"
             assert combo.currentText() == "99 (unavailable)"
             combo.setCurrentIndex(0)
@@ -809,4 +814,46 @@ class TestMissingMicrophone:
             assert combo.currentData() == "77"
             assert combo.currentText() == "77 (unavailable)"
         finally:
+            win.close()
+
+    def test_input_devices_load_off_gui_thread_without_blocking_init(
+        self, qapp, tmp_path, monkeypatch
+    ):
+        import threading
+        import time
+        from PyQt6.QtTest import QTest
+
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"_config_version": 6, "voice_device": "0"}), encoding="utf-8")
+        monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: cfg)
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg))
+
+        main_thread = threading.current_thread().name
+        release = threading.Event()
+        called_on = []
+
+        def slow_devices():
+            called_on.append(threading.current_thread().name)
+            release.wait(2.0)
+            return [("", "System Default"), ("0", "Built-in Microphone")]
+
+        monkeypatch.setattr("desktop_app.settings_window.get_input_devices", slow_devices)
+        from desktop_app.settings_window import SettingsWindow
+
+        started = time.monotonic()
+        win = SettingsWindow()
+        elapsed = time.monotonic() - started
+        try:
+            assert elapsed < 1.0, f"SettingsWindow.__init__ blocked for {elapsed:.2f}s"
+            assert win._widgets["voice_device"].currentData() == "0"
+            release.set()
+            deadline = time.monotonic() + 2.0
+            while win._widgets["voice_device"].currentText() != "Built-in Microphone" and time.monotonic() < deadline:
+                QTest.qWait(20)
+            combo = win._widgets["voice_device"]
+            assert called_on and called_on[0] != main_thread
+            assert combo.currentData() == "0"
+            assert combo.currentText() == "Built-in Microphone"
+        finally:
+            release.set()
             win.close()

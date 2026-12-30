@@ -4013,6 +4013,100 @@ class ServerCheckWorker(KeepAliveWorker):
             self.check_done.emit(False, None)
 
 
+class OllamaWaitWorker(KeepAliveWorker):
+    """Worker thread that polls Ollama until it answers or the timeout expires."""
+
+    progress = pyqtSignal(int)
+    check_done = pyqtSignal(bool, object)
+
+    def __init__(self, max_wait: float = 15.0, wait_interval: float = 0.5):
+        super().__init__()
+        self.max_wait = max_wait
+        self.wait_interval = wait_interval
+
+    def run(self):
+        import time
+        from desktop_app.setup_wizard import check_ollama_server
+
+        waited = 0.0
+        while waited < self.max_wait:
+            time.sleep(self.wait_interval)
+            waited += self.wait_interval
+            try:
+                running, ver = check_ollama_server()
+            except Exception:
+                running, ver = False, None
+            if running:
+                self.check_done.emit(True, ver)
+                return
+            self.progress.emit(int(waited))
+
+        try:
+            running, ver = check_ollama_server()
+        except Exception:
+            running, ver = False, None
+        self.check_done.emit(running, ver)
+
+
+class ModelCheckWorker(KeepAliveWorker):
+    """Worker thread that reads required and installed Ollama models off the GUI thread."""
+
+    check_done = pyqtSignal(list, list)
+
+    def run(self):
+        from desktop_app.setup_wizard import (
+            check_installed_models,
+            get_required_models,
+            resolve_ollama_path,
+        )
+        required = get_required_models()
+        installed = check_installed_models(resolve_ollama_path())
+        self.check_done.emit(required, installed)
+
+
+def _check_ollama_server_async() -> tuple[bool, object]:
+    """Run ``ServerCheckWorker`` while keeping the Qt event loop responsive."""
+    from PyQt6.QtCore import QEventLoop
+
+    result = [False, None]
+    worker = ServerCheckWorker()
+    worker.check_done.connect(lambda running, ver: result.__setitem__(slice(None), [running, ver]))
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return result[0], result[1]
+
+
+def _wait_for_ollama_async(splash, max_wait: float = 15.0, wait_interval: float = 0.5) -> tuple[bool, object]:
+    """Wait for Ollama off the GUI thread so the splash keeps animating."""
+    from PyQt6.QtCore import QEventLoop
+
+    result = [False, None]
+    worker = OllamaWaitWorker(max_wait=max_wait, wait_interval=wait_interval)
+    worker.progress.connect(lambda secs: splash.set_status(f"Waiting for Ollama to start... ({secs}s)"))
+    worker.check_done.connect(lambda running, ver: result.__setitem__(slice(None), [running, ver]))
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return result[0], result[1]
+
+
+def _check_models_async() -> tuple[list, list]:
+    """Run ``ModelCheckWorker`` while keeping the Qt event loop responsive."""
+    from PyQt6.QtCore import QEventLoop
+
+    result = [[], []]
+    worker = ModelCheckWorker()
+    worker.check_done.connect(lambda req, inst: result.__setitem__(slice(None), [req, inst]))
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return result[0], result[1]
+
+
 def main() -> int:
     """Main entry point for the desktop app."""
     if sys.argv[1:] == ["--check-bundle"]:
@@ -4252,22 +4346,7 @@ def main() -> int:
             app.processEvents()
 
             # Run server check in background thread to keep splash animation alive
-            server_check_result = [None, None]  # [is_running, version]
-
-            def on_server_check_done(running: bool, ver):
-                server_check_result[0] = running
-                server_check_result[1] = ver
-
-            server_worker = ServerCheckWorker()
-            server_worker.check_done.connect(on_server_check_done)
-            server_worker.start()
-
-            # Use QEventLoop to wait while keeping UI fully responsive
-            server_loop = QEventLoop()
-            server_worker.check_done.connect(server_loop.quit)
-            server_loop.exec()
-
-            is_running, version = server_check_result
+            is_running, version = _check_ollama_server_async()
 
             if not is_running:
                 print("⚠️ Ollama server not running, attempting to start...", flush=True)
@@ -4349,58 +4428,37 @@ def main() -> int:
                     else:
                         print(f"  ✅ Ollama process started (PID: {ollama_process.pid if ollama_process else 'unknown'})", flush=True)
 
-                    # Wait for Ollama to start (up to 15 seconds)
+                    # Wait for Ollama to start (up to 15 seconds) off the GUI thread
                     splash.set_status("Waiting for Ollama to start...")
                     app.processEvents()
 
-                    import time
-                    max_wait = 15
-                    wait_interval = 0.5
-                    waited = 0
-                    while waited < max_wait:
-                        # Use shorter sleeps with more frequent UI updates for smooth animation
-                        for _ in range(5):  # 5 x 100ms = 500ms total
-                            time.sleep(0.1)
-                            app.processEvents()
-                        waited += wait_interval
-
-                        is_running, version = check_ollama_server()
-                        if is_running:
-                            print(f"✅ Ollama server started (version {version})", flush=True)
-                            break
-
-                        # Update splash with progress
-                        splash.set_status(f"Waiting for Ollama to start... ({int(waited)}s)")
+                    is_running, version = _wait_for_ollama_async(splash, max_wait=15.0, wait_interval=0.5)
+                    if is_running:
+                        print(f"✅ Ollama server started (version {version})", flush=True)
+                    else:
+                        print("⚠️ Ollama server failed to start within timeout", flush=True)
+                        splash.hide()
                         app.processEvents()
-
-                    if not is_running:
-                        # One final check — the server may have started between
-                        # the last poll and the timeout decision.
-                        is_running, version = check_ollama_server()
-                        if not is_running:
-                            print("⚠️ Ollama server failed to start within timeout", flush=True)
-                            splash.hide()
+                        if not _run_setup_wizard():
+                            print("Setup wizard cancelled - exiting", flush=True)
+                            return 0
+                        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                        if not _ollama_needed:
+                            print("🔌 OpenAI-compatible provider configured: skipping Ollama check", flush=True)
+                            splash.show()
+                            splash.set_status("Provider configured!")
                             app.processEvents()
-                            if not _run_setup_wizard():
-                                print("Setup wizard cancelled - exiting", flush=True)
+                        else:
+                            # Re-check after the wizard in case the user fixed
+                            # the issue (e.g. started Ollama manually).
+                            is_running, version = _check_ollama_server_async()
+                            if not is_running:
+                                print("⚠️ Server still unreachable after setup wizard", flush=True)
                                 return 0
-                            _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
-                            if not _ollama_needed:
-                                print("🔌 OpenAI-compatible provider configured: skipping Ollama check", flush=True)
-                                splash.show()
-                                splash.set_status("Provider configured!")
-                                app.processEvents()
-                            else:
-                                # Re-check after the wizard in case the user fixed
-                                # the issue (e.g. started Ollama manually).
-                                is_running, version = check_ollama_server()
-                                if not is_running:
-                                    print("⚠️ Server still unreachable after setup wizard", flush=True)
-                                    return 0
-                                print(f"✅ Ollama server is running (version {version})", flush=True)
-                                splash.show()
-                                splash.set_status("Ollama configured!")
-                                app.processEvents()
+                            print(f"✅ Ollama server is running (version {version})", flush=True)
+                            splash.show()
+                            splash.set_status("Ollama configured!")
+                            app.processEvents()
                 except Exception as e:
                     print(f"⚠️ Failed to start Ollama: {e}", flush=True)
                     # Continue anyway - user may start Ollama manually
@@ -4416,8 +4474,7 @@ def main() -> int:
             splash.set_status("Verifying required models...")
             app.processEvents()
 
-            required_models = get_required_models()
-            installed_models = check_installed_models(resolve_ollama_path())
+            required_models, installed_models = _check_models_async()
 
             # Normalize model names for comparison (remove :latest suffix)
             def normalize_model(name: str) -> str:

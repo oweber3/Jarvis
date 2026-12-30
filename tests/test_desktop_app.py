@@ -2346,3 +2346,91 @@ class TestSingleInstanceTakeover:
         monkeypatch.setattr(time, "sleep", lambda _s: None)
         assert app_mod._retry_acquire_lock() is True
         assert attempts[0] == 2
+
+
+class TestSplashChecksOffGuiThread:
+    """Ollama waiting and model listing must run off the Qt main thread so the splash stays alive."""
+
+    def test_ollama_wait_and_model_checks_run_off_main_thread(self, qapp, monkeypatch):
+        import threading
+        import time
+        import desktop_app.app as app_mod
+        import desktop_app.setup_wizard as wiz
+        import desktop_app.splash_screen as splash_mod
+        import desktop_app.updater as updater
+        import jarvis.config as config_mod
+
+        main_thread = threading.current_thread().name
+        threads = {"server": [], "models": []}
+        poll_count = [0]
+
+        def fake_server():
+            threads["server"].append(threading.current_thread().name)
+            poll_count[0] += 1
+            return (poll_count[0] >= 2, "0.5.0" if poll_count[0] >= 2 else None)
+
+        def fake_models(_path=None):
+            threads["models"].append(threading.current_thread().name)
+            return ["gemma4:e2b"]
+
+        class FakeSplash:
+            def show(self): pass
+            def hide(self): pass
+            def isVisible(self): return True
+            def set_status(self, _text): pass
+            def close_splash(self): pass
+
+        class FakeTray:
+            def __init__(self, ollama_runtime_ownership=None):
+                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
+
+            def start_daemon(self): pass
+            def show_launch_windows(self): pass
+            def run(self): return 0
+
+        class FakeProcess:
+            pid = 99999
+            returncode = None
+            def poll(self): return None
+
+        monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
+        monkeypatch.setattr(app_mod, "acquire_single_instance_lock", lambda: True)
+        monkeypatch.setattr(app_mod, "check_previous_crash", lambda: None)
+        monkeypatch.setattr(app_mod, "setup_crash_logging", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_started", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_clean_exit", lambda: None)
+        monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
+        monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
+        monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
+        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
+        monkeypatch.setattr(wiz, "check_ollama_cli", lambda: (True, "ollama"))
+        monkeypatch.setattr(wiz, "check_ollama_server", fake_server)
+        monkeypatch.setattr(wiz, "get_required_models", lambda: ["gemma4:e2b"])
+        monkeypatch.setattr(wiz, "check_installed_models", fake_models)
+        monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
+        monkeypatch.setattr(
+            config_mod,
+            "load_settings",
+            lambda: SimpleNamespace(
+                llm_provider="ollama", embedding_provider="",
+                llm_base_url="http://127.0.0.1:11434", ollama_chat_model="gemma4:e2b",
+            ),
+        )
+        monkeypatch.setattr(app_mod.subprocess, "Popen", lambda *a, **k: FakeProcess())
+        monkeypatch.setattr(time, "sleep", lambda _s: None)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: False)
+        monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
+
+        assert app_mod.main() == 0
+        assert len(threads["server"]) >= 2
+        assert all(name != main_thread for name in threads["server"])
+        assert len(threads["models"]) == 1
+        assert threads["models"][0] != main_thread
+
+    def test_ollama_wait_and_model_workers_inherit_keep_alive(self):
+        from desktop_app.app import ModelCheckWorker, OllamaWaitWorker
+        from desktop_app.qt_worker import KeepAliveWorker
+
+        assert issubclass(OllamaWaitWorker, KeepAliveWorker)
+        assert issubclass(ModelCheckWorker, KeepAliveWorker)

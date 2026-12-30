@@ -237,8 +237,9 @@ The desktop app runs the Jarvis daemon in a **QThread** (bundled mode) or **subp
 
 All long-lived worker QThreads in the desktop app inherit `KeepAliveWorker`
 (`src/desktop_app/qt_worker.py`): `DaemonThread`, `SetupCheckWorker`,
-`_LLMReachWorker`, `ServerCheckWorker` (app.py) and every setup-wizard
-worker. The class keeps each started worker referenced in a class-level
+`_LLMReachWorker`, `ServerCheckWorker`, `OllamaWaitWorker`, `ModelCheckWorker`
+(app.py), `DownloadWorker` (updater.py), `_InputDevicesWorker`
+(settings_window.py) and every setup-wizard worker. The class keeps each started worker referenced in a class-level
 registry until its OS thread has fully finished (released via the built-in
 `finished` signal). Dropping the last Python reference to a winding-down
 QThread — for example from a completion slot that clears the attribute
