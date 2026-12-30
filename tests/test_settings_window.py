@@ -760,3 +760,53 @@ class TestRequiredFields:
         win._widgets["wake_word"].setText("Friday")
         win._widgets["wake_word"].editingFinished.emit()
         assert warnings == [] and json.loads(cfg.read_text())["wake_word"] == "Friday"
+
+
+class TestMissingMicrophone:
+    """An unplugged saved microphone stays visible as unavailable and can be switched to System Default."""
+
+    def test_missing_saved_microphone_shows_unavailable_and_allows_system_default(
+        self, qapp, tmp_path, monkeypatch
+    ):
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"_config_version": 6, "voice_device": "99"}), encoding="utf-8")
+        monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: cfg)
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg))
+        monkeypatch.setattr(
+            "desktop_app.settings_window.get_input_devices",
+            lambda: [("", "System Default"), ("0", "Built-in Microphone")],
+        )
+        from desktop_app.settings_window import SettingsWindow
+
+        win = SettingsWindow()
+        try:
+            combo = win._widgets["voice_device"]
+            assert combo.currentData() == "99"
+            assert combo.currentText() == "99 (unavailable)"
+            combo.setCurrentIndex(0)
+            saved = json.loads(cfg.read_text(encoding="utf-8"))
+            assert "voice_device" not in saved
+        finally:
+            win.close()
+
+    def test_external_update_to_missing_microphone_shows_unavailable(
+        self, qapp, tmp_path, monkeypatch
+    ):
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"_config_version": 6}), encoding="utf-8")
+        monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: cfg)
+        monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg))
+        monkeypatch.setattr(
+            "desktop_app.settings_window.get_input_devices",
+            lambda: [("", "System Default"), ("0", "Built-in Microphone")],
+        )
+        from desktop_app.settings_window import SettingsWindow
+
+        win = SettingsWindow()
+        try:
+            win._set_widget_value(win._field_by_key["voice_device"], "77")
+            combo = win._widgets["voice_device"]
+            assert combo.currentData() == "77"
+            assert combo.currentText() == "77 (unavailable)"
+        finally:
+            win.close()

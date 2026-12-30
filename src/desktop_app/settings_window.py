@@ -1809,6 +1809,9 @@ class SettingsWindow(QDialog):
                 w.addItem(display, val)
             cur_str = str(current) if current not in (None, "") else ""
             idx = w.findData(cur_str)
+            if idx < 0 and cur_str:
+                w.addItem(f"{cur_str} (unavailable)", cur_str)
+                idx = w.count() - 1
             if idx >= 0:
                 w.setCurrentIndex(idx)
             w.setToolTip(fm.description)
@@ -2730,6 +2733,10 @@ class SettingsWindow(QDialog):
         elif fm.field_type in ("choice", "device"):
             cur_str = str(value) if value not in (None, "") else ""
             idx = w.findData(cur_str)
+            if idx < 0 and cur_str:
+                label = f"{cur_str} (unavailable)" if fm.field_type == "device" else cur_str
+                w.addItem(label, cur_str)
+                idx = w.count() - 1
             if idx >= 0:
                 w.setCurrentIndex(idx)
 
