@@ -1351,6 +1351,30 @@ def show_instance_conflict_dialog() -> bool:
     return msg.clickedButton() == kill_btn
 
 
+def _show_instance_takeover_failed_dialog(message: str) -> None:
+    """Show a themed error dialog when replacing an existing instance fails."""
+    from PyQt6.QtWidgets import QMessageBox
+    from desktop_app.themes import apply_theme
+
+    msg = QMessageBox()
+    msg.setWindowTitle("Jarvis Could Not Start")
+    msg.setText(message)
+    msg.setIcon(QMessageBox.Icon.Critical)
+    apply_theme(msg)
+    msg.exec()
+
+
+def _retry_acquire_lock(delays: tuple[float, ...] = (0.2, 0.25, 0.3, 0.35, 0.4)) -> bool:
+    """Retry acquiring the single-instance lock with short backoff after stopping the old process."""
+    import time
+
+    for delay in delays:
+        time.sleep(delay)
+        if acquire_single_instance_lock():
+            return True
+    return False
+
+
 def acquire_single_instance_lock() -> bool:
     """
     Acquire a lock to ensure only one instance of the desktop app runs.
@@ -4028,7 +4052,10 @@ def main() -> int:
 
         # Create a minimal QApplication for the dialog
         from PyQt6.QtWidgets import QApplication
-        temp_app = QApplication(sys.argv)
+        temp_app = QApplication.instance()
+        created_temp_app = temp_app is None
+        if created_temp_app:
+            temp_app = QApplication(sys.argv)
 
         if show_instance_conflict_dialog():
             # User wants to kill the existing instance
@@ -4036,24 +4063,32 @@ def main() -> int:
             if existing_pid:
                 print(f"🔄 Closing existing instance (PID {existing_pid})...", flush=True)
                 if kill_existing_instance(existing_pid):
-                    # Wait a moment for the lock file to be released
-                    import time
-                    time.sleep(0.5)
-
-                    # Try to acquire the lock again
-                    if acquire_single_instance_lock():
+                    if _retry_acquire_lock():
                         print("✅ Lock acquired, starting new instance...", flush=True)
                         # Clean up temp app - we'll create the real one below
-                        temp_app.quit()
-                        del temp_app
+                        if created_temp_app:
+                            temp_app.quit()
+                            del temp_app
                     else:
                         print("❌ Failed to acquire lock after killing existing instance.", flush=True)
+                        _show_instance_takeover_failed_dialog(
+                            "Jarvis closed the previous instance, but could not start because "
+                            "the lock file is still in use. Please try again in a moment."
+                        )
                         return 1
                 else:
                     print("❌ Failed to close existing instance.", flush=True)
+                    _show_instance_takeover_failed_dialog(
+                        "Jarvis could not close the existing instance. "
+                        "Please close it from Task Manager and try again."
+                    )
                     return 1
             else:
                 print("❌ Could not find existing instance PID.", flush=True)
+                _show_instance_takeover_failed_dialog(
+                    "Another instance of Jarvis is running, but Jarvis could not find it "
+                    "to close it. Please close it and try again."
+                )
                 return 1
         else:
             # User chose to exit

@@ -2289,3 +2289,60 @@ class TestStartupVramCheck:
 
         assert app_mod.main() == 0
         assert seen == [(4096, "qwen3.5:27b")]
+
+
+class TestSingleInstanceTakeover:
+    """Failed takeover after choosing Close Existing & Start New must report an error dialog."""
+
+    @pytest.mark.parametrize("pid,killed,lock_attempts", [
+        (4321, True, 0),
+        (4321, False, 0),
+        (None, False, 0),
+    ])
+    def test_takeover_failure_shows_critical_dialog_and_returns_one(
+        self, qapp, monkeypatch, pid, killed, lock_attempts
+    ):
+        import time
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+        import desktop_app.app as app_mod
+
+        calls = {"lock": 0, "dialogs": []}
+
+        def fake_lock():
+            calls["lock"] += 1
+            return False
+
+        def fake_exec(msg):
+            calls["dialogs"].append((msg.windowTitle(), msg.text()))
+            return 0
+
+        monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
+        monkeypatch.setattr(app_mod, "acquire_single_instance_lock", fake_lock)
+        monkeypatch.setattr(app_mod, "show_instance_conflict_dialog", lambda: True)
+        monkeypatch.setattr(app_mod, "get_existing_instance_pid", lambda: pid)
+        monkeypatch.setattr(app_mod, "kill_existing_instance", lambda _pid: killed)
+        monkeypatch.setattr(time, "sleep", lambda _s: None)
+        monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+
+        assert app_mod.main() == 1
+        assert len(calls["dialogs"]) == 1
+        assert calls["dialogs"][0][1]
+        if pid is not None and killed:
+            assert calls["lock"] >= 3  # initial attempt + retries with backoff
+
+    def test_takeover_retries_lock_and_proceeds_when_released_on_second_try(
+        self, qapp, monkeypatch
+    ):
+        import time
+        import desktop_app.app as app_mod
+
+        attempts = [0]
+
+        def fake_lock():
+            attempts[0] += 1
+            return attempts[0] >= 2
+
+        monkeypatch.setattr(app_mod, "acquire_single_instance_lock", fake_lock)
+        monkeypatch.setattr(time, "sleep", lambda _s: None)
+        assert app_mod._retry_acquire_lock() is True
+        assert attempts[0] == 2
