@@ -204,6 +204,26 @@ def _isolate_user_config_path(_test_sandbox, monkeypatch):
     monkeypatch.setenv("JARVIS_CONFIG_PATH", str(sandbox / "config.json"))
 
 
+class _SilentSetupVoice:
+    """A setup voice that is never on this computer: nothing plays and nothing downloads."""
+
+    def ready(self, values):
+        return False
+
+    def fetch(self, values, check_cancelled):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _silence_setup_voice(monkeypatch):
+    """A test that opens the setup window never speaks through the speakers or fetches a voice."""
+    try:
+        from desktop_app import setup_voice
+    except ImportError:
+        return  # no Qt here, so no setup window either
+    monkeypatch.setattr(setup_voice, "default_engine", _SilentSetupVoice)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_desktop_referents():
     """Desktop actions can widen the next turn's tool selection only within the same test."""

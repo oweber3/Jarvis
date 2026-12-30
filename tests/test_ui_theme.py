@@ -129,7 +129,16 @@ class TestThemeStylesheet:
     def test_wizard_rules_are_part_of_the_one_stylesheet(self):
         from desktop_app.themes import HUD_THEME_STYLESHEET
         assert "QPushButton#setupNext" in HUD_THEME_STYLESHEET
-        assert "QLabel#setupStage" in HUD_THEME_STYLESHEET
+
+    def test_the_setup_window_rules_touch_nothing_else(self):
+        import re
+
+        from desktop_app.themes import setup_stylesheet
+
+        rules = re.sub(r"/\*.*?\*/", "", setup_stylesheet("blue"), flags=re.S)
+        selectors = [s.strip() for block in re.findall(r"([^{}]+)\{", rules) for s in block.split(",")]
+        assert selectors
+        assert all(selector.startswith("QWizard#setupWindow") for selector in selectors)
 
 
 @pytest.mark.unit
