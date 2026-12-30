@@ -323,10 +323,12 @@ The desktop app includes an auto-update mechanism:
 
 1. **Check**: Queries the GitHub releases API of this build's repository (`GITHUB_REPO` in `repository.py`, the same slug the Report Issue links use) for newer versions. A repository that publishes no releases (or is not public, which GitHub reports as 404) reads as "no update", never as an error
 2. **Notify**: Shows dialog with changelog and download option
-3. **Download**: Downloads new installer with progress bar
-4. **Install**: Platform-specific installation (see below)
+3. **Download**: A worker streams the platform archive, displays progress against the file size from GitHub and verifies both its byte count and SHA-256 digest against the GitHub Releases API. Jarvis discards an incomplete or mismatched download. If GitHub provides no valid checksum or file size, Jarvis refuses the update and offers a link to its release page.
+4. **Install**: After saving the session, a worker rechecks the size and SHA-256 while copying the download into a private temporary file. The installer reads that verified copy directly. Verification and extraction run off the GUI thread. Extracted files and links stay within their temporary folder.
 
 Updates are only available in bundled mode (PyInstaller builds).
+
+The checksum protects against damaged or swapped downloads. A compromised GitHub account can publish a replacement file with a matching checksum.
 
 **When the check runs**: the check contacts GitHub, so it is opt-in. **Help > Check for Updates** in the tray menu always runs it. The automatic check five seconds after start-up runs only when `update_check_on_startup` is `true` (default `false`, Settings > Privacy > Updates, read from the config file by `updater.startup_check_enabled()`). The request runs on a worker thread and its result reaches the Qt main thread through `UpdateCheckSignals`, so an offline or slow network never freezes the tray or any window; a check asked for while one is running joins it, and gets its dialog when that check ends. A failed check is logged by the app and reported in a dialog only when the user asked for it.
 
@@ -336,9 +338,9 @@ Windows Setup leaves the original download alone, including when cancelled. The 
 
 | Platform | Strategy |
 |----------|----------|
-| **macOS** | Extracts the update zip with `ditto -x -k` (Python's `zipfile` drops the symlinks Qt/Qt WebEngine frameworks rely on, producing a bundle macOS refuses to launch with "Jarvis.app can't be opened"; the release workflow creates the zip with the matching `ditto -c -k --keepParent`). Falls back to `zipfile.extractall` only when `/usr/bin/ditto` is missing — i.e. unit tests on Linux CI; production macOS always ships ditto, so the fallback never runs in the field. Then creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old `.app` aside to `Jarvis.app.backup` (one-generation rollback), moves the new bundle in (if either move fails, it logs `Update failed`, puts the previous bundle back where it was, reopens it and stops, so a failed swap never leaves the user without an app), writes `0` or `1` to `update_result.txt`, strips `com.apple.quarantine` so Gatekeeper doesn't re-prompt on unsigned builds, re-registers the swapped bundle with `lsregister -f` (LaunchServices caches the old inode across the `mv` and a bare `open` silently no-ops otherwise), relaunches with `open -n`, and falls back to execing the bundle's inner binary via `nohup` if `open` fails. Script output is captured to `~/Library/Logs/Jarvis/updater.log` (size-capped) so detached failures leave a diagnostic trail. The executable name is read from the new bundle's `CFBundleExecutable`, not hardcoded. No Finder/AppleScript automation. Pattern mirrors Squirrel.Mac's `ShipIt` helper. |
+| **macOS** | Extracts the ZIP and restores the bundle's Unix permissions and the relative symlinks that Qt frameworks need. It writes ordinary entries before adding links and checks that every link resolves inside the extraction folder. It then creates a shell script that waits for the current process to exit (by PID via `kill -0`), moves the old `.app` aside to `Jarvis.app.backup` and moves the new bundle into place. If either move fails, it logs the failure, restores the previous bundle when needed and reopens it. The script writes `0` or `1` to `update_result.txt`, strips `com.apple.quarantine`, re-registers the app with `lsregister -f`, and relaunches it with `open -n`. If `open` fails, `nohup` launches the bundle's executable named by `CFBundleExecutable`. Script output goes to the size-capped `~/Library/Logs/Jarvis/updater.log`. |
 | **Windows** | Creates a fixed ASCII batch script, which receives every path and the process ID through environment variables so any Windows user or folder name works. It waits for the current process (by PID via `tasklist` with `ping -n 2 127.0.0.1 >nul` so it never spins without console input) to exit, runs the Inno Setup installer with `start "" /wait` and `/SILENT` so the installer's own progress window provides visual feedback during install, writes the installer's exit code to `update_result.txt` beside `update_state.json`, then relaunches the executable. Rollback is handled by Inno Setup's own in-session rollback and retained uninstaller data. |
-| **Linux** | Creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old directory to `Jarvis.backup` for rollback, moves the new directory in (restoring the backup on failure), writes `0` or `1` to `update_result.txt`, and relaunches |
+| **Linux** | Extracts the tarball with Python's `tarfile.data_filter`. If that filter is unavailable, installation stops. It then creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old directory to `Jarvis.backup` for rollback, moves the new directory in (restoring the backup on failure), writes `0` or `1` to `update_result.txt`, and relaunches. |
 
 ### Update Flow (Windows/Linux)
 
@@ -348,10 +350,11 @@ sequenceDiagram
     participant Batch as Batch Script
     participant New as New App
 
-    App->>App: Download update zip
+    App->>App: Download archive and verify size and SHA-256
     App->>App: Save diary (pre-install callback)
-    App->>App: Extract to temp dir
+    App->>App: Copy and reverify on worker thread
     App->>App: Save pending update record
+    App->>App: Extract verified copy to temporary folder
     App->>App: Create batch script (with current PID)
     App->>Batch: Launch batch script
     App->>App: Exit quickly (diary already saved)
@@ -365,7 +368,8 @@ sequenceDiagram
 ### Important Notes
 
 - **Verified update completion**: A pending update record is saved before the detached installer starts, and `last_installed_asset_id` is saved on the next launch only when the installer exits `0` or the running build is provably the target or newer: on the stable channel by version number, on the develop channel by the commit in the release notes. The result file is always read from the updater's own folder. A cancelled, failed or unfinished update clears the pending record without saving the asset ID, shows a plain-word warning and offers the update again.
-- **Cancel during download only**: Pressing Escape cancels an active download and cleans up its temporary folder, waiting for a stalled download to let go of its file first. The folder is also removed once the installer has been extracted. Once installation starts, Escape and closing the progress window do nothing until an error occurs or the app exits for the installer. `DownloadWorker` inherits `KeepAliveWorker`.
+- **Cancellation**. Cancel or Escape dismisses the download window and removes the temporary folder once the download worker releases its file. The folder is also removed after failed verification or after installer preparation. Once preparation starts, the window stays open until an error occurs or the app exits for the installer.
+- **Debug logs**. The `updater` category records verification, cancellation and launcher outcomes without local paths.
 
 - **Diary is saved before update installation**: The `pre_install_callback` mechanism ensures the diary is saved before the update process begins, so no data is lost
 - **Commit-based detection (develop)**: For develop channel updates (where the release version stays "latest"), the installed build's commit — stamped as `dev-<sha>` in `_version.py` by CI (`dev-<full sha>`) or `scripts/build_installer.*` (`dev-<7-hex sha>`) — is compared against the commit the latest release was built from (`**Commit**: <sha>` in the release body, added by `release.yml`). Only a mismatched commit shows the update prompt, so a fresh install from the release page or a CI re-upload of the same commit no longer triggers it. When either side can't be determined (e.g. a `dev-local` source run, or a release published without the commit stamp), the updater falls back to tracking the GitHub asset ID
