@@ -300,7 +300,7 @@ class ControlLoop:
                 task.progress.stop()
                 task.trace.result(work, words)
                 task.trace.event("reply", say=words)
-                self._service._deliver_text(words)
+                self._service._deliver_text(words, session)
 
     def _rest(self, session: Any, work: _Work) -> None:
         with self._lock:

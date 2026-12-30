@@ -136,7 +136,7 @@ class Speech:
                             self.trace.event("reply", say=self.shown[1])
                             if not task.following:
                                 self.trace.finish("verified partial step")
-                            service._deliver_text(self.shown[1])
+                            service._deliver_text(self.shown[1], self.session)
                     continue
                 with query_lock(timeout=10), request_scope("voice", text):
                     reply = service.instruct(text, language, signal, voice=self, partial=not final)

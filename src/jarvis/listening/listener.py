@@ -13,6 +13,7 @@ import queue
 import sys
 import platform
 import re
+import weakref
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -623,6 +624,8 @@ class VoiceListener(threading.Thread):
                 synchronously on the listener thread and must not block;
                 consumers should enqueue work for their own thread if needed.
         """
+        # Cancel flags of what an Autopilot session is saying or has queued
+        self._session_speech: Any = weakref.WeakSet()
         super().__init__(daemon=True)
         self._init_startup_signals()
         self._waits: dict[threading.Event, _ReplyWait] = {}
@@ -1544,6 +1547,8 @@ class VoiceListener(threading.Thread):
         if self._is_engaged() or self._unspoken_replies():
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
+                flag = threading.Event()
+                self._note_session_speech(flag, private_sources)
                 self.track_tts_start(text, **options)
                 from ..autopilot.answers import playback
                 finished = playback(text, private_sources)
@@ -1558,13 +1563,47 @@ class VoiceListener(threading.Thread):
                     callbacks = {"completion_callback": end}
                     if getattr(self.tts, "reports_playback_failure", False) is True:
                         callbacks["failure_callback"] = lambda: end(False)
-                    self.tts.speak(text, **callbacks)
+                    self.tts.speak(text, cancel=flag, **callbacks)
                 else:
-                    self.tts.speak(text)
+                    self.tts.speak(text, cancel=flag)
             else:
                 self._show_silent_question(text, private_sources)
             return
         self._speak_reply(text, **options)
+
+    def _note_session_speech(self, flag: threading.Event, private_sources) -> None:
+        if autopilot.PRIVATE_SOURCE in private_sources:
+            with self._reply_lock:
+                self._session_speech.add(flag)
+
+    def silence_session(self) -> None:
+        """Autopilot has ended: cut off what it is saying or has queued, and open no follow-up window for it.
+        Other speech, such as a reminder, goes on."""
+        with self._reply_lock:
+            flags = set(self._session_speech)
+            latest = self._latest_spoken_reply
+            if (owner := getattr(latest, "capture_owner", None)) is not None and owner.session:
+                flags.add(latest)
+            self._session_speech.clear()
+            for flag in flags:
+                flag.set()
+                if cancel := getattr(self.tts, "cancel_request", None):
+                    cancel(flag)
+            opened = [entry for entry in self._voice_replies if entry[0] in flags]
+            self._voice_replies = tuple(entry for entry in self._voice_replies if entry not in opened)
+            if latest in flags:
+                self._latest_spoken_reply = None
+            playback = self.echo_detector.playback
+            if flags and playback and not playback.finish:
+                self.echo_detector.track_tts_finish()  # the echo tail after the cut is still Jarvis
+        for _flag, reply in opened:
+            reply.interrupt()
+        self.state_manager.cancel_hot_window_activation()
+        self.state_manager.close_hot_window()
+        if (self._latest_spoken_reply is None and not self._pending_replies and not self._is_engaged()
+                and not self.state_manager.is_collecting()):
+            set_state(AssistantState.IDLE)
+        debug_log(f"the session's speech was silenced ({len(flags)})", "voice")
 
     def _prepare_reply(self, text: str, names: list[str]) -> None:
         """Start one opted-in cloud request on the normal serial reply worker."""
@@ -2033,6 +2072,7 @@ class VoiceListener(threading.Thread):
         that job is not counted as a reply that follows this one.
         """
         spoken = reply_flag if reply_flag is not None else threading.Event()
+        self._note_session_speech(spoken, private_sources)
         if reply and self.tts and self.tts.enabled:
             callbacks = self._begin_speech(reply, turn, spoken, private_sources)
             if callbacks is not None:

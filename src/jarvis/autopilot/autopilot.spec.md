@@ -50,7 +50,9 @@ Core knows nothing of `desktop_app`: the overlay is a *presenter*, a callable re
 - no request and no new step for `autopilot_idle_minutes`;
 - Windows being locked or the lock state becoming uncertain, any reply mode change (including with a fixed brain), saving other Autopilot model or permission settings, the overlay failing, or Jarvis or the desktop app closing.
 
-The end of a session in Control releases every held key and button and withdraws an open question. The desktop chat Stop button and an exact configured stop phrase also end the session. Stop takes precedence over interpreting the words as a new instruction. The cancellation of the original request applies to its background work, questions, launch workers and continuations.
+The end of a session in Control releases every held key and button and withdraws an open question. The desktop chat Stop button and an exact configured stop phrase also end the session. Stop takes precedence over interpreting the words as a new instruction.
+
+Whatever ends the session also cuts off what it is saying, drops what it had queued to say and opens no follow-up window. Other speech, such as a reminder, goes on. Words that become ready after the end are not said. The cancellation of the original request applies to its background work, questions, launch workers and continuations.
 
 ## Requests
 

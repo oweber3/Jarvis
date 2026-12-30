@@ -156,6 +156,7 @@ class AutopilotService:
         self._present_lock = threading.RLock()
         self._deliver: Optional[Callable[[str], None]] = None
         self._progress = None
+        self._silence: Optional[Callable[[], None]] = None
         self._session: Optional[_Session] = None
         self.capture = CaptureOwner()
         self._opening: Optional[_Opening] = None
@@ -172,6 +173,10 @@ class AutopilotService:
     def set_progress(self, announce) -> None:
         """Deliver transient status separately from answers and their history."""
         self._progress = announce
+
+    def set_silence(self, silence: Optional[Callable[[], None]]) -> None:
+        """How to cut off what a session that has ended is still saying."""
+        self._silence = silence
 
     def set_keys(self, keys: Any) -> None:
         self._keys = keys
@@ -498,6 +503,7 @@ class AutopilotService:
             session.loop.close()  # lets go of every key and button first
         with self._present_lock:
             self._send({"type": "close", "session": session.number})
+        self._fall_silent()
         if session.task:
             session.task.trace.finish(reason)
         if session.speech:
@@ -784,14 +790,24 @@ class AutopilotService:
         else:
             if text:
                 voice.trace.event("reply", say=text)
-            self._deliver_text(text)
+            self._deliver_text(text, session)
 
-    def _deliver_text(self, text: str) -> None:
-        if self._deliver is not None and text:
+    def _deliver_text(self, text: str, session: Optional[_Session] = None) -> None:
+        """Say ``text``. What belongs to a ``session`` is not said once that has ended."""
+        if self._deliver is not None and text and not (session and session.ended.is_set()):
             try:
                 self._deliver(text)
             except Exception as exc:  # noqa: BLE001
                 debug_log(f"step not said ({type(exc).__name__})", "autopilot")
+            if session and session.ended.is_set():
+                self._fall_silent()  # it ended while these words were being queued
+
+    def _fall_silent(self) -> None:
+        if self._silence is not None:
+            try:
+                self._silence()
+            except Exception as exc:  # noqa: BLE001 - the session ends all the same
+                debug_log(f"speech not cut off ({type(exc).__name__})", "autopilot")
 
     # -- watching -------------------------------------------------------------------------------------
 
@@ -837,7 +853,7 @@ class AutopilotService:
                         self._progress(text, task.progress)
                     elif task.progress.claim():
                         task.trace.event("reply", say=text)
-                        self._deliver_text(text)
+                        self._deliver_text(text, session)
         if loop is not None:
             loop.tick(session)
             return
@@ -888,7 +904,7 @@ class AutopilotService:
         task.trace.event("reply", say=step.say)
         if not task.following:
             task.trace.finish(step.kind)
-        self._deliver_text(step.say)
+        self._deliver_text(step.say, session)
 
 
 # Settings a running session was started with.

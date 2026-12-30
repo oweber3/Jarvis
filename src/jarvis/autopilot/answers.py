@@ -55,7 +55,7 @@ def answer(listener, live, query, onset, echo_possible, speaker_accepted):
         service._phase(pending.session, "asking", reason)
         if not pending.explained:
             pending.explained = True
-            service._deliver_text(reason)
+            service._deliver_text(reason, pending.session)
         return True
 
     if question.request.tier != SafetyTier.CONFIRM_VOICE:
@@ -76,7 +76,7 @@ def answer(listener, live, query, onset, echo_possible, speaker_accepted):
         store.schedule(action, db=listener.db, cfg=listener.cfg)
     elif status == VoiceResponseStatus.NEGATIVE:
         pending.question = ""
-        service._deliver_text("Action cancelled.")
+        service._deliver_text("Action cancelled.", pending.session)
     else:
         service._deliver_text("That question has expired. Please ask again.")
     return True
