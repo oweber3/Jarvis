@@ -242,8 +242,17 @@ class TestWakeSignal:
         alive = [value for value in seen if value is not None]
         assert alive == sorted(alive) and seen[:len(alive)] == alive  # one unbroken run, only outwards
 
-    def test_only_a_wake_to_listening_rings(self):
-        for resting, active in [(OrbState.IDLE, OrbState.THINKING), (OrbState.IDLE, OrbState.DICTATING),
+    def test_a_request_understood_at_once_rings_too(self):
+        """An instant command goes from idle straight to thinking, without a listening state."""
+        model = OrbModel()
+        _run(model, OrbState.IDLE, 1)
+        _run(model, OrbState.THINKING, 0.1)
+        assert model.ring is not None and model.scale > 1.02
+        _run(model, OrbState.THINKING, 1)
+        assert model.ring is None and model.scale == 1
+
+    def test_only_a_wake_rings(self):
+        for resting, active in [(OrbState.IDLE, OrbState.DICTATING),
                                 (OrbState.IDLE, OrbState.SPEAKING), (OrbState.THINKING, OrbState.LISTENING)]:
             model = OrbModel()
             _run(model, resting, 1)

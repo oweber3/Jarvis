@@ -153,6 +153,8 @@ def follow_assistant_state() -> Callable[[], None]:
     return stop
 
 
+# Only a spoken request sets these from idle. An instant command goes straight to thinking.
+_WAKES = frozenset({JarvisState.LISTENING.value, JarvisState.THINKING.value})
 _CONVERSATION = frozenset({OrbState.LISTENING, OrbState.THINKING, OrbState.SPEAKING})
 
 
@@ -280,7 +282,7 @@ class FaceWindow(OrbWindow):
                 self._summon_timer.start(self.SUMMON_TIMEOUT_MS)
             else:
                 self._dismiss()
-        elif (previous is OrbState.IDLE and state is OrbState.LISTENING
+        elif (previous is OrbState.IDLE and value in _WAKES
               and not self.launch_visible and not self.isVisible()):
             self._summon()
 

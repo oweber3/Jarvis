@@ -240,8 +240,17 @@ class TestHiddenOrbAnswersTheWakeWord:
         _say(qapp, "listening")
         assert window.orb.model.popping and window.orb.frame_interval_ms() <= 17
 
-    @pytest.mark.parametrize("state", ["thinking", "dictating", "dictation_processing", "speaking"])
-    def test_typed_chat_and_dictation_never_bring_it_up(self, qapp, faces, state):
+    def test_a_request_understood_at_once_brings_it_up(self, qapp, faces):
+        window = faces()
+        window.orb._reduced = False
+        saved = _saved()
+        _say(qapp, "thinking")
+        assert window.isVisible() and window.orb.model.popping
+        _say(qapp, "speaking", "idle")
+        assert not window.isVisible() and _saved() == saved
+
+    @pytest.mark.parametrize("state", ["dictating", "dictation_processing", "speaking"])
+    def test_dictation_and_announcements_never_bring_it_up(self, qapp, faces, state):
         window = faces()
         _say(qapp, state)
         assert not window.isVisible()

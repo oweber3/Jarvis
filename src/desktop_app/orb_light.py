@@ -24,6 +24,7 @@ class OrbState(Enum):
 
 
 RESTING_STATES = frozenset({OrbState.OFFLINE, OrbState.IDLE, OrbState.MUTED, OrbState.ERROR})
+WAKE_STATES = frozenset({OrbState.LISTENING, OrbState.THINKING})   # an instant command skips listening
 CALM_STATES = RESTING_STATES - {OrbState.ERROR}      # settled into gently; an error shows promptly
 
 
@@ -107,7 +108,7 @@ class OrbModel:
         self.state = None             # nothing seen yet, so a first listening is not a wake
 
     def rest(self) -> None:
-        """Be at rest, so that listening next is seen as a wake."""
+        """Be at rest, so that a request next is seen as a wake."""
         self.state = OrbState.IDLE
         self._look = LOOKS[OrbState.IDLE]
         self._held = 1.0
@@ -167,7 +168,7 @@ class OrbModel:
 
         if woke:
             self._wake_age = 0.0
-            if state == OrbState.LISTENING:
+            if state in WAKE_STATES:
                 self._pop_age = 0.0
         elif state in RESTING_STATES:
             self.end_pop()
