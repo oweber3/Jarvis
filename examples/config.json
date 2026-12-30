@@ -178,6 +178,7 @@
   "autopilot_share_with_cloud": false,
   "autopilot_input_enabled": false,
   "autopilot_resume_ms": 1500,
+  "autopilot_diagnostics": "auto",
   "gesture_snap_enabled": false,
   "gesture_snap_camera": 0,
   "gesture_snap_hand": "any",
@@ -346,6 +347,7 @@
   "dictation_custom_dictionary": [],
   "wake_overlay_enabled": true,
   "open_logs_on_startup": false,
+  "ready_sound_enabled": true,
   "orb_colour": "blue",
   "update_check_on_startup": false,
   "mcps": {}
