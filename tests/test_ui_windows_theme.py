@@ -175,6 +175,33 @@ class TestSplashReusesTheOrb:
 
 @pytest.mark.unit
 class TestTrayContextMenu:
+    def test_windows_11_tray_and_submenus_have_four_transparent_corners(self, qapp, ui_windows):
+        from PyQt6.QtWidgets import QStyleFactory
+        from desktop_app import themes
+
+        if "windows11" not in QStyleFactory.keys():
+            pytest.skip("Requires Qt's Windows 11 style")
+        before = qapp.styleSheet()
+        try:
+            themes.apply_application_theme(qapp)
+            menu = ui_windows.build("tray-menu")
+            for popup in [menu, *(a.menu() for a in menu.actions() if a.menu())]:
+                style = QStyleFactory.create("windows11")
+                style.setParent(popup)
+                popup.setStyle(style)
+                popup.show()
+                for mode in ("light", "dark"):
+                    themes.set_appearance(mode)
+                    qapp.processEvents()
+                    image = popup.grab().toImage()
+                    for x in (0, image.width() - 1):
+                        for y in (0, image.height() - 1):
+                            assert image.pixelColor(x, y).alpha() == 0, (popup.title(), mode, x, y)
+                popup.close()
+        finally:
+            themes.set_appearance("dark")
+            qapp.setStyleSheet(before)
+
     def test_the_tray_menu_and_its_submenus_have_readable_icons_when_colours_change(self, qapp):
         from types import SimpleNamespace
         from desktop_app import app as app_mod

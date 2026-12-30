@@ -289,10 +289,12 @@ class AutopilotService:
             return "the Jarvis desktop app has to be running to show that it is on"
         return None
 
-    def _reserve(self, level: str) -> Optional[_Opening]:
-        """Claim the one session there can be, or ``None`` when one is on or appearing."""
+    def _reserve(self, level: str) -> _Opening | _Session | None:
+        """Pin the session to change or reserve a start before handing work to a thread, so Stop wins."""
         with self._lock:
-            if self._session is not None or self._opening is not None:
+            if self._session is not None:
+                return self._session if self._session.level != level else None
+            if self._opening is not None:
                 return None
             self._count += 1
             self._opening = _Opening(self._count, level)
@@ -302,15 +304,16 @@ class AutopilotService:
         """``"started"``, ``"changed"`` when the running session moves to another level, or ``"already"``. Only a
         user's own command, hotkey or tray click calls this. Raises ``AutopilotUnavailable`` with nothing left on
         screen, or with the running session as it was."""
-        opening = self._reserve(level)
-        if opening is None:
-            with self._lock:
-                session = self._session
-            if session is None or session.level == level:
-                return "already"
-            self._change_level(session, level)
+        target = self._reserve(level)
+        if target is None:
+            return "already"
+        return self._activate(target, level)
+
+    def _activate(self, target: _Opening | _Session, level: str) -> str:
+        if isinstance(target, _Session):
+            self._change_level(target, level)
             return "changed"
-        self._open(opening)
+        self._open(target)
         return "started"
 
     def _open(self, opening: _Opening) -> None:
@@ -457,32 +460,39 @@ class AutopilotService:
         self._send({"type": "refused", "reason": reason})
 
     def toggle(self, level: str = LEVEL_GUIDE) -> None:
-        """The hotkey or a tray item: end the session (or one that is appearing), or start at ``level``. Never blocks
-        its caller for the start."""
-        if self.stop("toggled"):
-            return
-        opening = self._reserve(level)
-        if opening is None:
+        """The hotkey ends an active or opening session, or starts one at its configured level."""
+        if not self.stop("toggled"):
+            self._request_level(level)
+
+    def _request_level(self, level: str) -> None:
+        """Keep the desktop thread and the pipe free to answer the overlay while starting or switching."""
+        target = self._reserve(level)
+        if target is None:
             return
 
         def start() -> None:
             try:
-                self._open(opening)
+                self._activate(target, level)
             except AutopilotUnavailable as exc:
-                if not opening.stopped:
-                    self.report_refusal(str(exc))
-                    print(f"⚠️ Autopilot did not start: {exc}", flush=True)
-                    self._deliver_text(f"Autopilot did not start: {exc}")
+                if isinstance(target, _Opening):
+                    stopped, message = target.stopped, "Autopilot did not start"
+                else:
+                    stopped, message = target.ended.is_set(), "Autopilot could not switch levels"
+                if stopped:
+                    return
+                self.report_refusal(str(exc))
+                print(f"⚠️ {message}: {exc}", flush=True)
+                self._deliver_text(f"{message}: {exc}")
 
         threading.Thread(target=start, daemon=True, name="autopilot-start").start()
 
     def handle_request(self, request: dict) -> None:
-        """An answer or a click from the overlay (already checked by ``protocol``)."""
+        """An answer or a click from the overlay or the tray."""
         kind = request["type"]
         if kind == "stop":
             self.stop("stop button")
-        elif kind == "toggle":
-            self.toggle(request["level"])
+        elif kind == "set_level":
+            self._request_level(request["level"])
         else:
             with self._lock:
                 opening, session = self._opening, self._session

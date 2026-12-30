@@ -2338,6 +2338,12 @@ class JarvisSystemTray:
             self._notifications.autopilot_refused(event["reason"])
         else:
             self.autopilot_overlay.handle(event)
+            if isinstance(event, dict) and event.get("type") in ("open", "level", "close"):
+                current = self.autopilot_overlay.session()
+                if current is None:
+                    self.autopilot_menu.set_state()
+                elif event["type"] != "close" and current == event["session"]:
+                    self.autopilot_menu.set_state(event["level"])
 
     def _stop_autopilot(self, process) -> bool:
         """Keep the frame up until Control is disabled or its owning daemon exits."""
@@ -2374,12 +2380,15 @@ class JarvisSystemTray:
         return False
 
     def _close_autopilot_overlay(self) -> None:
+        menu = getattr(self, "autopilot_menu", None)
+        if menu is not None:
+            menu.set_state()
         overlay = getattr(self, "autopilot_overlay", None)
         if overlay is not None:
             overlay.shutdown()
 
     def _send_autopilot_request(self, request: dict) -> None:
-        """Pass an answer or a click of the overlay, or the tray's toggle, to the daemon."""
+        """Pass an overlay answer, Stop or a tray selection to the daemon."""
         try:
             if self.is_bundled:
                 from jarvis.autopilot import session as autopilot
@@ -2391,10 +2400,12 @@ class JarvisSystemTray:
         except Exception as exc:
             debug_log(f"autopilot request failed: {type(exc).__name__}", "desktop")
 
-    def toggle_autopilot(self, level: str) -> None:
-        """Start an Autopilot session at ``level`` or end the one that is on (tray)."""
-        if self.is_listening and not self._daemon_stop_expected:
-            self._send_autopilot_request({"type": "toggle", "level": level})
+    def request_autopilot_level(self, level: str) -> None:
+        """Only an available tray item can ask for a session or a change of level."""
+        from desktop_app.autopilot_menu import OFF
+        if self.is_listening and self._autopilot_allowed and not self._daemon_stop_expected:
+            request = {"type": "stop"} if level == OFF else {"type": "set_level", "level": level}
+            self._send_autopilot_request(request)
 
     def toggle_jarvis(self) -> None:
         """Wake Jarvis as if the wake word were spoken alone, or deactivate him if already woken (orb click)."""
@@ -2486,6 +2497,7 @@ class JarvisSystemTray:
     def create_menu(self) -> None:
         """Create the system tray context menu."""
         from desktop_app import activity_menu
+        from desktop_app.autopilot_menu import AutopilotMenu
         from desktop_app.reply_mode_menu import ReplyModeMenu
 
         self.menu = QMenu()
@@ -2527,11 +2539,10 @@ class JarvisSystemTray:
         self.face_window.visibility_changed.connect(self._label_face_action)
         self._label_face_action(self.face_window.isVisible())
 
-        # Autopilot: each starts a session or ends the one that is on; shown only when Settings allow it
-        self.autopilot_menu = add_submenu("Autopilot", "eye")
-        add_action(self.autopilot_menu, "Guide On or Off", "eye", lambda: self.toggle_autopilot("guide"))
-        add_action(self.autopilot_menu, "Control On or Off", "orb", lambda: self.toggle_autopilot("control"))
-        self.autopilot_menu.menuAction().setVisible(False)
+        self.autopilot_menu = AutopilotMenu()
+        self.autopilot_menu.level_requested.connect(self.request_autopilot_level)
+        self.menu.addMenu(self.autopilot_menu.menu)
+        self.autopilot_menu.menu.menuAction().setVisible(False)
         self._autopilot_allowed = False
         self.reply_mode_menu = ReplyModeMenu()
         self.reply_mode_menu.mode_requested.connect(self.request_reply_mode)
@@ -2561,9 +2572,9 @@ class JarvisSystemTray:
     def _show_listening_state(self, listening: bool) -> None:
         """Label the listening toggle and the status line, with a status dot in the status colour, and offer
         Autopilot while Jarvis runs with it allowed."""
-        menu = getattr(self, "autopilot_menu", None)
-        if menu is not None:
-            menu.menuAction().setVisible(listening and self._autopilot_allowed)
+        autopilot = getattr(self, "autopilot_menu", None)
+        if autopilot is not None:
+            autopilot.menu.menuAction().setVisible(listening and self._autopilot_allowed)
         if listening:
             self.toggle_action.setText("Stop Listening")
             set_menu_icon(self.toggle_action, "stop")
@@ -3666,6 +3677,7 @@ class JarvisSystemTray:
                 # Process has terminated
                 _forget_daemon(self.daemon_process.pid)
                 self.daemon_process = None
+                self._close_autopilot_overlay()
                 if self.is_listening:
                     self._notifications.reset_downloads()
                     self.is_listening = False

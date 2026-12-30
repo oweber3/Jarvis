@@ -230,7 +230,7 @@ def _idle(rig):
 @pytest.mark.parametrize("end", [
     lambda rig: sessions.stop("stop phrase"),
     lambda rig: sessions.handle_request({"type": "stop"}),
-    lambda rig: sessions.handle_request({"type": "toggle", "level": "guide"}),
+    lambda rig: rig.service.toggle(),
     lambda rig: sessions.handle_request({"type": "failed", "session": rig.overlay.last("open")["session"]}),
     lambda rig: rig.service.on_reply_mode("claude", ["local", "claude"]),
     lambda rig: sessions.set_service(None),
@@ -480,6 +480,15 @@ def _wait(predicate):
     while not predicate() and time.monotonic() < deadline:
         time.sleep(0.005)
     assert predicate()
+
+
+def test_tray_starts_guide_and_a_refused_switch_leaves_it_on(rig):
+    sessions.handle_request({"type": "set_level", "level": "guide"})
+    _wait(lambda: rig.service.level == "guide")
+    sessions.handle_request({"type": "set_level", "level": "control"})
+    _wait(lambda: rig.overlay.last("refused"))
+    assert "control" in rig.overlay.last("refused")["reason"]
+    assert rig.service.level == "guide" and not rig.overlay.last("close")
 
 
 def test_a_second_toggle_while_the_overlay_appears_cancels_the_start(rig):

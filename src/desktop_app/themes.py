@@ -1568,10 +1568,14 @@ def _prepare_popup(widget) -> None:
 def _install_popup_filter(app) -> None:
     from PyQt6.QtCore import QEvent, QObject, Qt
     from PyQt6.QtGui import QColor, QPalette
-    from PyQt6.QtWidgets import QComboBox, QMenu, QStyledItemDelegate, QWidget
+    from PyQt6.QtWidgets import QComboBox, QGraphicsDropShadowEffect, QMenu, QStyledItemDelegate, QWidget
 
     class PopupFilter(QObject):
         def eventFilter(self, widget, event):
+            # Qt's Windows 11 style paints a shadow inside the transparent corners when it polishes a menu.
+            if (event.type() in (QEvent.Type.Show, QEvent.Type.StyleChange) and isinstance(widget, QMenu)
+                    and isinstance(widget.graphicsEffect(), QGraphicsDropShadowEffect)):
+                widget.setGraphicsEffect(None)
             if (event.type() in (QEvent.Type.Show, QEvent.Type.PaletteChange)
                     and widget.inherits("QComboBoxPrivateContainer")):
                 # The private frame paints the Window role behind the rounded item view.

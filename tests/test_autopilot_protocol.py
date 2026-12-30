@@ -25,7 +25,7 @@ def test_events_survive_the_pipe(event):
 
 @pytest.mark.parametrize("request_", [
     {"type": "shown", "session": 2}, {"type": "failed", "session": 2}, {"type": "stop"},
-    {"type": "toggle", "level": "guide"}, {"type": "toggle", "level": "control"}])
+    {"type": "set_level", "level": "guide"}, {"type": "set_level", "level": "control"}])
 def test_requests_survive_the_pipe(request_):
     assert p.parse_request(p.encode_request(request_)) == request_
 
@@ -56,7 +56,7 @@ def test_a_line_that_is_not_json_is_refused():
     assert p.parse_request(p.REQUEST_PREFIX + "{oops") is None
 
 
-def test_what_may_be_left_out_is_filled_in():
+def test_only_the_brain_label_is_optional():
     assert p.valid_event({"type": "open", "session": 1, "level": "guide"})["brain"] == ""
-    assert p.valid_request({"type": "toggle"}) == {"type": "toggle", "level": "guide"}
-    assert p.valid_request({"type": "toggle", "level": "root"}) is None
+    assert p.valid_request({"type": "set_level"}) is None
+    assert p.valid_request({"type": "set_level", "level": "root"}) is None

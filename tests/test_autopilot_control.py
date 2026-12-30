@@ -986,6 +986,17 @@ def test_the_level_changes_within_a_session(rig):
     assert rig.overlay.last("level")["level"] == "guide"
 
 
+def test_tray_switches_levels_in_the_same_session_until_off(rig):
+    number = rig.overlay.last("open")["session"]
+    for level in ("guide", "control"):
+        sessions.handle_request({"type": "set_level", "level": level})
+        wait(lambda: rig.overlay.last("level") == {"type": "level", "session": number, "level": level})
+        assert rig.service.level == level and not rig.overlay.last("close")
+    sessions.handle_request({"type": "stop"})
+    assert not sessions.active()
+    assert rig.overlay.last("close")["session"] == number
+
+
 def test_the_internal_tool_does_nothing_without_the_token_of_a_running_action(rig):
     from jarvis.tools.registry import run_tool_with_retries
     for token in ("", "guess"):

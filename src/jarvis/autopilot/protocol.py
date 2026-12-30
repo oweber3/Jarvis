@@ -29,7 +29,7 @@ Overlay to session (``REQUEST_PREFIX``)::
     {"type": "failed", "session": 3}   it could not be shown, or was lost later
     {"type": "stop"}                   the Stop button or the tray
     {"type": "shutdown"}               disable sessions until daemon exit
-    {"type": "toggle", "level": "control"}   the tray: start at that level, or end the session (Guide when left out)
+    {"type": "set_level", "level": "control"}   the tray: start or switch to the named level
 """
 from __future__ import annotations
 
@@ -111,8 +111,8 @@ def valid_request(raw: Any) -> Optional[Dict[str, Any]]:
     kind = raw.get("type")
     if kind in ("stop", "shutdown"):
         return {"type": kind}
-    if kind == "toggle":
-        level = raw.get("level", LEVEL_GUIDE)
+    if kind == "set_level":
+        level = raw.get("level")
         return {"type": kind, "level": level} if level in LEVELS else None
     session = _session(raw.get("session"))
     if kind in ("shown", "failed") and session is not None:
