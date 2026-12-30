@@ -1007,8 +1007,11 @@ class VoiceListener(threading.Thread):
             from ..autopilot.answers import answer
             query = extract_query_after_wake(text_lower, self.cfg.wake_word, list(self.cfg.wake_aliases))
             if (not self._is_bare_stop(query)
-                    and answer(self, live, query, onset, echo_possible or received_during_tts, speaker_accepted)):
+                    and answer(self, live, query, onset, utterance_end_time, echo_possible or received_during_tts,
+                               speaker_accepted)):
                 return
+        elif not autopilot_active and self._answer_question(text_lower, onset, utterance_end_time, speaker_accepted):
+            return
 
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
@@ -1238,14 +1241,13 @@ class VoiceListener(threading.Thread):
         # A stop for a running request must not answer an unrelated pending question.
         if live is not None:
             from .rolling import finish
-            finish(self, live, text_lower, utterance_start_time, utterance_end_time)
+            finish(self, live, text_lower, onset, utterance_end_time)
             return
         if controlling and self._session_only:
             self._transcript_buffer.mark_segment_processed(text_lower)
             self._end_own_engagement(engaged_here)
             return
-        if not self._session_only and self._handle_pending_confirmation(
-                text_lower, utterance_start_time, utterance_end_time):
+        if not self._session_only and self._handle_pending_confirmation(text_lower, onset, utterance_end_time):
             return
 
         # A complete routine command reuses normal dispatch, output and query lock.
@@ -1471,6 +1473,24 @@ class VoiceListener(threading.Thread):
             preview = text_lower[:50] + ("..." if len(text_lower) > 50 else "")
             print(f'  ⏳ Heard during TTS (waiting for hot window): "{preview}"', flush=True)
 
+    def _answer_question(self, text_lower: str, onset: float, end: float, speaker_accepted: bool) -> bool:
+        """A plain yes or no to the question Jarvis asked aloud, before any echo check can take it for Jarvis's own."""
+        from ..tools.confirmation import get_confirmation_store
+        if (not get_confirmation_store().has_pending_voice()
+                or self.state_manager.is_collecting() and self.state_manager.get_pending_query()):
+            return False
+        from .spoken_answers import answer
+        name = getattr(self.cfg, "wake_word", "jarvis")
+        aliases = list(getattr(self.cfg, "wake_aliases", []))
+        query = extract_query_after_wake(text_lower, name, aliases)
+        near = is_wake_word_detected(text_lower, name, list({*aliases, name}), float(
+            getattr(self.cfg, "wake_fuzzy_ratio", 0.78))) or self.state_manager.was_speech_during_hot_window(onset, end)
+        if not answer(self, query, onset, end, near=near, speaker_accepted=speaker_accepted):
+            return False
+        self.state_manager.clear_collection()
+        self._transcript_buffer.mark_segment_processed(text_lower)
+        return True
+
     def _handle_pending_confirmation(
         self, text_lower: str, utterance_start_time: float, utterance_end_time: float
     ) -> bool:
@@ -1517,6 +1537,10 @@ class VoiceListener(threading.Thread):
             debug_log("Voice confirmation rejected by user", "safety")
             self._deliver_confirmed_result("Action cancelled.", False)
             return True
+        if voice_status == VoiceResponseStatus.UNCLEAR:
+            from .spoken_answers import ask_again
+            ask_again(self, store.get_pending())
+            return True
         # Unrelated speech continues. Control keeps its question until the planner
         # distinguishes a new instruction from a side question.
         debug_log(f"Voice confirmation {voice_status.value.lower()}", "safety")
@@ -1555,14 +1579,14 @@ class VoiceListener(threading.Thread):
                 if finished:
                     current = self.echo_detector.playback
 
-                    def end(played=True):
+                    def end(played=True, begun=False):
                         if self.echo_detector.playback is current:
                             self.echo_detector.track_tts_finish()
-                        finished(played)
+                        finished(played, begun)
 
                     callbacks = {"completion_callback": end}
                     if getattr(self.tts, "reports_playback_failure", False) is True:
-                        callbacks["failure_callback"] = lambda: end(False)
+                        callbacks["failure_callback"] = lambda begun=False: end(False, begun)
                     self.tts.speak(text, cancel=flag, **callbacks)
                 else:
                     self.tts.speak(text, cancel=flag)
@@ -1974,9 +1998,9 @@ class VoiceListener(threading.Thread):
         if finished := playback(text, private_sources):
             finished(False)
 
-    def _playback_failed(self, spoken: threading.Event) -> None:
+    def _playback_failed(self, spoken: threading.Event, begun: bool = False) -> None:
         if finished := getattr(spoken, "_control_question", None):
-            finished(False)
+            finished(False, begun)
         from ..tools.confirmation import get_confirmation_store
         get_confirmation_store().voice_question_finished(spoken, False)
         self._stop_waiting(spoken)
@@ -1996,6 +2020,7 @@ class VoiceListener(threading.Thread):
         from ..tools.confirmation import get_confirmation_store
 
         from ..autopilot.answers import playback
+        get_confirmation_store().voice_question_started(spoken, text)
         finished = playback(text, private_sources)
         if finished:
             spoken._control_question = finished
@@ -2008,8 +2033,8 @@ class VoiceListener(threading.Thread):
             self._stop_waiting(spoken)
             self.activate_hot_window(spoken)
 
-        def _on_tts_failure():
-            self._playback_failed(spoken)
+        def _on_tts_failure(begun=False):
+            self._playback_failed(spoken, begun)
 
         def _on_duration_known(duration: float):
             # Exact timing for the echo detector

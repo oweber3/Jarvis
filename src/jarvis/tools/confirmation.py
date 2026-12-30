@@ -66,11 +66,13 @@ class VoiceResponseStatus(str, enum.Enum):
     """Outcome of evaluating user voice input against a pending confirmation."""
     AFFIRMATIVE = "AFFIRMATIVE"
     NEGATIVE = "NEGATIVE"
+    UNCLEAR = "UNCLEAR"      # meant as an answer, but not a plain one: the question stays open
     UNRELATED = "UNRELATED"
     EXPIRED = "EXPIRED"
 
 
 DIALOG_TIMEOUT_SEC = 60.0
+SAY_YES_OR_NO = "Say yes or no."  # ends every question that speech can answer
 
 
 @dataclass
@@ -88,7 +90,9 @@ class PendingConfirmation:
     dialog_handle: Any = None
     dialog_hwnd: int = 0
     preview_shown_at: float = 0.0
-    spoken_at: float = 0.0
+    asked: str = ""          # the words Jarvis asks with, once handed to the voice
+    spoken_at: float = 0.0   # when the speaker had taken the last of them
+    explained: bool = False  # the user was asked to repeat an answer that overlapped the question
     expiry_timer: Any = None
     # An outcome has been reported to the store's observers (once per request).
     notified: bool = False
@@ -152,18 +156,19 @@ def get_locale_phrases(language: Optional[str] = "en") -> Optional[Dict[str, Lis
 # A short answer ("ok never mind", "yes please go ahead") is read phrase by phrase; anything longer
 # is an answer only when it is exactly one phrase from the table.
 SHORT_ANSWER_MAX_WORDS = 4
+UNCLEAR_ANSWER_MAX_WORDS = 6
 
 # Apostrophes join a word ("don't" -> "dont"); every other punctuation mark separates words.
 _APOSTROPHES = re.compile(r"['’ʼ`´]")
 
 
-def _phrase_words(text: str) -> tuple:
+def phrase_words(text: str) -> tuple:
     """The words of ``text`` as the matcher compares them: lower case, apostrophes removed."""
     joined = _APOSTROPHES.sub("", (text or "").lower())
     return tuple(re.sub(r"[^\w\s]", " ", joined).split())
 
 
-def _contains_phrase(words: tuple, phrase: tuple) -> bool:
+def contains_words(words: tuple, phrase: tuple) -> bool:
     size = len(phrase)
     return size > 0 and any(words[i:i + size] == phrase for i in range(len(words) - size + 1))
 
@@ -185,13 +190,43 @@ def _is_short_approval(words: tuple, affirmatives: List[tuple], fillers: Set[str
     return approved
 
 
-def match_voice_response(text: str, language: Optional[str] = "en", *, autopilot: bool = False) -> VoiceResponseStatus:
+def subject(request: ConfirmationRequest) -> str:
+    """What the question is about, in the words it is asked with."""
+    return request.read_back or " ".join(part for part in (request.action, request.target) if part)
+
+
+def match_voice_response(text: str, language: Optional[str] = "en", *, autopilot: bool = False,
+                         about: str = "") -> VoiceResponseStatus:
     """Classify an answer to a pending confirmation as affirmative, negative or unrelated.
+
+    Questions are asked in English, so an English answer counts whatever language Whisper takes one word for.
+    """
+    found = [_match_in(locale, text, autopilot, about) for locale in dict.fromkeys((language or "en", "en"))]
+    return next((s for s in (VoiceResponseStatus.NEGATIVE, VoiceResponseStatus.AFFIRMATIVE) if s in found),
+                VoiceResponseStatus.UNRELATED)
+
+
+def is_unclear_answer(text: str, language: Optional[str] = "en") -> bool:
+    """A few words that begin like a yes, or hold nothing but hesitation."""
+    words = phrase_words(text)
+    if not 0 < len(words) <= UNCLEAR_ANSWER_MAX_WORDS:
+        return False
+    for table in filter(None, map(get_locale_phrases, dict.fromkeys((language or "en", "en")))):
+        if set(words) <= {w for p in table.get("filler", []) for w in phrase_words(p)}:
+            return True
+        if any(words[:len(lead)] == lead for lead in map(phrase_words, table["affirmative"])):
+            return True
+    return False
+
+
+def _match_in(language: str, text: str, autopilot: bool, about: str) -> VoiceResponseStatus:
+    """The answer by one language's phrases.
 
     Uses the locale phrase table (``phrases/<language>.json``). A refusal anywhere in a short answer
     wins over any affirmative word beside it ("okay never mind" is a refusal). A short answer is
     approval only when every word belongs to an affirmative phrase or the table's politeness fillers;
-    anything else is unrelated.
+    anything else is unrelated. After a yes or a no, repeating words of the question itself changes nothing
+    ("yes, delete it").
     """
     if not text or not text.strip():
         return VoiceResponseStatus.UNRELATED
@@ -201,24 +236,32 @@ def match_voice_response(text: str, language: Optional[str] = "en", *, autopilot
         # Without a phrase table, voice input cannot authorise the action
         return VoiceResponseStatus.UNRELATED
 
-    words = _phrase_words(text)
+    words = phrase_words(text)
     if not words:
         return VoiceResponseStatus.UNRELATED
 
-    affirmatives = [w for w in (_phrase_words(p) for p in phrases.get("affirmative", [])) if w]
+    affirmatives = [w for w in (phrase_words(p) for p in phrases.get("affirmative", [])) if w]
     if autopilot:
-        affirmatives.extend(_phrase_words(p) for p in phrases.get("autopilot_affirmative", []) if p)
-    negatives = [w for w in (_phrase_words(p) for p in phrases.get("negative", [])) if w]
-    fillers = {word for p in phrases.get("filler", []) for word in _phrase_words(p)}
+        affirmatives.extend(phrase_words(p) for p in phrases.get("autopilot_affirmative", []) if p)
+    negatives = [w for w in (phrase_words(p) for p in phrases.get("negative", [])) if w]
+    fillers = {word for p in phrases.get("filler", []) for word in phrase_words(p)}
 
     if words in negatives:
         return VoiceResponseStatus.NEGATIVE
     if words in affirmatives:
         return VoiceResponseStatus.AFFIRMATIVE
+    if about:
+        repeated = {*phrase_words(about), *fillers, *(w for p in phrases.get("object", []) for w in phrase_words(p))}
+        lead = max((p for p in (*negatives, *affirmatives) if words[:len(p)] == p), key=len, default=())
+        rest = words[len(lead):]
+        if lead in negatives and set(rest) <= repeated | {w for p in negatives for w in p}:
+            return VoiceResponseStatus.NEGATIVE
+        if lead and set(rest) <= repeated and not any(contains_words(rest, p) for p in negatives):
+            return VoiceResponseStatus.AFFIRMATIVE
     if len(words) > SHORT_ANSWER_MAX_WORDS:
         return VoiceResponseStatus.UNRELATED
 
-    if any(_contains_phrase(words, phrase) for phrase in negatives):
+    if any(contains_words(words, phrase) for phrase in negatives):
         return VoiceResponseStatus.NEGATIVE
     if _is_short_approval(words, affirmatives, fillers):
         return VoiceResponseStatus.AFFIRMATIVE
@@ -729,6 +772,21 @@ class ConfirmationStore:
         return (pending.request.tier == SafetyTier.CONFIRM_VOICE
                 and (pending.request.preview is None or (pending.preview_shown_at > 0 and current_request() is None)))
 
+    def voice_question_started(self, flag: threading.Event, text: str) -> None:
+        """Its words are about to be heard, so from here on they can also be mistaken for an answer."""
+        with self._lock:
+            pending = self._pending
+            if (pending is not None and pending.execution_context.get("cancel_event") is flag
+                    and pending.request.tier == SafetyTier.CONFIRM_VOICE and pending.request.preview is None):
+                # The reply may be spoken in pieces, with the question in its last one.
+                pending.asked = text if text.endswith(SAY_YES_OR_NO) else f"{text} {SAY_YES_OR_NO}"
+
+    def extend(self, question: PendingConfirmation) -> None:
+        """Give the user the full time again after an answer that was not understood."""
+        with self._lock:
+            if question is self._pending:
+                question.expires_at = max(question.expires_at, time.time() + self._default_timeout_sec)
+
     def voice_question_finished(self, flag: threading.Event, played: bool) -> None:
         """Only this question's own playback can enable a spoken answer."""
         with self._lock:
@@ -745,14 +803,25 @@ class ConfirmationStore:
 
     # -- voice -------------------------------------------------------------
 
-    def answer_autopilot(self, question: PendingConfirmation, transcript: str, language: str, started_at: float):
-        """Approve and claim exactly the Control question heard at the PC, under one lock."""
+    def settle(self, question: PendingConfirmation, status: VoiceResponseStatus):
+        """Apply a yes or no the listener told apart from the question's own sound, under one lock. Returns what
+        came of it and, for a yes, the claimed action. Only a question heard to its end can be approved."""
         with self._lock:
-            if (question is not self._pending or question.request.tool_name != "autopilotAction"
-                    or not question.spoken_at or started_at <= question.spoken_at):
+            if question is not self._pending or question.claimed:
                 return VoiceResponseStatus.UNRELATED, None
-            status = self.handle_voice_response(transcript, language, started_at=started_at)
-            return status, self._claim_locked() if status == VoiceResponseStatus.AFFIRMATIVE else None
+            if self._expired_locked(question):
+                self._drop_locked("expired")
+                return VoiceResponseStatus.EXPIRED, None
+            if status == VoiceResponseStatus.NEGATIVE:
+                self._drop_locked("denied")
+            elif status == VoiceResponseStatus.AFFIRMATIVE and question.spoken_at:
+                question.authorised, question.authorised_at = True, time.time()
+                debug_log(f"Pending confirmation authorised via voice: {question.request.tool_name}", "safety")
+                return status, self._claim_locked()
+            else:
+                return VoiceResponseStatus.UNRELATED, None
+            debug_log(f"Pending confirmation rejected via voice: {question.request.tool_name}", "safety")
+            return status, None
 
     def handle_voice_response(self, transcript: str, language: Optional[str] = "en", *,
                               started_at: Optional[float] = None, own_words: bool = True) -> VoiceResponseStatus:
@@ -782,7 +851,8 @@ class ConfirmationStore:
                     return VoiceResponseStatus.UNRELATED
             if pending.request.preview is not None and started_at is not None and started_at < pending.preview_shown_at:
                 return VoiceResponseStatus.UNRELATED
-            status = match_voice_response(transcript, language, autopilot=autopilot and started_at is not None)
+            status = match_voice_response(transcript, language, autopilot=autopilot and started_at is not None,
+                                          about=subject(pending.request))
             if status == VoiceResponseStatus.AFFIRMATIVE:
                 pending.authorised = True
                 pending.authorised_at = time.time()
@@ -795,6 +865,9 @@ class ConfirmationStore:
             elif autopilot:
                 # Only the Control loop can tell a replacement instruction from a side question.
                 return VoiceResponseStatus.UNRELATED
+            elif pending.request.preview is None and is_unclear_answer(transcript, language):
+                debug_log("Unclear answer; the confirmation stays open", "safety")
+                return VoiceResponseStatus.UNCLEAR
             else:
                 self._drop_locked()
                 debug_log(

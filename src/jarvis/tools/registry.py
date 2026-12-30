@@ -681,6 +681,8 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         get_dialog_callback,
         ORIGIN_CHAT,
         ORIGIN_VOICE,
+        SAY_YES_OR_NO,
+        subject,
     )
 
     safety_req = evaluate_safety(
@@ -755,8 +757,7 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
                 store.set_pending(safety_req, execution_context=exec_ctx)
                 _step(name, STATUS_WAITING)
                 debug_log(f"Tool '{name}' requires voice confirmation; registered pending request.", "safety")
-                what = safety_req.read_back or " ".join(part for part in (safety_req.action, safety_req.target) if part)
-                reply = f"I need your confirmation to {what}. Say yes or no."
+                reply = f"I need your confirmation to {subject(safety_req)}. {SAY_YES_OR_NO}"
                 return ToolExecutionResult(success=False, reply_text=reply, error_message=None)
 
             dialog_cb = get_dialog_callback()

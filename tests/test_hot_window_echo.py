@@ -64,6 +64,12 @@ class FakeConfirmationStore:
     def selection_stop_event(self):
         return None
 
+    def voice_question_started(self, flag, text):
+        pass
+
+    def get_pending(self):
+        return None  # asked without a voice, so only the hot window ties an answer to it
+
     def handle_voice_response(self, answer, language="en", *, started_at=None):
         from jarvis.tools.confirmation import VoiceResponseStatus
         self.answers.append(answer)

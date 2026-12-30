@@ -515,3 +515,28 @@ def test_kokoro_failure_never_mixes_voices_in_an_utterance(monkeypatch, streams,
         assert np.all(streams[1].played == ord("N") * 100)
     finally:
         engine.stop()
+
+
+def test_a_speaker_lost_halfway_is_a_failure_and_never_a_completion(player, streams):
+    ended, outcome = threading.Event(), []
+    synthesised = threading.Event()
+    player.speak("One. Two. Three.", completion_callback=lambda: outcome.append("completed"),
+                 duration_callback=lambda _: synthesised.set(),
+                 failure_callback=lambda begun: (outcome.append(("failed", begun)), ended.set()))
+    assert synthesised.wait(WAIT)
+    assert streams[0].play_block()
+    streams[0].active = False  # the device has gone
+    assert ended.wait(WAIT)
+    assert outcome == [("failed", True)]
+
+
+def test_a_reply_played_to_its_last_sample_is_a_completion(player, streams):
+    ended, outcome = threading.Event(), []
+    synthesised = threading.Event()
+    player.speak("One. Two.", completion_callback=lambda: (outcome.append("completed"), ended.set()),
+                 duration_callback=lambda _: synthesised.set(),
+                 failure_callback=lambda begun: (outcome.append("failed"), ended.set()))
+    assert synthesised.wait(WAIT)
+    streams[0].play_all()
+    assert ended.wait(WAIT)
+    assert outcome == ["completed"]
