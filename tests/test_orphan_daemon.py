@@ -7,7 +7,7 @@ import sys
 import psutil
 import pytest
 
-from desktop_app import app
+from desktop_app import daemon_process
 
 
 @pytest.fixture
@@ -33,10 +33,10 @@ def dummy(tmp_path, monkeypatch):
         child = psutil.Process(int(process.stdout.readline()))
         # Restrict even the old command-line sweep to the dummy daemon.
         daemon.info = {"cmdline": daemon.cmdline()}
-        monkeypatch.setattr(app.psutil, "process_iter", lambda *args: iter([daemon]))
-        monkeypatch.setattr(app, "_DAEMON_CHECKOUT", checkout, raising=False)
+        monkeypatch.setattr(daemon_process.psutil, "process_iter", lambda *args: iter([daemon]))
+        monkeypatch.setattr(daemon_process, "CHECKOUT", checkout, raising=False)
         path = tmp_path / "daemon.json"
-        monkeypatch.setattr(app, "_daemon_record_path", lambda: path, raising=False)
+        monkeypatch.setattr(daemon_process, "record_path", lambda: path, raising=False)
         yield daemon, child, checkout, path
     finally:
         for proc in (child, daemon):
@@ -56,7 +56,7 @@ def test_cleanup_leaves_unverified_daemon_alone(dummy, case, monkeypatch):
     if case == "other":
         record["checkout"] = str(checkout.parent)
     if case == "wrong_cwd":
-        monkeypatch.setattr(app, "_DAEMON_CHECKOUT", checkout.parent)
+        monkeypatch.setattr(daemon_process, "CHECKOUT", checkout.parent)
         record["checkout"] = str(checkout.parent)
     if case == "reused":
         record["started"] -= 1
@@ -64,7 +64,7 @@ def test_cleanup_leaves_unverified_daemon_alone(dummy, case, monkeypatch):
         del record["owner"]
     if case != "missing":
         path.write_text("{" if case == "damaged" else json.dumps(record))
-    app.JarvisSystemTray.cleanup_orphaned_processes(None)
+    daemon_process.stop_orphan()
     assert daemon.is_running() and child.is_running()
 
 
@@ -75,19 +75,19 @@ def _simulate_owner_exit(monkeypatch):
 
 def test_recorded_orphan_and_child_are_stopped(dummy, monkeypatch):
     daemon, child, checkout, path = dummy
-    app._record_daemon(daemon.pid)
+    daemon_process.record_daemon(daemon.pid)
     record = json.loads(path.read_text())
     assert record["checkout"] == str(checkout)
     _simulate_owner_exit(monkeypatch)
-    app.JarvisSystemTray.cleanup_orphaned_processes(None)
+    daemon_process.stop_orphan()
     assert not daemon.is_running() and not child.is_running()
     assert not path.exists()
 
 
 def test_exit_only_retires_the_matching_daemon_record(dummy):
     daemon, child, _, path = dummy
-    app._record_daemon(daemon.pid)
-    app._forget_daemon(child.pid)
+    daemon_process.record_daemon(daemon.pid)
+    daemon_process.forget_daemon(child.pid)
     assert path.exists()
-    app._forget_daemon(daemon.pid)
+    daemon_process.forget_daemon(daemon.pid)
     assert not path.exists()

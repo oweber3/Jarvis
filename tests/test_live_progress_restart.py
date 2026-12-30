@@ -136,7 +136,7 @@ def test_stop_daemon_hides_frame_only_after_acknowledgement_or_process_exit(monk
     exited, hidden = threading.Event(), []
     tray.autopilot_overlay.shutdown.side_effect = lambda: hidden.append((rig.service.active, exited.is_set()))
     monkeypatch.setattr(app, "DiaryUpdateDialog", MagicMock())
-    monkeypatch.setattr(app, "_forget_daemon", lambda *_: None)
+    monkeypatch.setattr(app, "forget_daemon", lambda *_: None)
     monkeypatch.setattr(app, "time", SimpleNamespace(time=time.time, sleep=lambda *_: None))
     monkeypatch.setattr(daemon, "request_stop", lambda: None)
     monkeypatch.setattr(daemon, "set_diary_update_callbacks", lambda **kwargs: None)

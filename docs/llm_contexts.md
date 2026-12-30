@@ -407,7 +407,7 @@ user input
 
 ## 21. Model warm-up probe
 
-Local mode shares a 60 s startup budget for the parallel probes. Cloud modes skip the chat role and allow the probes up to 250 ms after Whisper loads. In local Ollama mode a bare wake after 30 minutes of voice inactivity can start one background chat probe with `llm_routing_timeout_sec` while the user speaks. Low-power mode skips it. It sends no transcript.
+The parallel probes never hold up listening: it starts once Whisper is ready, and probes still running finish beside it. Cloud modes skip the chat role. With Ollama, each probe first waits up to 30 s for its port to answer. In local Ollama mode a bare wake after 30 minutes of voice inactivity can start one background chat probe with `llm_routing_timeout_sec` while the user speaks. Low-power mode skips it. It sends no transcript.
 
 ### OpenAI-compatible path
 

@@ -146,13 +146,19 @@ def _wizard_page(page_attribute: str) -> Callable[[], object]:
     return build
 
 
-def _splash():
-    from desktop_app.splash_screen import SplashScreen
-    splash = SplashScreen()
-    splash.set_status("Starting daemon...")
-    for _ in range(40):
-        splash.orb.tick(1 / 30)
-    return splash
+def _startup_card(*events):
+    def build():
+        from desktop_app.startup_card import StartupCard
+        now = [0.0]
+        card = StartupCard(lambda: now[0], still=True)
+        for event in events:
+            now[0] += 1.0
+            card.tick()
+            card.on_event(event)
+        now[0] += 1.0
+        card.tick()
+        return card
+    return build
 
 
 def _release():
@@ -339,7 +345,10 @@ WINDOWS: Dict[str, Callable[[], object]] = {
     "wizard-dictation": _wizard_page("dictation_page_id"),
     "wizard-mcp": _wizard_page("mcp_page_id"),
     "wizard-complete": _wizard_page("complete_page_id"),
-    "splash": _splash,
+    "startup-card-starting": _startup_card(),
+    "startup-card-hearing": _startup_card("listener_hearing"),
+    "startup-card-ready": _startup_card("listener_hearing", "listener_ready"),
+    "startup-card-problem": _startup_card("microphone_unavailable"),
     "update-available": _update_available,
     "update-progress": _update_progress,
     "update-none": _message_box(_no_update),

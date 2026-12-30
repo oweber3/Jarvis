@@ -1,3 +1,4 @@
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,18 @@ if str(ROOT) not in sys.path:
 # Also add the src directory (optional, for backwards compatibility with direct 'jarvis' imports)
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+def _sandboxed_config_path() -> Path:
+    """Where the running test keeps its settings; an error outside a test, never the user's own file."""
+    return Path(os.environ["JARVIS_CONFIG_PATH"])
+
+
+# Replaced before any test module is imported: ``from jarvis.config import default_config_path`` at the top
+# of one keeps whatever it finds then, which the per-test fixture below cannot change.
+os.environ.pop("JARVIS_CONFIG_PATH", None)
+import jarvis.config  # noqa: E402
+jarvis.config.default_config_path = _sandboxed_config_path
 
 
 def pytest_addoption(parser):

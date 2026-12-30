@@ -31,6 +31,9 @@ from ..utils.audio_capture import import_sounddevice, mono_capture, open_input_s
 from .wake_detection import is_wake_word_detected, extract_query_after_wake, is_bare_wake_word
 from .transcript_buffer import TranscriptBuffer
 from .latency import TurnLatency
+from .whisper_setup import (
+    _faster_whisper_source, _probe_windows_cuda_libraries, warm_up as warm_up_whisper, whisper_threads,
+)
 from .speaker_verification import Verdict, create_verifier
 from .intent_judge import (
     IntentJudgment,
@@ -40,7 +43,7 @@ from .intent_judge import (
 )
 from ..assistant_state import AssistantState, set_state, replace_state
 from ..desktop_events import DesktopEvent, VOICE_MESSAGES, emit as emit_desktop_event
-from .. import voice_levels
+from .. import head_start, voice_levels
 from ..bridge import modes as reply_modes
 from ..debug import debug_log
 from ..reply.cancellation import EarlyReply, Progress
@@ -142,14 +145,6 @@ class _ReplyWait:
     shown: bool = False
 
 
-def whisper_threads() -> int:
-    """Leave logical siblings available for capture, speech detection and synthesis."""
-    import psutil
-
-    logical = os.cpu_count() or 4
-    return min(8, logical, psutil.cpu_count(logical=False) or logical)
-
-
 def _leading_request(text: str, names: list[str]) -> str:
     for name in sorted(names, key=len, reverse=True):
         if name.strip() and (match := re.match(rf"\s*{re.escape(name)}(?!\w)", text, re.I)):
@@ -233,131 +228,6 @@ def _resample(audio, src_rate: int, dst_rate: int):
     return np.interp(indices, np.arange(len(audio)), audio).astype(np.float32)
 
 
-def _setup_nvidia_dll_path() -> None:
-    """Add NVIDIA CUDA DLL directories to PATH on Windows.
-
-    The pip packages nvidia-cublas-cu12 and nvidia-cudnn-cu12 install DLLs
-    under site-packages/nvidia/*/bin/ which isn't on PATH by default.
-    PyInstaller bundles place them in {app}/cuda/. This function finds
-    both locations and prepends them to PATH so ctypes.CDLL can find them.
-    """
-    import os
-
-    dirs_to_add = []
-
-    # 1. Check for NVIDIA pip packages in site-packages
-    try:
-        import nvidia.cublas  # type: ignore[import-untyped]
-        for pkg_path in nvidia.cublas.__path__:
-            bin_dir = os.path.join(pkg_path, "bin")
-            if os.path.isdir(bin_dir):
-                dirs_to_add.append(bin_dir)
-    except (ImportError, AttributeError):
-        pass
-
-    try:
-        import nvidia.cudnn  # type: ignore[import-untyped]
-        for pkg_path in nvidia.cudnn.__path__:
-            bin_dir = os.path.join(pkg_path, "bin")
-            if os.path.isdir(bin_dir):
-                dirs_to_add.append(bin_dir)
-    except (ImportError, AttributeError):
-        pass
-
-    # 2. Check for CUDA DLLs in app directory (installed by install_cuda.ps1)
-    # For frozen apps: check next to the executable (not _MEIPASS, since
-    # CUDA libs are downloaded post-install, not bundled in the archive)
-    if getattr(sys, "frozen", False):
-        app_dir = os.path.dirname(sys.executable)
-    else:
-        app_dir = None
-
-    if app_dir:
-        cuda_dir = os.path.join(app_dir, "cuda")
-        if os.path.isdir(cuda_dir):
-            dirs_to_add.append(cuda_dir)
-
-    # 3. Register DLL directories (must happen before ctypes.CDLL probes)
-    # Use both os.add_dll_directory (for ctypes.CDLL) and PATH (for
-    # subprocess/child processes). On Windows, PATH changes after process
-    # start don't affect ctypes.CDLL search — add_dll_directory is needed.
-    if dirs_to_add:
-        current_path = os.environ.get("PATH", "")
-        new_entries = os.pathsep.join(dirs_to_add)
-        os.environ["PATH"] = new_entries + os.pathsep + current_path
-        for d in dirs_to_add:
-            try:
-                os.add_dll_directory(d)
-            except (OSError, AttributeError):
-                pass
-            debug_log(f"added NVIDIA DLL path: {d}", "voice")
-
-
-@functools.lru_cache(maxsize=None)
-def _probe_cuda_available() -> tuple[bool, list[str]]:
-    """Probe cuBLAS + cuDNN availability once per process and cache the result.
-
-    The version ranges intentionally span more than the currently pinned
-    versions in `installer/windows/install_cuda.ps1` (`cublas64_12.dll`,
-    `cudnn_ops64_9.dll`) so a future installer bump doesn't silently fall
-    back to CPU until this probe is updated too. A bump outside the
-    existing range still requires widening these ranges — the relationship
-    is by convention, not enforced.
-
-    Cached because DLLs don't appear or disappear while the process is
-    running, and the scan does up to 18 `LoadLibrary` calls on a miss.
-    """
-    _setup_nvidia_dll_path()
-
-    missing_libs: list[str] = []
-    cublas_found = False
-    cudnn_found = False
-    try:
-        import ctypes
-
-        for ver in range(20, 10, -1):
-            try:
-                ctypes.CDLL(f"cublas64_{ver}.dll")
-                cublas_found = True
-                debug_log(f"cuBLAS found (cublas64_{ver}.dll)", "voice")
-                break
-            except OSError:
-                continue
-        if not cublas_found:
-            missing_libs.append("cuBLAS")
-
-        for ver in range(15, 7, -1):
-            try:
-                ctypes.CDLL(f"cudnn_ops64_{ver}.dll")
-                cudnn_found = True
-                debug_log(f"cuDNN found (cudnn_ops64_{ver}.dll)", "voice")
-                break
-            except OSError:
-                continue
-        if not cudnn_found:
-            missing_libs.append("cuDNN")
-    except Exception as e:
-        debug_log(f"CUDA library probe failed: {e}", "voice")
-
-    return cublas_found and cudnn_found, missing_libs
-
-
-def _probe_windows_cuda_libraries(device: str) -> tuple[str, list[str]]:
-    """Return the device to use and any missing CUDA lib names.
-
-    Short-circuits on non-Windows or non-CUDA device strings. Otherwise
-    delegates to the cached `_probe_cuda_available()` so the expensive DLL
-    scan only runs once per process lifetime.
-    """
-    if sys.platform != "win32" or device not in ("auto", "cuda"):
-        return device, []
-
-    available, missing_libs = _probe_cuda_available()
-    if not available:
-        return "cpu", missing_libs
-    return device, []
-
-
 def _print_cuda_unavailable_hint(missing_libs: list[str]) -> None:
     """Print the user-facing CUDA-missing message and recovery hint.
 
@@ -406,34 +276,6 @@ def _faster_whisper_model_class():
             # (e.g. "psutil.__spec__ is not set") in some environments.
             FASTER_WHISPER_AVAILABLE = False
     return WhisperModel if FASTER_WHISPER_AVAILABLE else None
-
-
-def _faster_whisper_source(model_name: str, *, local_only: bool = False) -> str:
-    """Resolve Turbo to the same local snapshot on every load, including retries."""
-    if model_name != "large-v3-turbo":
-        return model_name
-
-    from huggingface_hub import snapshot_download
-    from huggingface_hub.utils import LocalEntryNotFoundError
-
-    debug_log("preparing pinned Whisper Turbo snapshot", "voice")
-    snapshot = dict(
-        repo_id="deepdml/faster-whisper-large-v3-turbo-ct2",
-        revision="4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
-        allow_patterns=["config.json", "model.bin", "preprocessor_config.json",
-                        "tokenizer.json", "vocabulary.json"],
-    )
-    # The Hub can return a partially downloaded directory in local-only mode.
-    try:
-        cached = snapshot_download(**snapshot, local_files_only=True)
-    except LocalEntryNotFoundError:
-        pass
-    else:
-        if all(os.path.isfile(os.path.join(cached, name)) for name in snapshot["allow_patterns"]):
-            return cached
-    if local_only:
-        raise FileNotFoundError("Whisper snapshot incomplete")
-    return snapshot_download(**snapshot)
 
 
 def _get_mlx_model_repo(model_name: str) -> str:
@@ -2763,6 +2605,31 @@ class VoiceListener(threading.Thread):
                 except Exception:
                     pass
             raise
+        self._note_capture_device(stream_kwargs)
+        self._capture_stream = stream
+        self._stream_samplerate = rate
+        self._frame_samples = max(1, int(rate * self._frame_ms / 1000))
+        self._pending_audio = None
+        return channels
+
+    def _take_early_microphone(self) -> int:
+        """Carry on with the stream the head start opened, and what it already heard; 0 when there is none."""
+        microphone, self._early_microphone = self._early_microphone, None
+        if microphone is None:
+            return 0
+        self._stream_samplerate = microphone.rate
+        self._frame_samples = max(1, int(microphone.rate * self._frame_ms / 1000))
+        self._pending_audio = None
+        self._note_capture_device(microphone.stream_kwargs)
+        self._capture_stream = microphone.stream
+        with portaudio_lock:
+            stream_opened(microphone.stream, listener=True)
+        self._audio_q = queue.Queue(maxsize=self._audio_q.maxsize + microphone.waiting_blocks + self._CAPTURE_BACKLOG_MIN_BLOCKS)
+        kept = microphone.hand_over(self._on_audio)
+        debug_log(f"took over the early microphone with {kept * self._frame_ms / 1000:.1f}s of sound", "voice")
+        return microphone.channels
+
+    def _note_capture_device(self, stream_kwargs) -> None:
         self._capture_device = None
         if "device" in stream_kwargs:
             try:
@@ -2771,11 +2638,6 @@ class VoiceListener(threading.Thread):
                 self._capture_device = (info.get("name"), info.get("hostapi"))
             except Exception:
                 pass
-        self._capture_stream = stream
-        self._stream_samplerate = rate
-        self._frame_samples = max(1, int(rate * self._frame_ms / 1000))
-        self._pending_audio = None
-        return channels
 
     def _close_capture(self) -> None:
         stream, self._capture_stream = self._capture_stream, None
@@ -3448,6 +3310,30 @@ class VoiceListener(threading.Thread):
         threading.Thread(target=warm_up_chat_model, daemon=True, name="wake-warmup",
                          args=(self.cfg, self.cfg.llm_chat_model, self.cfg.llm_routing_timeout_sec)).start()
 
+    _MODEL_SERVER_WAIT_SEC = 30.0
+
+    def _await_model_server(self) -> None:
+        """Give an Ollama that is still starting time to answer, so the warm-up is not spent on a closed port.
+
+        The desktop starts Ollama beside the listener, and after a sign-in both start at once.
+        """
+        import socket
+        from urllib.parse import urlsplit
+
+        address = urlsplit(str(getattr(self.cfg, "llm_base_url", "") or ""))
+        if getattr(self.cfg, "llm_provider", "") != "ollama" or not address.hostname:
+            return
+        deadline = time.monotonic() + self._MODEL_SERVER_WAIT_SEC
+        while not self._should_stop:
+            try:
+                socket.create_connection((address.hostname, address.port or 11434), timeout=2.0).close()
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    debug_log("model server still not answering; warming up anyway", "voice")
+                    return
+            time.sleep(0.25)
+
     def _start_llm_warmup(self) -> list[threading.Thread]:
         """Pre-load chat and intent judge models via the active backend.
 
@@ -3502,6 +3388,7 @@ class VoiceListener(threading.Thread):
 
         if chat_model:
             def _warm_chat() -> None:
+                self._await_model_server()
                 ok = warm_up_chat_model(self.cfg, chat_model, timeout=chat_timeout)
                 self._llm_warmup_results["chat"] = (chat_model, ok)
                 # When chat and judge share a model, one warmup covers both.
@@ -3515,6 +3402,7 @@ class VoiceListener(threading.Thread):
 
         if judge is not None and not shared_judge:
             def _warm_judge() -> None:
+                self._await_model_server()
                 ok = judge.warm_up()
                 self._llm_warmup_results["judge"] = (judge_model, ok)
                 if router_model and router_model == judge_model:
@@ -3524,6 +3412,7 @@ class VoiceListener(threading.Thread):
 
         if router_model and not shared_router:
             def _warm_router() -> None:
+                self._await_model_server()
                 ok = warm_up_chat_model(self.cfg, router_model, timeout=chat_timeout)
                 self._llm_warmup_results["router"] = (router_model, ok)
 
@@ -3533,6 +3422,7 @@ class VoiceListener(threading.Thread):
         # even when both settings happen to name the same model.
         if embed_model and reply_mode == reply_modes.LOCAL:
             def _warm_embed() -> None:
+                self._await_model_server()
                 try:
                     backend = get_embedding_backend(self.cfg)
                     # Use embed() rather than warm_up() because embedding-only
@@ -3599,6 +3489,25 @@ class VoiceListener(threading.Thread):
         """
         return self._microphone_checked.wait(timeout)
 
+    @staticmethod
+    def _report_blocked_microphone() -> None:
+        debug_log("microphone permission check timed out after 5s", "voice")
+        print("  ⚠️  Microphone permission check timed out", flush=True)
+        print("     This may indicate Windows is blocking microphone access.", flush=True)
+        print("     Continuing anyway — voice input may not work.", flush=True)
+
+    _head_start: Optional[head_start.HeadStart] = None
+    _early_microphone: Optional[head_start.EarlyMicrophone] = None
+
+    def _release_head_start(self) -> None:
+        """Close what the head start opened and this listener never took over."""
+        microphone, self._early_microphone = self._early_microphone, None
+        early, self._head_start = self._head_start, None
+        if microphone is not None:
+            microphone.close()
+        if early is not None:
+            early.close()
+
     def run(self) -> None:
         """Run capture and release Whisper work on every exit path."""
         from ..tools.confirmation import clear_result_handler, set_result_handler
@@ -3611,6 +3520,7 @@ class VoiceListener(threading.Thread):
             if not self._should_stop:
                 emit_desktop_event(self._failure_event)
             self._microphone_checked.set()
+            self._release_head_start()
             self._finish_judge()
             clear_result_handler(handler)
             self._should_stop = True
@@ -3657,7 +3567,22 @@ class VoiceListener(threading.Thread):
         # the audio device at the system level without raising an error.
         # Uses InputStream (not sd.rec) so the stream can be explicitly closed
         # on timeout, avoiding resource leaks that could block later audio init.
-        if sys.platform == 'win32':
+        early = head_start.claim()
+        self._head_start = early
+        microphone = self._early_microphone = early.take_microphone() if early else None
+        if microphone is not None and microphone.stream_kwargs != stream_kwargs:
+            debug_log("early microphone is not the configured input; opening that one", "voice")
+            microphone.close()
+            microphone = self._early_microphone = None
+        if microphone is not None:
+            if microphone.heard.is_set():
+                # The bundled app opens the microphone before it follows the daemon's milestones.
+                emit_desktop_event(DesktopEvent.LISTENER_HEARING)
+            print("  ✅ Microphone permission OK", flush=True)
+        elif early is not None and early.microphone_blocked:
+            self._mic_probe_thread = early.open_thread
+            self._report_blocked_microphone()
+        elif sys.platform == 'win32':
             self._microphone_check_started_at = time.monotonic()
             try:
                 print("  🔐 Checking microphone permission...", flush=True)
@@ -3713,10 +3638,7 @@ class VoiceListener(threading.Thread):
                     # is a native use-after-free that aborts the whole app on
                     # Windows (#401). Abandon it — the daemon check thread
                     # will finish the stop/close itself if it ever unblocks.
-                    debug_log("microphone permission check timed out after 5s", "voice")
-                    print("  ⚠️  Microphone permission check timed out", flush=True)
-                    print("     This may indicate Windows is blocking microphone access.", flush=True)
-                    print("     Continuing anyway — voice input may not work.", flush=True)
+                    self._report_blocked_microphone()
                 elif mic_error[0] is not None:
                     e = mic_error[0]
                     error_str = str(e).lower()
@@ -3753,7 +3675,6 @@ class VoiceListener(threading.Thread):
         # warmup output (Whisper + LLMs) is indented under this header to
         # visually group the phase.
         print("  🔥 Warming up models...", flush=True)
-        self._llm_warmup_started_at = time.time()
         self._llm_warmup_threads = self._start_llm_warmup()
         self._start_speech_detector()
         if self._should_stop:
@@ -3856,6 +3777,12 @@ class VoiceListener(threading.Thread):
             if device in ("auto", "cuda"):
                 for ct in compute_types:
                     configs_to_try.append(("cpu", ct))
+
+            loaded = self._head_start.take_whisper(model_name, device, compute) if self._head_start else None
+            if loaded is not None:
+                self.model = loaded.model
+                self._apply_whisper_load_success(model_name, device, compute, device, compute, loaded.cpu_threads)
+                configs_to_try = []
 
             last_error = None
             used_device = device
@@ -3980,29 +3907,9 @@ class VoiceListener(threading.Thread):
 
             if self._should_stop:
                 return
-            # Warm up faster-whisper so the first real utterance doesn't pay
-            # the cold-decode cost. Use low-amplitude noise rather than pure
-            # silence — silence trips faster-whisper's no-speech short-circuit
-            # and the decoder never actually runs. Mirror the real transcribe
-            # parameters so beam search, language detection, and the timestamp
-            # path are all exercised here instead of on the user's first word.
-            if np is not None and self.model is not None:
+            if np is not None and self.model is not None and loaded is None:
                 try:
-                    cpu_mode = self._whisper_device == "cpu"
-                    rng = np.random.default_rng(0)
-                    warmup_audio = rng.standard_normal(16000).astype(np.float32) * 0.01
-                    try:
-                        segments_iter, _ = self.model.transcribe(
-                            warmup_audio,
-                            language=None,
-                            vad_filter=False,
-                            condition_on_previous_text=not cpu_mode,
-                            without_timestamps=cpu_mode,
-                        )
-                    except TypeError:
-                        segments_iter, _ = self.model.transcribe(warmup_audio, language=None)
-                    for _ in segments_iter:
-                        pass
+                    warm_up_whisper(self.model, cpu_mode=self._whisper_device == "cpu")
                     debug_log("faster-whisper warmup transcription complete", "voice")
                 except Exception as e:
                     debug_log(f"faster-whisper warmup failed: {e}", "voice")
@@ -4010,18 +3917,9 @@ class VoiceListener(threading.Thread):
         if self._should_stop:
             return
         emit_desktop_event(DesktopEvent.WHISPER_READY)
-        # A cloud reply needs no local chat model. Give the parallel
-        # probes a short grace period there and let them finish off-path.
+        # Speech recognition is ready, so listening is. Probes that are still running finish off-path.
         warmup_threads = getattr(self, "_llm_warmup_threads", [])
         if warmup_threads:
-            if reply_modes.active_mode() in reply_modes.CLOUD_MODES:
-                deadline = time.time() + .25
-            else:
-                deadline = getattr(self, "_llm_warmup_started_at", time.time()) + 60.
-            for t in warmup_threads:
-                remaining = max(0.0, deadline - time.time())
-                t.join(timeout=remaining)
-
             still_warming = any(t.is_alive() for t in warmup_threads)
             self._report_llm_warmup()
 
@@ -4073,7 +3971,7 @@ class VoiceListener(threading.Thread):
         if self._should_stop:
             return
         try:
-            channels = self._start_capture(stream_kwargs)
+            channels = self._take_early_microphone() or self._start_capture(stream_kwargs)
             if self._stream_samplerate != self._samplerate or channels != 1:
                 print(f"  🎤 Using {self._stream_samplerate} Hz, {channels} input channel(s); "
                       "converting to mono and resampling for speech recognition", flush=True)

@@ -139,7 +139,7 @@ hiddenimports = [
     # Desktop app modules
     'desktop_app',
     'desktop_app.app',
-    'desktop_app.splash_screen',
+    'desktop_app.startup_card',
     'desktop_app.setup_wizard',
     'desktop_app.updater',
     'desktop_app.update_dialog',

@@ -236,7 +236,7 @@ class TestCrashReport:
         monkeypatch.setattr("desktop_app.paths.get_log_dir", lambda: log_dir)
 
     def test_a_crash_report_carries_no_conversation(self):
-        from desktop_app import check_previous_crash, get_crash_paths
+        from desktop_app.app import check_previous_crash, get_crash_paths
 
         crash_log, crash_marker, _ = get_crash_paths()
         crash_marker.touch()

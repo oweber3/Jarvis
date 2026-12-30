@@ -12,6 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+
+import startup_fakes
 from unittest.mock import patch, MagicMock
 
 
@@ -445,7 +447,7 @@ class TestGetCrashPaths:
 
     def test_returns_three_paths(self):
         """get_crash_paths() should return a tuple of 3 paths."""
-        from desktop_app import get_crash_paths
+        from desktop_app.app import get_crash_paths
 
         result = get_crash_paths()
         assert isinstance(result, tuple)
@@ -453,7 +455,7 @@ class TestGetCrashPaths:
 
     def test_all_paths_are_path_objects(self):
         """All returned paths should be Path objects."""
-        from desktop_app import get_crash_paths
+        from desktop_app.app import get_crash_paths
 
         crash_log, crash_marker, previous_crash = get_crash_paths()
         assert isinstance(crash_log, Path)
@@ -462,7 +464,7 @@ class TestGetCrashPaths:
 
     def test_paths_have_expected_names(self):
         """Paths should have the expected filenames."""
-        from desktop_app import get_crash_paths
+        from desktop_app.app import get_crash_paths
 
         crash_log, crash_marker, previous_crash = get_crash_paths()
         assert crash_log.name == "jarvis_desktop_crash.log"
@@ -471,7 +473,7 @@ class TestGetCrashPaths:
 
     def test_paths_share_same_parent_directory(self):
         """All crash paths should be in the same directory."""
-        from desktop_app import get_crash_paths
+        from desktop_app.app import get_crash_paths
 
         crash_log, crash_marker, previous_crash = get_crash_paths()
         assert crash_log.parent == crash_marker.parent == previous_crash.parent
@@ -480,7 +482,7 @@ class TestGetCrashPaths:
     def test_macos_uses_library_logs(self):
         """On macOS, should use ~/Library/Logs/Jarvis."""
         # Note: This is tricky because the function reads sys.platform at runtime
-        from desktop_app import get_crash_paths
+        from desktop_app.app import get_crash_paths
 
         crash_log, _, _ = get_crash_paths()
         if sys.platform == "darwin":
@@ -492,7 +494,7 @@ class TestCrashMarkerFunctions:
 
     def test_mark_session_started_creates_marker(self):
         """mark_session_started() should create the crash marker file."""
-        from desktop_app import get_crash_paths, mark_session_started, mark_session_clean_exit
+        from desktop_app.app import get_crash_paths, mark_session_started, mark_session_clean_exit
 
         _, crash_marker, _ = get_crash_paths()
 
@@ -509,7 +511,7 @@ class TestCrashMarkerFunctions:
 
     def test_mark_session_clean_exit_removes_marker(self):
         """mark_session_clean_exit() should remove the crash marker file."""
-        from desktop_app import get_crash_paths, mark_session_started, mark_session_clean_exit
+        from desktop_app.app import get_crash_paths, mark_session_started, mark_session_clean_exit
 
         _, crash_marker, _ = get_crash_paths()
 
@@ -523,7 +525,7 @@ class TestCrashMarkerFunctions:
 
     def test_mark_session_clean_exit_handles_missing_marker(self):
         """mark_session_clean_exit() should not error if marker doesn't exist."""
-        from desktop_app import get_crash_paths, mark_session_clean_exit
+        from desktop_app.app import get_crash_paths, mark_session_clean_exit
 
         _, crash_marker, _ = get_crash_paths()
         crash_marker.unlink(missing_ok=True)
@@ -554,7 +556,7 @@ class TestCheckPreviousCrash:
 
     def test_returns_none_when_no_marker(self):
         """check_previous_crash() should return None if no crash marker exists."""
-        from desktop_app import get_crash_paths, check_previous_crash, mark_session_clean_exit
+        from desktop_app.app import get_crash_paths, check_previous_crash, mark_session_clean_exit
 
         # Ensure clean state
         mark_session_clean_exit()
@@ -564,7 +566,7 @@ class TestCheckPreviousCrash:
 
     def test_returns_none_when_marker_but_no_crash_log(self):
         """check_previous_crash() should return None if marker exists but no crash content."""
-        from desktop_app import get_crash_paths, check_previous_crash, mark_session_started
+        from desktop_app.app import get_crash_paths, check_previous_crash, mark_session_started
 
         crash_log, crash_marker, _ = get_crash_paths()
 
@@ -578,7 +580,7 @@ class TestCheckPreviousCrash:
 
     def test_returns_content_when_crash_detected(self):
         """check_previous_crash() should return crash content when crash is detected."""
-        from desktop_app import get_crash_paths, check_previous_crash
+        from desktop_app.app import get_crash_paths, check_previous_crash
 
         crash_log, crash_marker, previous_crash = get_crash_paths()
 
@@ -646,7 +648,7 @@ class TestCheckPreviousCrash:
 
     def test_ignores_normal_log_content(self):
         """check_previous_crash() should ignore logs without error indicators."""
-        from desktop_app import get_crash_paths, check_previous_crash
+        from desktop_app.app import get_crash_paths, check_previous_crash
 
         crash_log, crash_marker, _ = get_crash_paths()
 
@@ -672,7 +674,7 @@ class TestCheckModelSupport:
     @patch("jarvis.config.load_config")
     def test_returns_none_for_supported_model(self, mock_load_config):
         """check_model_support() should return None for supported models."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
         from jarvis.config import DEFAULT_CHAT_MODEL
 
         mock_load_config.return_value = {"ollama_chat_model": DEFAULT_CHAT_MODEL}
@@ -683,7 +685,7 @@ class TestCheckModelSupport:
     @patch("jarvis.config.load_config")
     def test_returns_model_name_for_unsupported_model(self, mock_load_config):
         """check_model_support() should return model name for unsupported models."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
 
         mock_load_config.return_value = {"ollama_chat_model": "some-unsupported-model:7b"}
 
@@ -693,7 +695,7 @@ class TestCheckModelSupport:
     @patch("jarvis.config.load_config")
     def test_matches_base_model_name(self, mock_load_config):
         """check_model_support() should match base model names without tags."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
         from jarvis.config import SUPPORTED_CHAT_MODELS
 
         # Get a supported model and use just its base name
@@ -708,7 +710,7 @@ class TestCheckModelSupport:
     @patch("jarvis.config.load_config")
     def test_handles_config_error_gracefully(self, mock_load_config):
         """check_model_support() should return None on config errors."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
 
         mock_load_config.side_effect = Exception("Config error")
 
@@ -718,7 +720,7 @@ class TestCheckModelSupport:
     @patch("jarvis.config.load_config")
     def test_uses_default_when_not_configured(self, mock_load_config):
         """check_model_support() should use default model when not in config."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
 
         mock_load_config.return_value = {}  # No ollama_chat_model key
 
@@ -780,7 +782,7 @@ class TestModelSupportIntegration:
 
     def test_all_supported_models_pass_check(self):
         """All models in SUPPORTED_CHAT_MODELS should pass the support check."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
         from jarvis.config import SUPPORTED_CHAT_MODELS
 
         for model_id in SUPPORTED_CHAT_MODELS:
@@ -792,7 +794,7 @@ class TestModelSupportIntegration:
     @pytest.mark.parametrize("key", ["ollama_chat_model", "fast_model", "tool_model"])
     def test_every_model_settings_offers_passes_check(self, key):
         """A model picked from a Settings model list never triggers the start-up warning."""
-        from desktop_app import check_model_support
+        from desktop_app.app import check_model_support
         from desktop_app.settings_window import FIELD_METADATA
 
         field = next(f for f in FIELD_METADATA if f.key == key)
@@ -1239,35 +1241,35 @@ class TestSingleInstanceLock:
 
     def test_get_existing_instance_pid_reads_pid(self, tmp_path):
         """get_existing_instance_pid() should return the PID stored in the lock file."""
-        from desktop_app.app import get_existing_instance_pid
+        from desktop_app.instance_lock import get_existing_instance_pid
 
         lock_file = tmp_path / "jarvis_desktop.lock"
         lock_file.write_bytes(b"12345")
 
-        with patch("desktop_app.app.get_lock_file_path", return_value=lock_file):
+        with patch("desktop_app.instance_lock.get_lock_file_path", return_value=lock_file):
             pid = get_existing_instance_pid()
 
         assert pid == 12345
 
     def test_get_existing_instance_pid_returns_none_when_empty(self, tmp_path):
         """get_existing_instance_pid() should return None for an empty lock file."""
-        from desktop_app.app import get_existing_instance_pid
+        from desktop_app.instance_lock import get_existing_instance_pid
 
         lock_file = tmp_path / "jarvis_desktop.lock"
         lock_file.write_bytes(b"")
 
-        with patch("desktop_app.app.get_lock_file_path", return_value=lock_file):
+        with patch("desktop_app.instance_lock.get_lock_file_path", return_value=lock_file):
             pid = get_existing_instance_pid()
 
         assert pid is None
 
     def test_get_existing_instance_pid_returns_none_when_missing(self, tmp_path):
         """get_existing_instance_pid() should return None when the lock file is absent."""
-        from desktop_app.app import get_existing_instance_pid
+        from desktop_app.instance_lock import get_existing_instance_pid
 
         lock_file = tmp_path / "jarvis_desktop.lock"
 
-        with patch("desktop_app.app.get_lock_file_path", return_value=lock_file):
+        with patch("desktop_app.instance_lock.get_lock_file_path", return_value=lock_file):
             pid = get_existing_instance_pid()
 
         assert pid is None
@@ -1279,7 +1281,7 @@ class TestSingleInstanceLock:
         the lock call, so get_existing_instance_pid() returned None and the
         'close existing' flow broke with "Could not find existing instance PID."
         """
-        from desktop_app.app import get_existing_instance_pid
+        from desktop_app.instance_lock import get_existing_instance_pid
 
         lock_file = tmp_path / "jarvis_desktop.lock"
         existing_pid = 99999
@@ -1301,7 +1303,7 @@ class TestSingleInstanceLock:
         finally:
             fh.close()
 
-        with patch("desktop_app.app.get_lock_file_path", return_value=lock_file):
+        with patch("desktop_app.instance_lock.get_lock_file_path", return_value=lock_file):
             pid = get_existing_instance_pid()
 
         assert pid == existing_pid, (
@@ -1311,14 +1313,14 @@ class TestSingleInstanceLock:
 
     def test_acquire_lock_writes_current_pid(self, tmp_path):
         """acquire_single_instance_lock() should write the current process PID."""
-        import desktop_app.app as app_module
+        import desktop_app.instance_lock as lock_module
 
         lock_file = tmp_path / "jarvis_desktop.lock"
-        original_handle = app_module._lock_file_handle
+        original_handle = lock_module._lock_file_handle
 
         try:
-            with patch("desktop_app.app.get_lock_file_path", return_value=lock_file):
-                result = app_module.acquire_single_instance_lock()
+            with patch("desktop_app.instance_lock.get_lock_file_path", return_value=lock_file):
+                result = lock_module.acquire_single_instance_lock()
 
             assert result is True
             # PID should be readable from a separate handle because the lock
@@ -1329,25 +1331,25 @@ class TestSingleInstanceLock:
             )
         finally:
             # Release lock so the file handle is closed
-            if app_module._lock_file_handle and app_module._lock_file_handle is not original_handle:
+            if lock_module._lock_file_handle and lock_module._lock_file_handle is not original_handle:
                 try:
-                    app_module._lock_file_handle.close()
+                    lock_module._lock_file_handle.close()
                 except Exception:
                     pass
-                app_module._lock_file_handle = original_handle
+                lock_module._lock_file_handle = original_handle
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific lock test")
     def test_lock_blocks_second_process_and_pid_readable(self, tmp_path):
         """On Windows, the lock must block a second process while keeping the PID readable."""
-        import desktop_app.app as app_module
+        import desktop_app.instance_lock as lock_module
         import subprocess
 
         lock_file = tmp_path / "jarvis_desktop.lock"
-        original_handle = app_module._lock_file_handle
+        original_handle = lock_module._lock_file_handle
 
         try:
-            with patch("desktop_app.app.get_lock_file_path", return_value=lock_file):
-                result = app_module.acquire_single_instance_lock()
+            with patch("desktop_app.instance_lock.get_lock_file_path", return_value=lock_file):
+                result = lock_module.acquire_single_instance_lock()
             assert result is True
 
             # Child process: try to acquire the same lock and read the PID
@@ -1381,12 +1383,12 @@ except Exception as e:
             assert pid_line, f"Child should have read the PID, got: {lines}"
             assert pid_line[0] == f"PID_READ={os.getpid()}"
         finally:
-            if app_module._lock_file_handle and app_module._lock_file_handle is not original_handle:
+            if lock_module._lock_file_handle and lock_module._lock_file_handle is not original_handle:
                 try:
-                    app_module._lock_file_handle.close()
+                    lock_module._lock_file_handle.close()
                 except Exception:
                     pass
-                app_module._lock_file_handle = original_handle
+                lock_module._lock_file_handle = original_handle
 
 
 class TestCudaRecoveryAction:
@@ -2065,7 +2067,7 @@ class TestStartupWizardProviderSwitch:
     ):
         import desktop_app.app as app_mod
         import desktop_app.setup_wizard as wiz
-        import desktop_app.splash_screen as splash_mod
+        import desktop_app.startup_card as card_mod
         import desktop_app.updater as updater
         import jarvis.config as config_mod
         import time
@@ -2093,19 +2095,15 @@ class TestStartupWizardProviderSwitch:
             state["provider"] = "openai_compatible"
             return True
 
-        class FakeSplash:
-            def show(self): pass
-            def hide(self): pass
-            def isVisible(self): return True
-            def set_status(self, _text): pass
-            def close_splash(self): events.append("close_splash")
+        from startup_fakes import Card as FakeCard
 
-        class FakeTray:
-            def __init__(self, ollama_runtime_ownership=None):
+        class FakeTray(startup_fakes.Tray):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
                 events.append("tray_created")
-                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
 
-            def start_daemon(self):
+            def start_daemon(self, early_daemon=None):
+                super().start_daemon(early_daemon)
                 events.append("start_daemon")
 
             def show_launch_windows(self):
@@ -2113,7 +2111,7 @@ class TestStartupWizardProviderSwitch:
 
             def run(self):
                 events.append("run")
-                return 0
+                return super().run()
 
         class FakeProcess:
             pid = 99999
@@ -2133,7 +2131,7 @@ class TestStartupWizardProviderSwitch:
         monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
         monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
         monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
-        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(card_mod, "StartupCard", FakeCard)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
         monkeypatch.setattr(wiz, "check_ollama_cli", lambda: (True, "ollama"))
         monkeypatch.setattr(wiz, "check_ollama_server", lambda **_: (False, None))
@@ -2161,7 +2159,7 @@ class TestStartupWizardProviderSwitch:
     ):
         import desktop_app.app as app_mod
         import desktop_app.setup_wizard as wiz
-        import desktop_app.splash_screen as splash_mod
+        import desktop_app.startup_card as card_mod
         import desktop_app.updater as updater
         import jarvis.config as config_mod
 
@@ -2188,23 +2186,17 @@ class TestStartupWizardProviderSwitch:
             state["provider"] = "openai_compatible"
             return True
 
-        class FakeSplash:
-            def show(self): pass
-            def hide(self): pass
-            def isVisible(self): return True
-            def set_status(self, _text): pass
-            def close_splash(self): events.append("close_splash")
+        from startup_fakes import Card as FakeCard
 
-        class FakeTray:
-            def __init__(self, ollama_runtime_ownership=None):
+        class FakeTray(startup_fakes.Tray):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
                 events.append("tray_created")
-                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
 
-            def start_daemon(self):
+            def start_daemon(self, early_daemon=None):
+                super().start_daemon(early_daemon)
                 events.append("start_daemon")
 
-            def show_launch_windows(self): pass
-            def run(self): return 0
 
         monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
         monkeypatch.setattr(app_mod, "acquire_single_instance_lock", lambda: True)
@@ -2215,7 +2207,7 @@ class TestStartupWizardProviderSwitch:
         monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
         monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
         monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
-        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(card_mod, "StartupCard", FakeCard)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
         monkeypatch.setattr(wiz, "check_ollama_server", lambda **_: (True, "0.5.0"))
         monkeypatch.setattr(wiz, "get_required_models", lambda: ["gemma4:e2b"])
@@ -2241,27 +2233,19 @@ class TestStartupVramCheck:
     def test_vram_check_uses_provider_cfg_ollama_chat_model_fallback(self, qapp, monkeypatch):
         import desktop_app.app as app_mod
         import desktop_app.setup_wizard as wiz
-        import desktop_app.splash_screen as splash_mod
+        import desktop_app.startup_card as card_mod
         import desktop_app.updater as updater
         import jarvis.config as config_mod
         import jarvis.utils.vram as vram_mod
 
         seen = []
 
-        class FakeSplash:
-            def show(self): pass
-            def hide(self): pass
-            def isVisible(self): return True
-            def set_status(self, _text): pass
-            def close_splash(self): pass
+        from startup_fakes import Card as FakeCard
 
-        class FakeTray:
-            def __init__(self, ollama_runtime_ownership=None):
-                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
+        class FakeTray(startup_fakes.Tray):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
 
-            def start_daemon(self): pass
-            def show_launch_windows(self): pass
-            def run(self): return 0
 
         monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
         monkeypatch.setattr(app_mod, "acquire_single_instance_lock", lambda: True)
@@ -2272,7 +2256,7 @@ class TestStartupVramCheck:
         monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
         monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
         monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
-        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(card_mod, "StartupCard", FakeCard)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
         monkeypatch.setattr(wiz, "check_ollama_server", lambda **_: (True, "0.5.0"))
         monkeypatch.setattr(wiz, "get_required_models", lambda: ["qwen3.5:27b"])
@@ -2367,7 +2351,7 @@ class TestSplashChecksOffGuiThread:
         import time
         import desktop_app.app as app_mod
         import desktop_app.setup_wizard as wiz
-        import desktop_app.splash_screen as splash_mod
+        import desktop_app.startup_card as card_mod
         import desktop_app.updater as updater
         import jarvis.config as config_mod
 
@@ -2384,20 +2368,12 @@ class TestSplashChecksOffGuiThread:
             threads["models"].append(threading.current_thread().name)
             return ["gemma4:e2b"]
 
-        class FakeSplash:
-            def show(self): pass
-            def hide(self): pass
-            def isVisible(self): return True
-            def set_status(self, _text): pass
-            def close_splash(self): pass
+        from startup_fakes import Card as FakeCard
 
-        class FakeTray:
-            def __init__(self, ollama_runtime_ownership=None):
-                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
+        class FakeTray(startup_fakes.Tray):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
 
-            def start_daemon(self): pass
-            def show_launch_windows(self): pass
-            def run(self): return 0
 
         class FakeProcess:
             pid = 99999
@@ -2413,7 +2389,7 @@ class TestSplashChecksOffGuiThread:
         monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
         monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
         monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
-        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(card_mod, "StartupCard", FakeCard)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
         monkeypatch.setattr(wiz, "check_ollama_cli", lambda: (True, "ollama"))
         monkeypatch.setattr(wiz, "check_ollama_server", fake_server)

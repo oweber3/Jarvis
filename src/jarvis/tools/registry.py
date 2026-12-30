@@ -293,18 +293,22 @@ def initialize_mcp_tools(mcps_config: Dict[str, Any], verbose: bool = True) -> T
 def start_mcp_discovery(
     mcps_config: Dict[str, Any],
     on_done: Optional[Callable[[Dict[str, "ToolSpec"], Dict[str, str]], None]] = None,
+    *,
+    microphone_open: bool = False,
 ) -> threading.Thread:
     """Fill the MCP tools cache on a background thread so start-up goes on meanwhile.
 
     Readers of the cache wait until discovery has finished; ``on_done`` receives the
-    tools and per-server errors first. The client module is imported here, on the
-    caller's thread, so its DLL loads never race the speech models' on the Windows
-    loader lock.
+    tools and per-server errors first. Importing the client module takes about
+    half a second, so that happens on the thread too once the microphone is open. Before
+    that it stays on the caller's thread: its DLL loads must not race the listener's
+    microphone check on the Windows loader lock.
     """
-    try:
-        _mcp_client_class()
-    except Exception:
-        pass  # discovery reports the missing client as an error
+    if not microphone_open:
+        try:
+            _mcp_client_class()
+        except Exception:
+            pass  # discovery reports the missing client as an error
     _mcp_discovery_done.clear()
 
     def _discover() -> None:

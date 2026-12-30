@@ -39,6 +39,7 @@ if sys.platform == 'win32' and not getattr(sys, 'frozen', False):
 
 from typing import Iterable, Optional
 
+from . import head_start
 from .config import load_settings
 from .memory.db import Database
 from .memory.conversation import DialogueMemory, update_diary_from_dialogue_memory
@@ -1610,7 +1611,8 @@ def main(smoke_test: bool = False) -> None:
     if mcps:
         print(f"📡 Discovering MCP tools from {len(mcps)} server(s) in the background...", flush=True)
         mcp_discovery = start_mcp_discovery(
-            mcps, on_done=lambda tools, errors: _report_mcp_discovery(mcps, tools, errors))
+            mcps, on_done=lambda tools, errors: _report_mcp_discovery(mcps, tools, errors),
+            microphone_open=head_start.microphone_open())
     else:
         print("📡 No MCP servers configured", flush=True)
 

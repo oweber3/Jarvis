@@ -1369,8 +1369,8 @@ def window_heading(title: str, subtitle: str = ""):
     subtitle_label = QLabel(subtitle)
     subtitle_label.setObjectName("subtitle")
     subtitle_label.setWordWrap(True)
+    layout.addWidget(subtitle_label)  # before it is shown: a label without a parent is a window of its own
     subtitle_label.setVisible(bool(subtitle))
-    layout.addWidget(subtitle_label)
     return widget, title_label, subtitle_label
 
 

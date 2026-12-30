@@ -96,3 +96,19 @@ def test_a_failed_discovery_reports_the_error_and_releases_readers(monkeypatch, 
     started = time.monotonic()
     assert registry.get_cached_mcp_tools() == {}
     assert time.monotonic() - started < 0.5
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("microphone_open", [False, True])
+def test_the_client_is_only_imported_beside_start_up_once_the_microphone_is_open(
+        monkeypatch, fresh_cache, microphone_open):
+    importers = []
+
+    def client_class():
+        importers.append(threading.current_thread())
+        raise ImportError("no client")
+
+    monkeypatch.setattr(registry, "_mcp_client_class", client_class)
+    thread = registry.start_mcp_discovery({"web": {"command": "fake"}}, microphone_open=microphone_open)
+    thread.join(5)
+    assert (threading.main_thread() in importers) is not microphone_open

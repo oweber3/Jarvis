@@ -51,14 +51,15 @@ def _is_input_format_error(exc):
 
 
 def open_input_stream(sounddevice, sample_rate, frame_ms, device_kwargs, *,
-                      callback=None, serialise=True, log_category='voice', fallback_rate=None):
-    """Try bounded channel/rate formats on one selected input device."""
+                      callback=None, serialise=True, log_category='voice', fallback_rate=None, raw=False):
+    """Try bounded channel/rate formats on one selected input device. ``raw`` hands the callback bytes, not arrays."""
+    stream_class = sounddevice.RawInputStream if raw else sounddevice.InputStream
     candidates = [(sample_rate, 1)]
     first_error = None
     for rate, channels in candidates:
         try:
             with portaudio_lock if serialise else nullcontext():
-                stream = sounddevice.InputStream(
+                stream = stream_class(
                     samplerate=rate, channels=channels, dtype='float32',
                     blocksize=max(1, int(rate * frame_ms / 1000)),
                     callback=callback, **device_kwargs,

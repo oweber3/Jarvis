@@ -14,9 +14,12 @@ The desktop app is a **separate package** from the core `jarvis` module. It depe
 
 ```
 src/desktop_app/
-├── __init__.py          # Package exports, main() entry point
+├── __init__.py          # main() entry point; loads nothing else
+├── launcher.py          # Before the windows load: lock, voice engine, start-up card
+├── instance_lock.py     # Single-instance lock
+├── daemon_process.py    # Daemon subprocess: start, buffered output, ownership record, orphan clean-up
 ├── app.py               # JarvisSystemTray, windows, startup flow
-├── splash_screen.py     # Startup splash (hosts the live orb)
+├── startup_card.py      # Start-up card above the taskbar
 ├── setup_wizard.py      # First-run setup wizard
 ├── settings_window.py   # Auto-generated settings UI from config metadata
 ├── face_widget.py       # Face window + file-backed daemon state channel
@@ -54,18 +57,32 @@ flowchart TD
     B2 -->|User: Kill Existing| B3[Terminate Old Instance and Its Helper Processes]
     B3 --> B4[Retry Lock]
     B4 -->|Failed| Z
-    B -->|OK| N0[Mark a New Install]
-    B4 -->|OK| N0
-    N0 --> T{Mac app translocated?}
-    T -->|Yes| T2[Show Move to Applications Warning]
-    T2 -->|User: Quit| Z
-    T2 -->|User: Continue Anyway| C
-    T -->|No| C[Show Splash Screen]
-    C --> D{Something required missing?}
-    D -->|Yes| E[Show Setup Wizard]
+    B4 -->|OK| Q
+    B -->|OK| Q{First-time setup pending or a new install?}
+    Q -->|No| V[Open the microphone and start the voice engine]
+    V --> C1[Show the start-up card]
+    C1 --> M[Load the windows and initialise the tray]
+    M --> O[Card says it is listening, then the orb appears]
+    O --> P[Qt event loop]
+    P --> R[Requirement checks, while Jarvis listens]
+    R -->|Something missing| R2[Stop Jarvis, show Setup Wizard once]
+    R2 -->|Accepted| R3[Start Jarvis again]
+    R2 -->|Cancelled| Z
+    Q -->|Yes| C2[Show the start-up card]
+    C2 --> R4[Requirement checks and first-time setup]
+    R4 -->|Cancelled with something missing| Z
+    R4 -->|Ready| M2[Initialise the tray and start the voice engine]
+    M2 --> P2[Qt event loop]
+```
+
+The requirement checks are the same in both orders:
+
+```mermaid
+flowchart TD
+    D{Something required missing?} -->|Yes| E[Show Setup Wizard]
     D -->|No| PR{Ollama in use?}
     E -->|Accepted, or first-time setup left with nothing missing| PR
-    E -->|Cancelled| Z
+    E -->|Cancelled| Z[Stop here]
     PR -->|No, OpenAI-compatible| FS
     PR -->|Yes| F{Ollama Running?}
     F -->|No| G[Auto-Start Ollama]
@@ -73,37 +90,35 @@ flowchart TD
     H --> I{Started?}
     I -->|No, Timeout| W[Show Setup Wizard]
     W -->|Accepted| K[Check Model Support]
-    W -->|Cancelled| Z[Exit]
-    I -->|Yes| K[Check Model Support]
+    W -->|Cancelled| Z
+    I -->|Yes| K
     F -->|Yes| K
     K -->|Unsupported| L[Show Warning Dialog]
     K -->|OK| FS{First-time setup pending and no wizard shown yet?}
     L -->|Continue Anyway, or Setup Wizard accepted or cancelled| FS
     FS -->|Yes| FW[Show Setup Wizard]
-    FS -->|No| M[Initialize Tray]
-    FW -->|Accepted or cancelled| M
-    M --> N[Start Daemon Thread]
-    N --> O[Close Splash]
-    O --> P[Enter Qt Event Loop]
+    FS -->|No| Y[Done]
+    FW -->|Accepted or cancelled| Y
 ```
 
 ### Key Startup Features
 
 0. **First-time setup and one wizard per launch**: `_mark_new_install()` runs before anything creates files, and `_LaunchSetup` opens the wizard at most once per launch. After one has been shown, a server that will not start, missing models and an unsupported model are reported on the console and start-up continues, and the unreachable-server warning offers no wizard. When the wizard is open only because first-time setup is pending, leaving it starts Jarvis. Full rules: `setup_wizard.spec.md`.
-1. **Splash Screen**: Shows immediately to provide visual feedback while loading. It stays hidden throughout the unreachable-server warning, the unsupported-model warning (`_warn_if_unsupported_model`) and any setup wizard opened from either, then resumes when startup continues. Both warnings are advice: startup always continues to the tray, whether the wizard is accepted or cancelled.
+1. **Hearing comes first.** An installed Jarvis opens the microphone before anything slow happens, so speech from about the first half second after the launch is heard and answered as soon as speech recognition has loaded (`listening/listening.spec.md`, Head start). In a source run `launcher.py` takes the lock, stops a recorded orphan and starts the daemon before it imports Qt or the windows. `DaemonOutput` reads the daemon's output from the start and keeps it until the tray takes the process over; a daemon nobody takes over is stopped. The bundled app runs the daemon in its own process, so it shows the card, opens the microphone on a worker thread and then builds the tray. A new install, or one whose first-time setup is pending, starts no voice engine before setup.
+1a. **Checks run beside a listening Jarvis** (`_StartupChecks`, `_check_while_running`). Their notes go to the output and the log window. A wizard they open stops Jarvis first and starts him again afterwards. Cancelling a required wizard quits. Quitting ends the checks: nothing is started or opened after it. A check that fails leaves Jarvis running. The card stays hidden throughout the unreachable-server warning, the unsupported-model warning (`_warn_if_unsupported_model`) and any wizard opened from either. Both warnings are advice: Jarvis carries on whether the wizard is accepted or cancelled.
 2. **Provider-aware Ollama gating** (`_ollama_runtime_flags` in `app.py`): The Ollama server-start and model-verification steps run only when a local provider actually uses Ollama. A pure OpenAI-compatible setup (chat and embeddings both remote) skips them entirely. `get_required_models()` is provider-aware, so model verification pulls exactly the models that run locally: chat + intent-judge when chat is on Ollama, and the embedding model when embeddings are on Ollama. When chat is on Ollama, a missing model opens the setup wizard (unless one has been shown this launch); when only embeddings are local (remote chat), a missing embedding model surfaces a clear non-blocking instruction (memory search falls back to keyword matching until it is pulled). The unsupported-chat-model check runs only on the Ollama chat path. `should_show_setup_wizard()` returns False for an OpenAI-compatible chat provider.
 3. **Ollama Auto-Start**: When Ollama is in use and not running, automatically starts it (up to 15s wait). If the wait times out, the setup wizard opens (unless one has been shown this launch) so the user can diagnose connectivity; cancelling the wizard exits the app. The desktop app records ownership only for an Ollama runtime it launches in this session. On app exit, it stops that owned runtime (on Windows the whole process tree, so Ollama's `llama-server.exe` model runners do not outlive the server) and leaves any pre-existing user-managed Ollama process running.
 3a. **OpenAI-compatible reachability check** (`_check_openai_compat_reachable` in `app.py`): Jarvis cannot start a third-party server the way it starts Ollama, so on a pure OpenAI-compatible setup it checks the server answers `GET /v1/models` and, if not, shows a one-off warning naming the address (never the API key) and pointing to Settings, then continues. The user only otherwise discovers a down server when their first request fails.
 4. **Single Instance Lock**: Prevents multiple copies from running simultaneously. If another instance is detected, shows a dialog offering to close the existing instance and start fresh. Closing it (`kill_existing_instance`) ends it at once, so its own clean-up never runs: the helper processes among its descendants (the daemon subprocess, the memory viewer server, an Ollama it launched and that Ollama's model runners, the Codex and Claude CLIs, MCP servers; recognised by executable name) are stopped with it. Apps it opened for the user (Word, a browser, a game) are descendants too but keep running, since they may hold unsaved work; an Ollama the user started, which is not a descendant, and the new instance itself are left alone as well. A helper that cannot be stopped (access denied) is skipped and does not fail the takeover. A deliberate close is not a crash, so the old session's crash marker is removed and the next start shows no crash dialog.
 5. **Crash Detection**: Detects previous crashes and offers to submit bug reports
-6. **Launch location check (macOS)** (`confirm_launch_location` in `app.py`): a bundled Mac app opened outside Applications runs from a randomised read-only App Translocation copy, where it cannot install updates and has proven unstable. On every launch from such a copy, before the splash screen and any setup wizard, a warning asks the user to quit and move Jarvis.app into Applications. Quit is the default and closing the warning counts as Quit; Continue Anyway starts normally. The check never appears on other platforms, in source runs, or when the app runs from its real location. It runs on every launch, not only in the setup wizard, because the wizard opens only when setup needs attention
+6. **Launch location check (macOS)** (`confirm_launch_location` in `app.py`): a bundled Mac app opened outside Applications runs from a randomised read-only App Translocation copy, where it cannot install updates and has proven unstable. On every launch from such a copy, before any setup wizard, a warning asks the user to quit and move Jarvis.app into Applications. Quit is the default and closing the warning counts as Quit; Continue Anyway starts normally. The check never appears on other platforms, in source runs, or when the app runs from its real location. It runs on every launch, not only in the setup wizard, because the wizard opens only when setup needs attention
 
 ### CLI Flags
 
 | Flag | Purpose |
 |------|---------|
 | `--check-bundle` | Windows builds run the frozen executable in a fresh working directory with a temporary home. It checks file sizes and reads the bundled JSON, imports the Autopilot, selection editing, listening, Windows and built-in tool modules from a manifest made from the source tree, imports the Autopilot status module, verifies and opens the installed Silero model offline, loads the native hand tracker and renders a sentence with the verified default Piper voice into memory. It starts neither the assistant nor any device stream. A zero exit code and the final `BUNDLE_CHECK_PASSED` line in `bundle-check.log` are both required before packaging. Both development and versioned releases require a successful build. Version calculation is a dry run until the checked artefacts are available. |
-| `--smoke-test` | CI smoke-test mode. Creates a minimal offscreen QApplication, runs the daemon initialisation (`daemon.main(smoke_test=True)`), prints `SMOKE_TEST_PASSED` on success (or the error + traceback on failure), and exits with code 0 or 1. Forces UTF-8 stdout/stderr on every OS (emoji-safe even when the console is an ANSI code page or absent) and Qt's offscreen platform on Linux so the gate never depends on xvfb/xcb. Bypasses the single-instance lock, crash detection, splash screen, setup wizard, Ollama checks, model verification, tray icon, and event loop. Used by the `release-smoke.yml` workflow to verify the bundled binary starts without missing DLLs or broken imports before fast-forwarding `main` to `develop`. |
+| `--smoke-test` | CI smoke-test mode. Creates a minimal offscreen QApplication, runs the daemon initialisation (`daemon.main(smoke_test=True)`), prints `SMOKE_TEST_PASSED` on success (or the error + traceback on failure), and exits with code 0 or 1. Forces UTF-8 stdout/stderr on every OS (emoji-safe even when the console is an ANSI code page or absent) and Qt's offscreen platform on Linux so the gate never depends on xvfb/xcb. Bypasses the single-instance lock, crash detection, start-up card, setup wizard, Ollama checks, model verification, tray icon, and event loop. Used by the `release-smoke.yml` workflow to verify the bundled binary starts without missing DLLs or broken imports before fast-forwarding `main` to `develop`. |
 
 ## Main Components
 
@@ -149,9 +164,9 @@ The central controller that manages:
 - Missing optional location support is reported once at startup with a pointer to Setup, without printing the full installation guide.
 - Missing optional location support is a warning, rendered in yellow because it degrades available functionality.
 
-The floating orb restores its visibility at launch and is visible by default. Logs open at launch only with `open_logs_on_startup` (default false, Settings > General > Open Logs at Start-up). The desktop buffers splash and setup output for the local log viewer and excludes those lines from issue reports. The viewer collects daemon output while hidden. Help > Logs or a notification click opens it on request. Starting or stopping the assistant leaves both windows' visibility alone, including during diary updates.
+The floating orb restores its visibility at launch and is visible by default. Logs open at launch only with `open_logs_on_startup` (default false, Settings > General > Open Logs at Start-up). The desktop buffers start-up and setup output for the local log viewer and excludes those lines from issue reports. The viewer collects daemon output while hidden. Help > Logs or a notification click opens it on request. Starting or stopping the assistant leaves both windows' visibility alone, including during diary updates.
 
-**Ready to listen**. On every start the web chat follows the daemon process, while the orb keeps its start-up pulse until the current listener reports `LISTENER_READY`. The first such event releases the pulse and cues the visible orb's bloom. On Windows it also plays a soft two-note chime, even with the orb hidden, unless `ready_sound_enabled` is off. The desktop reads the switch at readiness. A background thread generates the 560 ms WAV in memory and plays it locally. Missing audio output leaves start-up unaffected. It peaks near -18 dBFS, so it is heard on laptop speakers without being loud. The chime contains no speech or wake word, so a microphone that picks it up starts nothing, and listening does not pause for it. The listener's echo tracking applies to spoken replies.
+**Ready to listen**. On every start the web chat follows the daemon process, while the start-up card says how far he has got and the orb keeps its start-up pulse until the current listener reports `LISTENER_READY`. The first such event releases the pulse and cues the visible orb's bloom. On Windows it also plays a soft two-note chime, even with the orb hidden, unless `ready_sound_enabled` is off. The desktop reads the switch at readiness. A background thread generates the 560 ms WAV in memory and plays it locally. Missing audio output leaves start-up unaffected. It peaks near -18 dBFS, so it is heard on laptop speakers without being loud. The chime contains no speech or wake word, so a microphone that picks it up starts nothing, and listening does not pause for it. The listener's echo tracking applies to spoken replies.
 
 Both bundled and subprocess modes ignore events from an old daemon or during a stop. `MICROPHONE_UNAVAILABLE`, `SPEECH_UNAVAILABLE` and `LISTENER_EXITED` put the orb in error. A later `LISTENER_READY` from the same daemon, such as when a lost microphone returns, clears the error without a bloom or chime. A crash shows error and a requested stop shows muted. Each ends any pending ready cue, and only a fresh start arms it again.
 
@@ -175,7 +190,7 @@ The Inno Setup script also runs a `VerifyCudaInstall` hook after the CUDA downlo
 
 ### LogViewerWindow Features
 
-- Splash and setup output followed by real-time daemon logs, collected whether the window is visible or hidden
+- Start-up and setup output followed by real-time daemon logs, collected whether the window is visible or hidden
 - Monospace font for readability (JetBrains Mono on macOS, Consolas elsewhere)
 - **Report Issue button**: Opens GitHub issue with:
   - Pre-filled bug report template
@@ -206,12 +221,21 @@ Who registers the presenter depends on where the daemon runs:
 - A daemon model download shows one start notice per model group when the log's existing byte progress indicates at least 50 MB or stays active for five seconds. The groups are Whisper and Chatterbox during model preparation, plus Piper and Kokoro. A successful completion milestone gives one ready notice if a start notice was shown. Progress updates and download failures for optional voices do not give separate notices.
 - Setup Wizard downloads, Settings voice previews, launch-blocking dialogs before the tray exists and updates have their own feedback. Daemon notifications are discarded when their source is replaced or a stop is requested.
 
-### Splash Screen
+### Start-up card
 
-Animated loading screen shown during startup with:
+`StartupCard` is a small notice at the bottom right of the main screen, above the taskbar. It says in words how far Jarvis has got:
 
-- The live orb in its starting-up state, with progress available to assistive technology
-- Transparent, wordless, frameless, centred, always on top and transparent to input
+| Stage | Title | When |
+|-------|-------|------|
+| `starting` | Starting Jarvis | from the launch |
+| `hearing` | Go ahead, I'm listening | the microphone delivered its first sound (`LISTENER_HEARING`); names the wake word in use |
+| `ready` | Jarvis is ready | `LISTENER_READY`; stays 1.8 s and fades |
+| `problem` | what went wrong, and where the logs are | the microphone, speech recognition or daemon failed; stays 12 s |
+
+- The bar only moves forward, closes in on the next stage and is full only when Jarvis is ready. After 12 s in one stage the title says that he is still getting ready.
+- It never takes the focus, a click dismisses it for good, and stopping Jarvis closes it. With Windows animations off it does not fade and moves twice a second.
+- Until the tray exists it follows the milestones `DaemonOutput` has seen; afterwards the tray passes events on. The windows are imported on another thread, so the card stays alive meanwhile.
+- The orb appears only in its own place, never in the middle of the screen. Its first frame can hold the GUI thread for most of a second, so it is shown once the card says that Jarvis hears, or after 1.5 s. A card in the orb's way moves to its left.
 
 ## Daemon Integration
 
@@ -312,7 +336,7 @@ The desktop applies appearance and the gesture pointer ring immediately. Activit
 
 ## Theme System
 
-The desktop has one appearance, stored in `appearance`: Dark (default), Light or Match system. An unknown system preference uses dark. The desktop loads the saved choice before the splash screen, watches the file and its directory for atomic replacements, and listens for system colour changes. Open windows repaint in place, including the coloured text in Logs, the splash, wizard, prompts and the memory viewer's graph. The memory page embeds both palettes, reads only this preference through its guarded local endpoint while visible, and also accepts updates from the embedded view.
+The desktop has one appearance, stored in `appearance`: Dark (default), Light or Match system. An unknown system preference uses dark. The desktop loads the saved choice before the start-up card, watches the file and its directory for atomic replacements, and listens for system colour changes. Open windows repaint in place, including the coloured text in Logs, the start-up card, wizard, prompts and the memory viewer's graph. The memory page embeds both palettes, reads only this preference through its guarded local endpoint while visible, and also accepts updates from the embedded view.
 
 `themes.py` defines neutral surfaces, text, dividers, control outlines, focus and status colours. Text has at least 4.5:1 contrast against its surface and control boundaries at least 3:1. Windows use `window_heading` for a plain title and optional subtitle, and name widget roles with `set_role` and `set_state`. Qt menus, submenus, drop-down lists and tooltips use the same neutral surface, fine border and selection highlight. Rounded corners have a transparent backing. All four corners of each tray menu and submenu stay clear of the Windows 11 style's drop shadow in Light and Dark. Existing menu icons follow the appearance, including the green, amber and grey status dot. macOS uses native tray menus with template images for ordinary actions. The orb and pointer ring use their own `ORB_VARIANTS`, independent of the desktop appearance.
 

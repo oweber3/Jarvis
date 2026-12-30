@@ -82,7 +82,7 @@ class TestEveryWindowUsesThePalette:
         if name in ("tray-menu", "reply-mode-menu"):
             pytest.skip("Menus have dedicated popup tests")
         image = ui_windows.render(widget)
-        if name in ("face", "splash"):
+        if name == "face" or name.startswith("startup-card"):
             assert image.pixelColor(0, 0).alpha() == 0
             return
         counts = _surface_names(image)
@@ -153,24 +153,6 @@ class TestControlsUseThePalette:
         finally:
             menu.close()
             themes.set_appearance("dark")
-
-
-@pytest.mark.unit
-class TestSplashReusesTheOrb:
-    def test_splash_uses_the_selected_colour(self, qapp, ui_windows):
-        from desktop_app.orb_widget import orb_colour
-        from jarvis.config import update_config_values
-        assert update_config_values({"orb_colour": "emerald"})
-        orb_colour().reload()
-        try:
-            splash = ui_windows.build("splash")
-            image = ui_windows.render(splash)
-            pixel = image.pixelColor(image.width() // 2, image.height() // 2)
-            assert pixel.green() > pixel.blue() > pixel.red()
-            splash.close()
-        finally:
-            update_config_values({"orb_colour": "blue"})
-            orb_colour().reload()
 
 
 @pytest.mark.unit

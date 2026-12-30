@@ -1,6 +1,6 @@
 # Floating voice orb
 
-The desktop face (`face_widget.FaceWindow`) and startup splash (`splash_screen.SplashScreen`) host one `OrbWidget` each. Their shared `OrbWindow` is a frameless transparent tool window. The light floats directly over the desktop. There is no panel, text, badge, logo or particle layer. The state is in the tooltip and accessible name. The splash exposes progress through its accessible description. The Autopilot overlay also hosts one, driven by the session's phase (see `autopilot_overlay.spec.md`).
+The desktop face (`face_widget.FaceWindow`) hosts one `OrbWidget`. Its `OrbWindow` is a frameless transparent tool window. The light floats directly over the desktop. There is no panel, text, badge, logo or particle layer. The state is in the tooltip and accessible name. The Autopilot overlay also hosts one, driven by the session's phase (see `autopilot_overlay.spec.md`).
 
 The floating orb is the one signal that Jarvis has heard their name. Nothing else on screen lights up.
 
@@ -30,7 +30,7 @@ Entering listening, thinking, speaking or dictating from a resting state gives o
 
 ### The floating orb's wake
 
-A host that leaves room round the light turns on `OrbWidget.swells`; the floating face does. The splash and the Autopilot orb do not: they keep their size and show no glow round them.
+A host that leaves room round the light turns on `OrbWidget.swells`; the floating face does. The Autopilot orb does not: it keeps its size and shows no glow round it.
 
 - **Wake pop.** Only the change from a resting state to listening, or straight to thinking when an instant command is understood at once: the light swells past the size it is going to and settles within 500 ms, and the glow round it blooms outwards and eases back within 650 ms. Frames come every 16 ms while this runs. It happens once per wake, never between active states, and a hidden orb never replays it.
 - **Held size.** 1.07 times the resting size while listening or dictating. It returns to the resting size as it settles. The resting circle's diameter is the same as without the room round it.
@@ -45,7 +45,7 @@ On the first listener-ready event of a start, the visible face gives one second 
 - `orb_renderer.py` uses a private OpenGL 4.1 core context and a reusable offscreen framebuffer at device pixel resolution. The WebGL source-alpha blend and straight-alpha readback produce a transparent Qt image for the ordinary widget painter. Hiding releases the GPU resources.
 - A missing or lost context, shader failure or invalid frame switches that widget to the NumPy port of the same shader. It evaluates at most 64 pixels per side and Qt scales the result smoothly. No display server or graphics context is required for this path.
 - A precise timer runs at 33 ms when active, 16 ms during a wake pop and 125 ms when idle. An idle light stays at 33 ms until it has settled. A state signal is painted at once and changes the frame rate without waiting for the idle poll. The timer stops when hidden, offline, muted or using reduced motion. On show, system animation preferences are read on Windows and macOS when available. Reduced motion paints a still frame for each state and colour.
-- `orb_colour` shares a single choice across the face, splash and pointer ring. Settings > General > Orb colour and the orb menu both write `orb_colour`. The choices are blue (default), grey, violet and emerald. Saving applies immediately. `themes.ORB_VARIANTS` holds the three colours for each variant, independent of the window theme and icon palette. `state_colours` draws the pointer ring tones from these colours.
+- `orb_colour` shares a single choice across the face and pointer ring. Settings > General > Orb colour and the orb menu both write `orb_colour`. The choices are blue (default), grey, violet and emerald. Saving applies immediately. `themes.ORB_VARIANTS` holds the three colours for each variant, independent of the window theme and icon palette. `state_colours` draws the pointer ring tones from these colours.
 
 ## Window and controls
 
@@ -55,7 +55,7 @@ On the first listener-ready event of a start, the visible face gives one second 
 - The tool does not take focus on show. Windows also sets the non-activating style and uses the layered window's transparent input corners. macOS keeps the tool visible when another app is active.
 - **A hidden orb answers its name.** While the user has the orb hidden, a change from idle to listening, or straight to thinking, brings it up. Only spoken requests set those states, popping as it appears. It stays through listening, thinking, speaking and follow-ups, and hides again when the state leaves those (dictation, idle, muted, asleep), when the daemon fails or stops, or after 120 s without a state change. This showing is never saved: `orb-window.json` keeps saying hidden. Showing or hiding the orb on purpose meanwhile is the user's choice and wins. Dictation and typed or phone requests never bring it up, and it stays away when a full-screen app covers its screen (`win32_overlay.fullscreen_covers`). The tray's Show or Hide label follows what is on screen. It takes the Always on Top setting as it is.
 - `orb-window.json` beside the config is per-machine. It remembers explicit visibility, topmost choice, logical size, monitor and relative position within the available movement range. Application shutdown leaves the visibility choice alone. Placement is checked against the available screen area at launch, on show, after moving or resizing and when displays or scaling change. A missing display falls back to the primary. With no valid placement the orb starts near the right edge, vertically centred. Window placement is never logged or shared.
-- The splash is centred, transparent to input and uses the starting-up state. It closes when the tray starts. Starting or stopping the daemon never changes the user's window visibility choice.
+- Starting or stopping the daemon never changes the user's window visibility choice.
 
 ## Audio level wiring
 

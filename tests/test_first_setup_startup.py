@@ -1,6 +1,6 @@
 """When setup opens at launch: a new install, a missing requirement, and never twice.
 
-``main()`` runs for real with the machine, the splash, the tray and the wizard window faked.
+``main()`` runs for real with the machine, the start-up card, the tray and the wizard window faked.
 See ``desktop_app/desktop_app.spec.md``.
 """
 
@@ -11,8 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
+import startup_fakes
+
 from desktop_app import app as app_mod
-from desktop_app import setup_wizard, splash_screen, updater
+from desktop_app import setup_wizard, startup_card, updater
 from jarvis import config
 
 
@@ -74,7 +76,7 @@ class TestNewInstall:
 def launch(qapp, monkeypatch, database):
     """Run ``main()`` against a described machine and report what happened."""
     state = SimpleNamespace(
-        provider="ollama", missing=False, server=True, wizard=[], dialogs=[], started=False,
+        provider="ollama", missing=False, server=True, wizard=[], dialogs=[], started=False, starts=0,
         accept=False, during=None, unsupported=None,
     )
 
@@ -93,23 +95,19 @@ def launch(qapp, monkeypatch, database):
             setup_wizard.finish_first_setup()
         return state.accept
 
-    class Splash:
-        def show(self): pass
-        def hide(self): pass
-        def isVisible(self): return True
-        def setVisible(self, _visible): pass
-        def set_status(self, _text): pass
-        def close_splash(self): pass
+    class Tray(startup_fakes.Tray):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            state.tray = self
 
-    class Tray:
-        def __init__(self, ollama_runtime_ownership=None):
-            self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
-
-        def start_daemon(self):
+        def start_daemon(self, early_daemon=None):
+            super().start_daemon(early_daemon)
             state.started = True
+            state.starts += 1
 
-        def show_launch_windows(self): pass
-        def run(self): return 0
+        def stop_daemon(self):
+            super().stop_daemon()
+            state.started = False
 
     clock = [0.0]
 
@@ -131,7 +129,7 @@ def launch(qapp, monkeypatch, database):
         (app_mod, "_run_setup_wizard", run_wizard),
         (app_mod.subprocess, "Popen", lambda *_a, **_k: SimpleNamespace(pid=1, returncode=None, poll=lambda: None)),
         (updater, "reconcile_pending_update", lambda: None),
-        (splash_screen, "SplashScreen", Splash),
+        (startup_card, "StartupCard", startup_fakes.Card),
         (setup_wizard, "should_show_setup_wizard", needs_setup),
         (setup_wizard, "check_ollama_cli", lambda: (True, "ollama")),
         (setup_wizard, "check_ollama_server", lambda **_k: (True, "1.0") if state.server else (False, None)),
@@ -255,3 +253,61 @@ def test_a_server_that_never_starts_on_a_ready_install_still_exits_when_cancelle
     launch.server = False
     result = launch.run()
     assert result.wizard == [False] and not result.started
+
+
+class TestAnInstalledJarvisStartsFirst:
+    """Everything else Jarvis needs is looked after while he is already listening."""
+
+    @pytest.fixture(autouse=True)
+    def installed(self, launch):
+        saved({})
+
+    def test_he_is_listening_before_anything_is_checked(self, launch, monkeypatch):
+        seen = []
+        ready = setup_wizard.should_show_setup_wizard
+        monkeypatch.setattr(setup_wizard, "should_show_setup_wizard",
+                            lambda *a, **k: seen.append(launch.started) or ready(*a, **k))
+        result = launch.run()
+        assert seen == [True] and result.starts == 1
+
+    def test_he_is_stopped_while_setup_repairs_something_and_then_comes_back(self, launch):
+        launch.missing = True
+        launch.accept = True
+        during = []
+        launch.during = lambda: during.append(launch.started) or setattr(launch, "missing", False)
+        result = launch.run()
+        assert during == [False] and len(result.wizard) == 1
+        assert result.started and result.starts == 2
+
+    def test_cancelling_a_repair_quits(self, launch):
+        launch.missing = True
+        result = launch.run()
+        assert result.code == 0 and len(result.wizard) == 1 and not result.started
+
+    def test_a_failing_check_does_not_take_him_down(self, launch, monkeypatch):
+        monkeypatch.setattr(app_mod, "_check_ollama_server_async", lambda: 1 / 0)
+        result = launch.run()
+        assert result.started and result.starts == 1
+
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_quitting_during_the_checks_starts_and_opens_nothing(self, launch, monkeypatch, missing):
+        launch.server, launch.missing = False, missing
+        started = []
+        monkeypatch.setattr(app_mod.subprocess, "Popen", lambda *a, **k: started.append(a))
+        needed = app_mod._setup_needed
+
+        def quit_meanwhile(*args, **kwargs):
+            launch.tray.quit_app()
+            return needed(*args, **kwargs)
+
+        monkeypatch.setattr(app_mod, "_setup_needed", quit_meanwhile)
+        result = launch.run()
+        assert result.wizard == [] and started == [] and not result.started
+
+    def test_an_ollama_he_starts_is_his_to_stop(self, launch, monkeypatch):
+        launch.server = False
+        answers = iter([(False, None), (True, "1.0")])
+        monkeypatch.setattr(app_mod, "_check_ollama_server_async", lambda: next(answers))
+        monkeypatch.setattr(app_mod, "_wait_for_ollama_async", lambda *a, **k: (True, "1.0"))
+        launch.run()
+        assert launch.tray._ollama_runtime_ownership.started_by_jarvis

@@ -125,7 +125,7 @@ def test_external_session_and_daemon_exit_follow_the_frame(tray, end, monkeypatc
     elif end == "shutdown":
         tray._close_autopilot_overlay()
     else:
-        monkeypatch.setattr("desktop_app.app._forget_daemon", lambda pid: None)
+        monkeypatch.setattr("desktop_app.app.forget_daemon", lambda pid: None)
         tray.daemon_process = SimpleNamespace(poll=lambda: 1, pid=123)
         tray.update_icon = tray._set_chat_daemon_status = tray._set_face_asleep = MagicMock()
         tray._show_configured_reply_mode = tray.log_signals = MagicMock()

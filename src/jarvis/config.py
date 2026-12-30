@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 from dotenv import load_dotenv
-from filelock import FileLock
 
 from .accounts.clients import BUILT_IN_OAUTH_CLIENTS
 
@@ -1071,7 +1070,9 @@ def appearance_choice(value: Any) -> str:
     return value if value in ("dark", "light", "system") else "dark"
 
 
-def _config_lock(path: Path) -> FileLock:
+def _config_lock(path: Path):
+    from filelock import FileLock  # brings in asyncio, which starting up does not need
+
     # The file being replaced cannot itself carry the lock. The daemon and desktop
     # can run in different processes, and each process also has background writers.
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1603,6 +1604,32 @@ def _check_numbers(merged: Dict[str, Any], defaults: Dict[str, Any]) -> None:
         print(f"⚠️ Invalid number for {key}. Using its default.", flush=True)
 
 
+def _voice_device(value: Any) -> Optional[str]:
+    return None if value in (None, "", "default", "system") else str(value)
+
+
+def configured_microphone() -> tuple[Optional[str], int, int]:
+    """The input device, frame length and sample rate, without the rest of the settings.
+
+    Loading them all resolves stored keys, which takes a quarter of a second the first time.
+    """
+    saved, defaults = read_config_file(), get_default_config()
+
+    def number(key: str) -> int:
+        try:
+            return int(saved.get(key, defaults[key]))
+        except (TypeError, ValueError, OverflowError):
+            return defaults[key]
+
+    return _voice_device(saved.get("voice_device")), number("vad_frame_ms"), number("sample_rate")
+
+
+def configured_web_chat_port() -> int:
+    """The saved chat port, before the daemon reports which one it bound."""
+    default = get_default_config()["web_chat_port"]
+    return _port(read_config_file().get("web_chat_port"), default)
+
+
 def load_settings() -> Settings:
     # Load environment for debug toggles and optional config file path only
     load_dotenv(override=False)
@@ -1723,8 +1750,7 @@ def load_settings() -> Settings:
     if tts_kokoro_device not in ("gpu", "cpu"):
         tts_kokoro_device = "gpu"
 
-    voice_device_val = merged.get("voice_device")
-    voice_device = None if voice_device_val in (None, "", "default", "system") else str(voice_device_val)
+    voice_device = _voice_device(merged.get("voice_device"))
     voice_collect_seconds = float(merged.get("voice_collect_seconds", 1.0))
     voice_max_collect_seconds = float(merged.get("voice_max_collect_seconds", 180.0))
     voice_wake_wait_seconds = float(merged.get("voice_wake_wait_seconds", 4.5))

@@ -45,15 +45,12 @@ from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMainWindow, Q
 from PyQt6.QtGui import QIcon, QAction, QFont, QTextCursor, QTextCharFormat, QColor
 from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QObject, QThread, QUrl
 from desktop_app.qt_worker import KeepAliveWorker
-
-# Global lock file handle (must remain open for the lock to persist)
-_lock_file_handle = None
-# Byte offset used for the lock region — deliberately beyond where PID content
-# lives (bytes 0–~10) so other processes can still read the PID while the lock
-# is held.  Windows msvcrt.locking() creates mandatory locks that block ALL
-# access (including reads from other handles) on the locked bytes, so locking
-# at byte 0 would make the PID unreadable by a second instance.
-_LOCK_OFFSET = 1024
+from desktop_app.launcher import EarlyStart
+from desktop_app.instance_lock import acquire_single_instance_lock, get_existing_instance_pid
+from desktop_app.daemon_process import (
+    DaemonProcess, forget_daemon, is_helper_process, signal_helper, signal_process, start_daemon_process,
+    stop_orphan, wait_for_exit,
+)
 
 # Try to import WebEngine (optional dependency for embedded memory viewer)
 try:
@@ -64,7 +61,7 @@ except ImportError:
     QWebEngineView = None
 
 from jarvis.debug import debug_log
-from jarvis.config import default_config_path, _default_db_path, OFFERED_CHAT_MODELS, get_supported_model_ids
+from jarvis.config import configured_web_chat_port, default_config_path, _default_db_path, OFFERED_CHAT_MODELS, get_supported_model_ids
 from desktop_app.diary_dialog import DiaryUpdateDialog
 from desktop_app.themes import (
     HUD_COLORS, ORB_PALETTE, apply_application_theme, apply_theme, divider, section_label, window_heading, line_icon, line_icon_svg,
@@ -1129,119 +1126,6 @@ def show_unsupported_model_dialog(model_name: str) -> bool:
         return False
 
 
-def get_lock_file_path() -> Path:
-    """Get the path to the single-instance lock file."""
-    if sys.platform == "darwin":
-        lock_dir = Path.home() / "Library" / "Application Support" / "Jarvis"
-    elif sys.platform == "win32":
-        lock_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis"
-    else:
-        lock_dir = Path.home() / ".jarvis"
-
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    return lock_dir / "jarvis_desktop.lock"
-
-
-def get_existing_instance_pid() -> Optional[int]:
-    """Read the PID of the existing Jarvis instance from the lock file."""
-    lock_file = get_lock_file_path()
-    try:
-        if lock_file.exists():
-            content = lock_file.read_text().strip()
-            if content.isdigit():
-                return int(content)
-    except Exception:
-        pass
-    return None
-
-
-# Executables of the helper processes a Jarvis instance runs: the daemon and memory viewer (Python),
-# an Ollama it launched and its model runners, the Codex and Claude CLIs, and MCP servers.
-_HELPER_PROCESS_STEMS = frozenset({
-    "jarvis", "python", "pythonw", "ollama", "ollama app", "llama-server",
-    "codex", "claude", "node", "npx", "uv", "uvx",
-})
-
-
-def _is_helper_process(name: str) -> bool:
-    """Whether a descendant of an old instance is one of its helpers rather than an app it opened for the user."""
-    stem = name.lower()
-    if stem.endswith(".exe"):
-        stem = stem[:-4]
-    return stem in _HELPER_PROCESS_STEMS or stem.startswith("python3")
-
-
-def _signal_process(proc, action: str) -> None:
-    """``terminate`` or ``kill`` a process; one already gone is fine."""
-    try:
-        getattr(proc, action)()
-    except psutil.NoSuchProcess:
-        pass
-
-
-def _signal_helper(proc, action: str) -> None:
-    """Like ``_signal_process`` for a helper, whose refusal (e.g. access denied) is logged and skipped."""
-    try:
-        _signal_process(proc, action)
-    except psutil.Error as e:
-        debug_log(f"Could not {action} helper process {proc.pid}: {e}", "desktop")
-
-
-def _wait_for_exit(proc, timeout: float) -> bool:
-    """True once the process has exited (or is gone), False when it is still running after ``timeout``."""
-    try:
-        proc.wait(timeout=timeout)
-    except psutil.NoSuchProcess:
-        pass
-    except psutil.TimeoutExpired:
-        return False
-    return True
-
-
-_DAEMON_CHECKOUT = Path(__file__).resolve().parents[2]
-
-
-def _daemon_record_path() -> Path:
-    import hashlib
-    from jarvis.config import _config_path
-
-    checkout = hashlib.sha256(os.fsencode(_DAEMON_CHECKOUT)).hexdigest()[:16]
-    return _config_path().with_name(f"daemon-{checkout}.json")
-
-
-def _record_daemon(pid: int) -> None:
-    from jarvis.config import _write_json
-
-    if type(pid) is not int:
-        return
-    try:
-        daemon = psutil.Process(pid)
-        if daemon.ppid() != os.getpid():
-            return
-        record = {"pid": pid, "started": daemon.create_time(),
-                  "checkout": str(_DAEMON_CHECKOUT), "owner": os.getpid()}
-        if _write_json(_daemon_record_path(), record):
-            debug_log("Recorded daemon ownership", "desktop")
-            return
-    except (OSError, psutil.Error):
-        pass
-    debug_log("Could not record daemon ownership", "desktop")
-
-
-def _forget_daemon(pid: int) -> None:
-    from jarvis.config import _load_json
-
-    if type(pid) is not int:
-        return
-    try:
-        path = _daemon_record_path()
-        record = _load_json(path)
-        if record.get("pid") == pid and record.get("owner") == os.getpid():
-            path.unlink(missing_ok=True)
-    except OSError:
-        debug_log("Could not remove daemon record", "desktop")
-
-
 def kill_existing_instance(pid: int) -> bool:
     """
     Terminate an existing Jarvis instance by PID, with the helper processes it started.
@@ -1282,7 +1166,7 @@ def kill_existing_instance(pid: int) -> bool:
             if child.pid in own:
                 continue
             try:
-                if _is_helper_process(child.name()):
+                if is_helper_process(child.name()):
                     helpers.append(child)
             except psutil.Error:
                 continue
@@ -1293,21 +1177,21 @@ def kill_existing_instance(pid: int) -> bool:
 
         # The instance itself must stop (an error here fails the takeover); a helper that refuses
         # is logged and skipped.
-        _signal_process(process, "terminate")
+        signal_process(process, "terminate")
         for helper in helpers:
-            _signal_helper(helper, "terminate")
+            signal_helper(helper, "terminate")
 
         # Wait up to 5 seconds for graceful shutdown, then force the stragglers
-        if not _wait_for_exit(process, 5):
+        if not wait_for_exit(process, 5):
             debug_log(f"Process {pid} didn't terminate gracefully, force killing", "desktop")
-            _signal_process(process, "kill")
-            _wait_for_exit(process, 2)
+            signal_process(process, "kill")
+            wait_for_exit(process, 2)
         for helper in helpers:
             try:
-                if not _wait_for_exit(helper, 5):
+                if not wait_for_exit(helper, 5):
                     debug_log(f"Helper process {helper.pid} didn't terminate gracefully, force killing", "desktop")
-                    _signal_helper(helper, "kill")
-                    _wait_for_exit(helper, 2)
+                    signal_helper(helper, "kill")
+                    wait_for_exit(helper, 2)
             except psutil.Error as e:
                 debug_log(f"Could not stop helper process {helper.pid}: {e}", "desktop")
 
@@ -1373,74 +1257,6 @@ def _retry_acquire_lock(delays: tuple[float, ...] = (0.2, 0.25, 0.3, 0.35, 0.4))
         if acquire_single_instance_lock():
             return True
     return False
-
-
-def acquire_single_instance_lock() -> bool:
-    """
-    Acquire a lock to ensure only one instance of the desktop app runs.
-
-    Returns True if lock acquired (we're the only instance), False otherwise.
-    The lock file handle is kept open globally to maintain the lock.
-    """
-    global _lock_file_handle
-
-    lock_file = get_lock_file_path()
-
-    try:
-        # Open in append+read binary mode — does NOT truncate the file.
-        # Opening with 'w' would truncate immediately, destroying the existing
-        # instance's PID before we even attempt the lock, making it unreadable.
-        _lock_file_handle = open(lock_file, 'a+b')
-
-        if sys.platform == "win32":
-            # Windows: use msvcrt for file locking.
-            # Lock at _LOCK_OFFSET (not byte 0) so the PID content at bytes
-            # 0–~10 remains readable by other processes.  msvcrt.locking()
-            # creates mandatory locks that block ALL I/O on the locked bytes.
-            import msvcrt
-            _lock_file_handle.seek(_LOCK_OFFSET)
-            try:
-                msvcrt.locking(_lock_file_handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                # Lock failed — another instance is running
-                _lock_file_handle.close()
-                _lock_file_handle = None
-                return False
-        else:
-            # Unix (macOS, Linux): use fcntl for file locking
-            import fcntl
-            try:
-                fcntl.flock(_lock_file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except (IOError, OSError):
-                # Lock failed - another instance is running
-                _lock_file_handle.close()
-                _lock_file_handle = None
-                return False
-
-        # Lock acquired — overwrite the file with our PID
-        _lock_file_handle.seek(0)
-        _lock_file_handle.truncate(0)
-        _lock_file_handle.write(str(os.getpid()).encode())
-        _lock_file_handle.flush()
-
-        # Register cleanup to release lock on exit
-        def release_lock():
-            global _lock_file_handle
-            if _lock_file_handle:
-                try:
-                    _lock_file_handle.close()
-                except Exception:
-                    pass
-                _lock_file_handle = None
-
-        atexit.register(release_lock)
-
-        return True
-
-    except Exception as e:
-        print(f"Warning: Could not acquire single-instance lock: {e}")
-        # On any error, allow the app to run (fail open)
-        return True
 
 
 class LogSignals(QObject):
@@ -1772,16 +1588,6 @@ def read_log_tail(log_path: Optional[Path], max_chars: int = 4000) -> str:
     except OSError:
         return ""
     return text[-max_chars:].strip()
-
-
-def configured_web_chat_port() -> int:
-    """The saved preference, before the daemon reports which loopback port it bound."""
-    from jarvis.config import get_default_config, load_settings
-    try:
-        return int(load_settings().web_chat_port)
-    except Exception as exc:
-        debug_log(f"web chat setting unreadable: {type(exc).__name__}", "desktop")
-        return get_default_config()["web_chat_port"]
 
 
 class _MemoryServerWorker(KeepAliveWorker):
@@ -2265,6 +2071,11 @@ class DaemonThread(KeepAliveWorker):
             finally:
                 sys_module.stdout = old_stdout
                 sys_module.stderr = old_stderr
+                # A microphone opened early for a daemon that never got as far as listening.
+                from jarvis import head_start
+                unused = head_start.claim()
+                if unused is not None:
+                    unused.close()
         except Exception as e:
             # Outer exception handler for setup errors
             error_msg = f"❌ Daemon setup error: {str(e)}\n{traceback.format_exc()}\n"
@@ -2281,11 +2092,14 @@ class JarvisSystemTray:
     # The active reply mode shown in the tray and on the badges; follows the daemon's state.
     _reply_mode = "local"
     _awaiting_listener = False
+    _quit_requested = False
+    _startup_card = None
 
     def __init__(
         self,
         *,
         ollama_runtime_ownership: Optional[OllamaRuntimeOwnership] = None,
+        startup_card=None,
     ):
         # Use existing QApplication if available, otherwise create one
         self.app = QApplication.instance()
@@ -2295,6 +2109,7 @@ class JarvisSystemTray:
         apply_application_theme(self.app)
 
         # Initialize state
+        self._startup_card = startup_card
         self.daemon_process: Optional[subprocess.Popen] = None
         self.daemon_thread: Optional[QThread] = None
         self.is_listening = False
@@ -2304,7 +2119,7 @@ class JarvisSystemTray:
         )
 
         if not self.is_bundled:
-            self.cleanup_orphaned_processes()
+            stop_orphan()
 
         # Create log viewer window (hidden by default)
         self.log_viewer = LogViewerWindow()
@@ -2550,45 +2365,6 @@ class JarvisSystemTray:
         except Exception as exc:
             debug_log(f"tray wake failed: {exc}", "desktop")
 
-    def cleanup_orphaned_processes(self) -> None:
-        """Only a verified daemon whose owning tray has exited can be stopped."""
-        from jarvis.config import _read_json_object
-
-        try:
-            path = _daemon_record_path()
-            record = _read_json_object(path)
-            pid, owner = record.get("pid"), record.get("owner")
-            if (record.get("checkout") != str(_DAEMON_CHECKOUT)
-                    or type(pid) is not int or pid <= 0 or pid == os.getpid()
-                    or type(owner) is not int or owner <= 0 or psutil.pid_exists(owner)):
-                return
-            daemon = psutil.Process(pid)
-            if (daemon.create_time() != record.get("started")
-                    or Path(daemon.cwd()).resolve() != _DAEMON_CHECKOUT
-                    or daemon.cmdline()[1:] != ["-m", "jarvis.main"]):
-                return
-            # On Windows the original parent PID survives the parent's exit.
-            if sys.platform == "win32" and daemon.ppid() != owner:
-                return
-            helpers = []
-            for child in daemon.children(recursive=True):
-                try:
-                    if child.pid != os.getpid() and _is_helper_process(child.name()):
-                        helpers.append(child)
-                except psutil.Error:
-                    continue
-            debug_log(f"Stopping orphaned daemon with {len(helpers)} helpers", "desktop")
-            _signal_process(daemon, "terminate")
-            for child in helpers:
-                _signal_helper(child, "terminate")
-            _, alive = psutil.wait_procs([daemon, *helpers], timeout=2)
-            for proc in alive:
-                _signal_helper(proc, "kill")
-            if _read_json_object(path) == record:
-                path.unlink(missing_ok=True)
-        except (OSError, ValueError, OverflowError, RecursionError, psutil.Error):
-            debug_log("Could not verify or stop an orphaned daemon", "desktop")
-
     def cleanup_on_exit(self) -> None:
         """Cleanup when app is exiting."""
         debug_log("cleaning up on exit", "desktop")
@@ -2613,7 +2389,7 @@ class JarvisSystemTray:
                 except subprocess.TimeoutExpired:
                     self.daemon_process.kill()
                     self.daemon_process.wait()
-                _forget_daemon(self.daemon_process.pid)
+                forget_daemon(self.daemon_process.pid)
             except Exception as e:
                 debug_log(f"error during exit cleanup: {e}", "desktop")
         _stop_owned_ollama_runtime(self._ollama_runtime_ownership)
@@ -2718,6 +2494,11 @@ class JarvisSystemTray:
         self.log_signals.new_log.connect(self.log_viewer.append_log)
         self.log_signals.daemon_log.connect(self._on_daemon_output, Qt.ConnectionType.QueuedConnection)
 
+    def _report_problem(self, event: str) -> None:
+        self._notifications.problem(event)
+        if self._startup_card is not None:
+            self._startup_card.problem("Jarvis stopped" if event == "daemon_exited" else "Jarvis couldn't start")
+
     def _on_daemon_output(self, line: str, source) -> None:
         current = self.daemon_thread if self.is_bundled else self.daemon_process
         if source is not current or not self.is_listening or self._daemon_stop_expected:
@@ -2730,6 +2511,8 @@ class JarvisSystemTray:
             event = DesktopEvent(code.strip())
         except ValueError:
             return
+        if self._startup_card is not None:
+            self._startup_card.on_event(event)
         if event == DesktopEvent.LISTENER_READY:
             self._show_listening_state(True)
             self._settings_status("listening")
@@ -3051,6 +2834,8 @@ class JarvisSystemTray:
         if getattr(self.face_window, "launch_visible", True):
             self.face_window.show()
             self.face_window.raise_()
+            if self._startup_card is not None:
+                self._startup_card.keep_clear_of(self.face_window.frameGeometry())
 
     def show_log_viewer(self) -> None:
         """Show the log viewer window and bring it to front."""
@@ -3131,6 +2916,8 @@ class JarvisSystemTray:
             face = getattr(self, "face_window", None)
             if face is not None:
                 face.daemon_status(status)
+        if status == "stopped" and self._startup_card is not None:
+            self._startup_card.close()
         relay = getattr(self, "_confirm_relay", None)
         if relay is not None and status != "running":
             # Nobody will hear an answer any more: close the dialogs unanswered (refused).
@@ -3309,8 +3096,11 @@ class JarvisSystemTray:
         if window is not None:
             window.set_server_port(self._web_chat_port)
 
-    def start_daemon(self) -> None:
-        """Start the Jarvis daemon, unless the previous one has not ended yet or the app is quitting."""
+    def start_daemon(self, early_daemon: Optional[DaemonProcess] = None) -> None:
+        """Start the Jarvis daemon, unless the previous one has not ended yet or the app is quitting.
+
+        ``early_daemon`` is one the launcher has already started: it is taken over instead.
+        """
         previous = getattr(self, "daemon_thread", None)
         if (getattr(self, "_stop_in_progress", False) or getattr(self, "_quit_requested", False)
                 or (previous is not None and not previous.isFinished())):
@@ -3347,48 +3137,9 @@ class JarvisSystemTray:
                 # Connect dictation engine to history window once daemon is ready
                 QTimer.singleShot(3000, self._connect_dictation_history)
             else:
-                # When not bundled, use subprocess as before
-                python_exe = sys.executable
-
-                # Set up environment with PYTHONPATH for source runs
-                env = os.environ.copy()
-                src_path = Path(__file__).parent.parent  # Go up to src/
-                if "PYTHONPATH" in env:
-                    env["PYTHONPATH"] = f"{src_path}{os.pathsep}{env['PYTHONPATH']}"
-                else:
-                    env["PYTHONPATH"] = str(src_path)
-                # Signal the daemon that we own its stdin (chat query-in IPC)
-                # so it starts the stdin monitor. Without this the daemon would
-                # treat a non-TTY stdin as "no monitor" on non-Windows, and a
-                # stray /dev/null wouldn't kill it.
-                env["JARVIS_STDIN_IPC"] = "1"
-                # Marks this daemon's Autopilot lines, so nothing it merely prints can pass for one.
-                import secrets
-                from jarvis.autopilot.protocol import KEY_VARIABLE
-                self._autopilot_key = env[KEY_VARIABLE] = secrets.token_hex(16)
-
-                # Use creationflags to prevent console window popup on Windows
-                # CREATE_NEW_PROCESS_GROUP is needed for CTRL_BREAK_EVENT to work
-                creationflags = 0
-                if sys.platform == 'win32':
-                    creationflags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-
-                self.daemon_process = subprocess.Popen(
-                    [python_exe, "-m", "jarvis.main"],
-                    cwd=_DAEMON_CHECKOUT,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.PIPE,
-                    text=True,
-                    encoding='utf-8',
-                    errors='replace',
-                    bufsize=1,
-                    env=env,
-                    creationflags=creationflags,
-                )
-
-                _proc = self.daemon_process
-                _record_daemon(_proc.pid)
+                started = early_daemon or start_daemon_process()
+                self._autopilot_key = started.autopilot_key
+                self.daemon_process = _proc = started.process
 
                 def _write_daemon_line(line: str) -> None:
                     _proc.stdin.write(line + "\n")
@@ -3420,7 +3171,7 @@ class JarvisSystemTray:
             debug_log(f"failed to start daemon: {e}", "desktop")
             self._set_chat_daemon_status("crashed")
             self.log_signals.new_log.emit(f"❌ Failed to start: {str(e)}\n{traceback.format_exc()}\n")
-            self._notifications.problem("start_failed")
+            self._report_problem("start_failed")
 
     def _on_daemon_finished(self, source=None) -> None:
         """Called when daemon thread finishes."""
@@ -3446,7 +3197,7 @@ class JarvisSystemTray:
             self._show_configured_reply_mode()
             if status == "crashed":
                 debug_log("daemon thread ended unexpectedly", "desktop")
-                self._notifications.problem("daemon_exited")
+                self._report_problem("daemon_exited")
 
     def _show_configured_reply_mode(self) -> None:
         """With no daemon running, the menu and badges show the start-up mode from Settings."""
@@ -3774,7 +3525,7 @@ class JarvisSystemTray:
                     time.sleep(0.5)
                     diary_dialog.close()
 
-                _forget_daemon(self.daemon_process.pid)
+                forget_daemon(self.daemon_process.pid)
                 self.daemon_process = None
 
             if not stopped:
@@ -3827,7 +3578,7 @@ class JarvisSystemTray:
             poll = self.daemon_process.poll()
             if poll is not None:
                 # Process has terminated
-                _forget_daemon(self.daemon_process.pid)
+                forget_daemon(self.daemon_process.pid)
                 self.daemon_process = None
                 self._close_autopilot_overlay()
                 if self.is_listening:
@@ -3841,7 +3592,7 @@ class JarvisSystemTray:
                     self._show_configured_reply_mode()
 
                     self.log_signals.new_log.emit("⚠️ Jarvis daemon exited unexpectedly\n")
-                    self._notifications.problem("daemon_exited")
+                    self._report_problem("daemon_exited")
                     debug_log("daemon process ended unexpectedly", "desktop")
 
     def quit_app(self, skip_diary: bool = False) -> None:
@@ -4041,12 +3792,18 @@ def _setup_needed(force_server_check: bool = False) -> bool:
 class _LaunchSetup:
     """The setup wizard during one launch, which opens it at most once."""
 
-    def __init__(self):
+    def __init__(self, tray=None):
+        self._tray = tray
         self.opened = False
+        self.stopped_jarvis = False
 
     def run(self) -> Optional[bool]:
-        """Open the wizard, returning what ``_run_setup_wizard`` does."""
+        """Open the wizard, returning what ``_run_setup_wizard`` does. A running Jarvis is stopped first."""
         self.opened = True
+        if self._tray is not None and self._tray.is_listening:
+            self.stopped_jarvis = True
+            self._tray.stop_daemon()
+            self._tray._set_face_asleep()
         return _run_setup_wizard()
 
     def run_required(self, force_server_check: bool = False) -> bool:
@@ -4334,8 +4091,383 @@ def _check_models_async() -> tuple[list, list]:
     return result[0], result[1]
 
 
-def main() -> int:
-    """Main entry point for the desktop app."""
+class _StartupChecks:
+    """What Jarvis needs besides itself: the model server, the models and first-time setup.
+
+    With a ``tray`` the checks run while Jarvis is already listening. A setup wizard then stops him
+    while it is open, and quitting ends the checks.
+    """
+
+    def __init__(self, splash, tray=None):
+        self.splash = splash
+        self.tray = tray
+        self.setup = _LaunchSetup(tray)
+        # Not started by us, until Jarvis launches its own Ollama server process.
+        self.ollama = OllamaRuntimeOwnership()
+
+    @property
+    def ended(self) -> bool:
+        """Quitting ends every event loop, so a check that was waiting comes back without an answer."""
+        return self.tray is not None and self.tray._quit_requested
+
+    def note(self, text: str) -> None:
+        """Say how a check went, in the output and the log window."""
+        if self.tray is not None:
+            self.tray.log_signals.new_log.emit(f"{text}\n")
+            if self.tray.is_bundled:
+                return  # the output is the daemon's, which reaches the log window as well
+        print(text, flush=True)
+
+    def _own_ollama(self, ownership: OllamaRuntimeOwnership) -> None:
+        self.ollama = ownership
+        if self.tray is not None:
+            self.tray._ollama_runtime_ownership = ownership
+
+    def run(self) -> bool:
+        """Check and repair everything. False means that Jarvis should not go on."""
+        splash, setup = self.splash, self.setup
+        app = QApplication.instance()
+
+        # Check if setup wizard is needed
+        splash.set_status("Checking setup status...")
+        self.note("Checking Ollama setup status...")
+        self.note("  Loading setup wizard module...")
+        try:
+            from desktop_app.setup_wizard import (
+                check_ollama_server, check_ollama_cli,
+                get_required_models, check_installed_models,
+                resolve_ollama_path,
+            )
+            self.note("  Setup wizard module loaded successfully")
+        except Exception as e:
+            self.note(f"  ❌ Failed to load setup wizard: {e}")
+            traceback.print_exc()
+            raise
+
+        # The check runs off the GUI thread to keep the splash animation alive.
+        needed = _setup_needed()
+        if self.ended:
+            return False
+        if needed:
+            splash.hide()
+            app.processEvents()
+            self.note("🔧 Setup required - launching setup wizard...")
+            if not setup.run_required(force_server_check=True):
+                self.note("Setup wizard cancelled - exiting")
+                return False
+            self.note("✅ Setup wizard completed successfully")
+            splash.show()
+            splash.set_status("Setup complete!")
+            app.processEvents()
+        else:
+            self.note("✅ Ollama setup looks good")
+
+        # Local-runtime readiness. A pure OpenAI-compatible setup needs no
+        # local Ollama server to start or models to pull, so skip the whole
+        # block. When chat runs on Ollama we verify the chat model; when only
+        # embeddings run on Ollama we just make sure the server is up.
+        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+
+        if not _ollama_needed:
+            self.note("🔌 OpenAI-compatible provider configured: skipping Ollama startup checks")
+
+            # We can't start a third-party server the way we start Ollama, so
+            # check it is reachable and warn early if it isn't — otherwise the
+            # user only finds out when their first request silently fails.
+            splash.set_status("Checking your LLM server...")
+            app.processEvents()
+
+            from PyQt6.QtCore import QEventLoop
+            _reach = [True]
+            _reach_worker = _LLMReachWorker(_provider_cfg)
+            _reach_worker.check_done.connect(lambda ok: _reach.__setitem__(0, ok))
+            _reach_loop = QEventLoop()
+            _reach_worker.check_done.connect(_reach_loop.quit)
+            _reach_worker.start()
+            _reach_loop.exec()
+            if self.ended:
+                return False
+
+            if not _reach[0]:
+                self.note("⚠️ LLM server not reachable at startup")
+                _show_openai_unreachable_dialog(_provider_cfg, splash, setup)
+                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+
+        if _ollama_needed:
+            # Even if setup was completed before, verify Ollama server is actually running
+            # This handles the case where user reinstalls or Ollama service isn't auto-started
+            splash.set_status("Checking Ollama server...")
+            app.processEvents()
+
+            # Run server check in background thread to keep splash animation alive
+            is_running, version = _check_ollama_server_async()
+            if self.ended:
+                return False
+
+            if not is_running:
+                self.note("⚠️ Ollama server not running, attempting to start...")
+                splash.set_status("Starting Ollama server...")
+                app.processEvents()
+
+                # Get ollama path
+                cli_installed, ollama_path = check_ollama_cli()
+                if not cli_installed:
+                    ollama_path = "ollama"
+                    self.note(f"  ⚠️ Ollama CLI not found in standard paths, trying '{ollama_path}' from PATH")
+                else:
+                    self.note(f"  📍 Found Ollama at: {ollama_path}")
+
+                # Try to start Ollama server
+                ollama_process = None
+                ollama_launch_method = ""
+                try:
+                    if sys.platform == "darwin":
+                        # On macOS, try to open the Ollama app first
+                        try:
+                            self.note("  🍎 Trying to open Ollama.app...")
+                            ollama_process = subprocess.Popen(
+                                ["open", "-a", "Ollama"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL
+                            )
+                            ollama_launch_method = "macos_app"
+                        except Exception as e:
+                            # Fall back to running serve command
+                            self.note(f"  ⚠️ Ollama.app not found ({e}), trying serve command...")
+                            ollama_process = subprocess.Popen(
+                                [ollama_path, "serve"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                start_new_session=True
+                            )
+                            ollama_launch_method = "serve"
+                    elif sys.platform == "win32":
+                        # On Windows, hide the console window
+                        self.note(f"  🪟 Starting Ollama server: {ollama_path} serve")
+                        ollama_process = subprocess.Popen(
+                            [ollama_path, "serve"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            **_hidden_server_popen_kwargs(),
+                        )
+                        ollama_launch_method = "serve"
+                    else:
+                        # On Linux and other platforms
+                        self.note(f"  🐧 Starting Ollama server: {ollama_path} serve")
+                        ollama_process = subprocess.Popen(
+                            [ollama_path, "serve"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True
+                        )
+                        ollama_launch_method = "serve"
+
+                    self._own_ollama(OllamaRuntimeOwnership(
+                        started_by_jarvis=True,
+                        launch_method=ollama_launch_method,
+                        process=ollama_process,
+                    ))
+                    debug_log(
+                        f"Ollama runtime launched by desktop app via {ollama_launch_method}",
+                        "desktop",
+                    )
+
+                    # Verify the process started
+                    if (
+                        ollama_process
+                        and ollama_launch_method != "macos_app"
+                        and ollama_process.poll() is not None
+                    ):
+                        self.note(f"  ❌ Ollama process exited immediately with code {ollama_process.returncode}")
+                    elif ollama_launch_method == "macos_app":
+                        self.note("  ✅ Ollama.app launch requested")
+                    else:
+                        self.note(f"  ✅ Ollama process started (PID: {ollama_process.pid if ollama_process else 'unknown'})")
+
+                    # Wait for Ollama to start (up to 15 seconds) off the GUI thread
+                    splash.set_status("Waiting for Ollama to start...")
+                    app.processEvents()
+
+                    is_running, version = _wait_for_ollama_async(splash, max_wait=15.0, wait_interval=0.5)
+                    if self.ended:
+                        return False
+                    if is_running:
+                        self.note(f"✅ Ollama server started (version {version})")
+                    elif setup.opened:
+                        self.note("⚠️ Ollama server failed to start; setup has already run, continuing")
+                        debug_log("server still down after setup: not opening it again", "startup")
+                    else:
+                        self.note("⚠️ Ollama server failed to start within timeout")
+                        splash.hide()
+                        app.processEvents()
+                        if not setup.run_required(force_server_check=True):
+                            self.note("Setup wizard cancelled - exiting")
+                            return False
+                        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                        if not _ollama_needed:
+                            self.note("🔌 OpenAI-compatible provider configured: skipping Ollama check")
+                            splash.show()
+                            splash.set_status("Provider configured!")
+                            app.processEvents()
+                        else:
+                            # Re-check after the wizard in case the user fixed
+                            # the issue (e.g. started Ollama manually).
+                            is_running, version = _check_ollama_server_async()
+                            if not is_running:
+                                self.note("⚠️ Server still unreachable after setup wizard")
+                                return False
+                            self.note(f"✅ Ollama server is running (version {version})")
+                            splash.show()
+                            splash.set_status("Ollama configured!")
+                            app.processEvents()
+                except Exception as e:
+                    self.note(f"⚠️ Failed to start Ollama: {e}")
+                    # Continue anyway - user may start Ollama manually
+            else:
+                self.note(f"✅ Ollama server is running (version {version})")
+
+        if _ollama_needed:
+            # Verify the required Ollama models are present. get_required_models()
+            # is provider-aware: it lists only models that actually run on Ollama
+            # (chat + judge when chat is local; the embed model when embeddings
+            # are local), so this covers the chat-on-Ollama path and the advanced
+            # "remote chat + local embeddings" split alike.
+            splash.set_status("Verifying required models...")
+            app.processEvents()
+
+            required_models, installed_models = _check_models_async()
+            if self.ended:
+                return False
+
+            # Normalize model names for comparison (remove :latest suffix)
+            def normalize_model(name: str) -> str:
+                return name.split(":")[0] if ":" in name and name.endswith(":latest") else name
+
+            installed_normalized = {normalize_model(m) for m in installed_models}
+            missing_models = [
+                m for m in required_models
+                if normalize_model(m) not in installed_normalized and m not in installed_models
+            ]
+
+            if missing_models and _chat_on_ollama and setup.opened:
+                self.note(f"⚠️ Missing required models: {missing_models}")
+                self.note("   ↩️ Setup has already run; install them from Help > Setup Wizard")
+                debug_log("models still missing after setup: not opening it again", "startup")
+            elif missing_models and _chat_on_ollama:
+                splash.hide()
+                app.processEvents()
+                self.note(f"⚠️ Missing required models: {missing_models}")
+                self.note("🔧 Opening setup wizard to install missing models...")
+                if not setup.run_required(force_server_check=True):
+                    self.note("Setup wizard cancelled - exiting")
+                    return False
+                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                self.note("✅ Model installation complete" if _chat_on_ollama else "🔌 Provider setup complete")
+                splash.show()
+                splash.set_status("Models installed!" if _chat_on_ollama else "Provider configured!")
+                app.processEvents()
+            elif missing_models:
+                # Only embeddings run on Ollama (chat is remote), so the
+                # chat-model wizard does not apply. The embedding model is a
+                # fixed name; surface a clear, non-blocking instruction rather
+                # than silently degrading — memory search falls back to keyword
+                # matching until the model is pulled.
+                pull_cmd = "; ".join(f"ollama pull {m}" for m in missing_models)
+                self.note(
+                    f"⚠️ Ollama embedding model(s) not installed: {missing_models}. "
+                    f"Memory search will use keyword matching until you run: {pull_cmd}",
+                )
+            else:
+                self.note("✅ All required models are installed")
+
+        # VRAM check: warn if the configured chat model exceeds available GPU memory.
+        # Runs on Windows (DXGI) and any platform with nvidia-smi.
+        if _chat_on_ollama:
+            try:
+                from jarvis.utils.vram import detect_total_vram_mb, format_vram_warning
+                _vram_mb = detect_total_vram_mb()
+                if _vram_mb is not None:
+                    _chat_model = getattr(_provider_cfg, "llm_chat_model", "") if _provider_cfg else ""
+                    if not _chat_model:
+                        _chat_model = getattr(_provider_cfg, "ollama_chat_model", "gemma4:e2b")
+                    _warn = format_vram_warning(_vram_mb, _chat_model)
+                    if _warn:
+                        self.note(f"  {_warn}")
+                        splash.set_status("Low VRAM detected: consider a smaller model")
+                        app.processEvents()
+            except Exception as exc:
+                debug_log(f"Startup VRAM check failed: {exc}", "vram")
+
+        # A wizard already shown this launch is where the model was just chosen.
+        if _chat_on_ollama and not setup.opened:
+            if self.ended:
+                return False
+            # Check if the user is on an unsupported chat model. Only meaningful
+            # on the Ollama path — an OpenAI-compatible model name is not in the
+            # Ollama catalogue and must not be flagged here.
+            splash.set_status("Checking model compatibility...")
+            if _warn_if_unsupported_model(splash, setup):
+                splash.set_status("Model check complete!")
+                app.processEvents()
+
+        from desktop_app.setup_wizard import finish_first_setup, first_setup_pending
+        if self.ended:
+            return False
+        if not setup.opened and first_setup_pending():
+            # Everything Jarvis needs is here, so leaving this starts Jarvis as usual.
+            splash.hide()
+            app.processEvents()
+            self.note("👋 Opening first-time setup...")
+            if setup.run() is False:
+                finish_first_setup()
+                self.note("   ↩️ Setup left; it stays available under Help > Setup Wizard")
+            splash.show()
+            app.processEvents()
+        return not self.ended
+
+
+def _check_while_running(tray, splash) -> None:
+    """The start-up checks of a Jarvis that is already listening."""
+    checks = _StartupChecks(splash, tray)
+    try:
+        go_on = checks.run()
+    except Exception as exc:
+        # An exception that leaves a Qt slot ends the app, and Jarvis can do without these checks.
+        debug_log(f"start-up checks failed: {exc}\n{traceback.format_exc()}", "startup")
+        go_on = True
+    if checks.ended:
+        return
+    if not go_on:
+        tray.quit_app()
+    elif checks.setup.stopped_jarvis and not tray.is_listening:
+        splash.restart()
+        tray.start_daemon()
+
+
+def _setup_comes_first() -> bool:
+    """A computer Jarvis is not set up on yet opens setup before he starts."""
+    from desktop_app.setup_wizard import first_setup_pending
+    return first_setup_pending()
+
+
+def _hear_early() -> None:
+    """Open the microphone before the tray is built, for a daemon that runs in this process."""
+    from PyQt6.QtCore import QEventLoop
+    from jarvis import head_start
+
+    class Opening(KeepAliveWorker):
+        def run(self):
+            head_start.begin()
+
+    opening = Opening()
+    loop = QEventLoop()
+    opening.finished.connect(loop.quit)
+    opening.start()
+    loop.exec()  # the card stays alive, and nothing else loads a library meanwhile
+
+
+def main(early: Optional[EarlyStart] = None) -> int:
+    """Run the desktop app. ``early`` is what the launcher has already started."""
     if sys.argv[1:] == ["--check-bundle"]:
         from desktop_app.bundle_check import run
         return run(Path.cwd() / "bundle-check.log")
@@ -4368,7 +4500,7 @@ def main() -> int:
 
     # Single-instance check
     # This prevents multiple tray icons and log windows from spawning
-    if not acquire_single_instance_lock():
+    if early is None and not acquire_single_instance_lock():
         print("⚠️ Another instance of Jarvis Desktop is already running.", flush=True)
 
         # Create a minimal QApplication for the dialog
@@ -4415,6 +4547,8 @@ def main() -> int:
             # User chose to exit
             print("👋 Exiting.", flush=True)
             return 0
+
+    early = early or EarlyStart()
 
     # Before anything can create the settings file or the memory database.
     _mark_new_install()
@@ -4482,321 +4616,42 @@ def main() -> int:
             from desktop_app.update_dialog import show_update_failed_dialog
             show_update_failed_dialog(pending_update_error)
 
-        # Show splash screen during startup
-        from desktop_app.splash_screen import SplashScreen
-        splash = SplashScreen()
-        splash.show()
-        splash.set_status("Initializing...")
-        app.processEvents()
-
-        # Check if setup wizard is needed
-        splash.set_status("Checking setup status...")
-        print("Checking Ollama setup status...", flush=True)
-        print("  Loading setup wizard module...", flush=True)
-        try:
-            from desktop_app.setup_wizard import (
-                check_ollama_server, check_ollama_cli,
-                get_required_models, check_installed_models,
-                resolve_ollama_path,
-            )
-            print("  Setup wizard module loaded successfully", flush=True)
-        except Exception as e:
-            print(f"  ❌ Failed to load setup wizard: {e}", flush=True)
-            traceback.print_exc()
-            raise
-
-        from PyQt6.QtCore import QEventLoop
-
-        setup = _LaunchSetup()
-
-        # The check runs off the GUI thread to keep the splash animation alive.
-        if _setup_needed():
-            splash.hide()
+        # The start-up card says how far Jarvis has got
+        splash = early.card
+        if splash is None:
+            from desktop_app.startup_card import StartupCard
+            splash = StartupCard()
+            splash.show()
             app.processEvents()
-            print("🔧 Setup required - launching setup wizard...", flush=True)
-            if not setup.run_required(force_server_check=True):
-                print("Setup wizard cancelled - exiting", flush=True)
+
+        checks = None
+        if _setup_comes_first():
+            checks = _StartupChecks(splash)
+            if not checks.run():
                 return 0
-            print("✅ Setup wizard completed successfully", flush=True)
-            splash.show()
-            splash.set_status("Setup complete!")
-            app.processEvents()
-        else:
-            print("✅ Ollama setup looks good", flush=True)
+        elif getattr(sys, "frozen", False):
+            _hear_early()
 
-        # Local-runtime readiness. A pure OpenAI-compatible setup needs no
-        # local Ollama server to start or models to pull, so skip the whole
-        # block. When chat runs on Ollama we verify the chat model; when only
-        # embeddings run on Ollama we just make sure the server is up.
-        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
-
-        if not _ollama_needed:
-            print("🔌 OpenAI-compatible provider configured: skipping Ollama startup checks", flush=True)
-
-            # We can't start a third-party server the way we start Ollama, so
-            # check it is reachable and warn early if it isn't — otherwise the
-            # user only finds out when their first request silently fails.
-            splash.set_status("Checking your LLM server...")
-            app.processEvents()
-
-            _reach = [True]
-            _reach_worker = _LLMReachWorker(_provider_cfg)
-            _reach_worker.check_done.connect(lambda ok: _reach.__setitem__(0, ok))
-            _reach_loop = QEventLoop()
-            _reach_worker.check_done.connect(_reach_loop.quit)
-            _reach_worker.start()
-            _reach_loop.exec()
-
-            if not _reach[0]:
-                print("⚠️ LLM server not reachable at startup", flush=True)
-                _show_openai_unreachable_dialog(_provider_cfg, splash, setup)
-                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
-
-        # Default ownership: not started by us. Re-assigned below if Jarvis
-        # launches its own Ollama server process.
-        ollama_runtime_ownership = OllamaRuntimeOwnership()
-
-        if _ollama_needed:
-            # Even if setup was completed before, verify Ollama server is actually running
-            # This handles the case where user reinstalls or Ollama service isn't auto-started
-            splash.set_status("Checking Ollama server...")
-            app.processEvents()
-
-            # Run server check in background thread to keep splash animation alive
-            is_running, version = _check_ollama_server_async()
-
-            if not is_running:
-                print("⚠️ Ollama server not running, attempting to start...", flush=True)
-                splash.set_status("Starting Ollama server...")
-                app.processEvents()
-
-                # Get ollama path
-                cli_installed, ollama_path = check_ollama_cli()
-                if not cli_installed:
-                    ollama_path = "ollama"
-                    print(f"  ⚠️ Ollama CLI not found in standard paths, trying '{ollama_path}' from PATH", flush=True)
-                else:
-                    print(f"  📍 Found Ollama at: {ollama_path}", flush=True)
-
-                # Try to start Ollama server
-                ollama_process = None
-                ollama_launch_method = ""
-                try:
-                    if sys.platform == "darwin":
-                        # On macOS, try to open the Ollama app first
-                        try:
-                            print("  🍎 Trying to open Ollama.app...", flush=True)
-                            ollama_process = subprocess.Popen(
-                                ["open", "-a", "Ollama"],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL
-                            )
-                            ollama_launch_method = "macos_app"
-                        except Exception as e:
-                            # Fall back to running serve command
-                            print(f"  ⚠️ Ollama.app not found ({e}), trying serve command...", flush=True)
-                            ollama_process = subprocess.Popen(
-                                [ollama_path, "serve"],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                start_new_session=True
-                            )
-                            ollama_launch_method = "serve"
-                    elif sys.platform == "win32":
-                        # On Windows, hide the console window
-                        print(f"  🪟 Starting Ollama server: {ollama_path} serve", flush=True)
-                        ollama_process = subprocess.Popen(
-                            [ollama_path, "serve"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            **_hidden_server_popen_kwargs(),
-                        )
-                        ollama_launch_method = "serve"
-                    else:
-                        # On Linux and other platforms
-                        print(f"  🐧 Starting Ollama server: {ollama_path} serve", flush=True)
-                        ollama_process = subprocess.Popen(
-                            [ollama_path, "serve"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            start_new_session=True
-                        )
-                        ollama_launch_method = "serve"
-
-                    ollama_runtime_ownership = OllamaRuntimeOwnership(
-                        started_by_jarvis=True,
-                        launch_method=ollama_launch_method,
-                        process=ollama_process,
-                    )
-                    debug_log(
-                        f"Ollama runtime launched by desktop app via {ollama_launch_method}",
-                        "desktop",
-                    )
-
-                    # Verify the process started
-                    if (
-                        ollama_process
-                        and ollama_launch_method != "macos_app"
-                        and ollama_process.poll() is not None
-                    ):
-                        print(f"  ❌ Ollama process exited immediately with code {ollama_process.returncode}", flush=True)
-                    elif ollama_launch_method == "macos_app":
-                        print("  ✅ Ollama.app launch requested", flush=True)
-                    else:
-                        print(f"  ✅ Ollama process started (PID: {ollama_process.pid if ollama_process else 'unknown'})", flush=True)
-
-                    # Wait for Ollama to start (up to 15 seconds) off the GUI thread
-                    splash.set_status("Waiting for Ollama to start...")
-                    app.processEvents()
-
-                    is_running, version = _wait_for_ollama_async(splash, max_wait=15.0, wait_interval=0.5)
-                    if is_running:
-                        print(f"✅ Ollama server started (version {version})", flush=True)
-                    elif setup.opened:
-                        print("⚠️ Ollama server failed to start; setup has already run, continuing", flush=True)
-                        debug_log("server still down after setup: not opening it again", "startup")
-                    else:
-                        print("⚠️ Ollama server failed to start within timeout", flush=True)
-                        splash.hide()
-                        app.processEvents()
-                        if not setup.run_required(force_server_check=True):
-                            print("Setup wizard cancelled - exiting", flush=True)
-                            return 0
-                        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
-                        if not _ollama_needed:
-                            print("🔌 OpenAI-compatible provider configured: skipping Ollama check", flush=True)
-                            splash.show()
-                            splash.set_status("Provider configured!")
-                            app.processEvents()
-                        else:
-                            # Re-check after the wizard in case the user fixed
-                            # the issue (e.g. started Ollama manually).
-                            is_running, version = _check_ollama_server_async()
-                            if not is_running:
-                                print("⚠️ Server still unreachable after setup wizard", flush=True)
-                                return 0
-                            print(f"✅ Ollama server is running (version {version})", flush=True)
-                            splash.show()
-                            splash.set_status("Ollama configured!")
-                            app.processEvents()
-                except Exception as e:
-                    print(f"⚠️ Failed to start Ollama: {e}", flush=True)
-                    # Continue anyway - user may start Ollama manually
-            else:
-                print(f"✅ Ollama server is running (version {version})", flush=True)
-
-        if _ollama_needed:
-            # Verify the required Ollama models are present. get_required_models()
-            # is provider-aware: it lists only models that actually run on Ollama
-            # (chat + judge when chat is local; the embed model when embeddings
-            # are local), so this covers the chat-on-Ollama path and the advanced
-            # "remote chat + local embeddings" split alike.
-            splash.set_status("Verifying required models...")
-            app.processEvents()
-
-            required_models, installed_models = _check_models_async()
-
-            # Normalize model names for comparison (remove :latest suffix)
-            def normalize_model(name: str) -> str:
-                return name.split(":")[0] if ":" in name and name.endswith(":latest") else name
-
-            installed_normalized = {normalize_model(m) for m in installed_models}
-            missing_models = [
-                m for m in required_models
-                if normalize_model(m) not in installed_normalized and m not in installed_models
-            ]
-
-            if missing_models and _chat_on_ollama and setup.opened:
-                print(f"⚠️ Missing required models: {missing_models}", flush=True)
-                print("   ↩️ Setup has already run; install them from Help > Setup Wizard", flush=True)
-                debug_log("models still missing after setup: not opening it again", "startup")
-            elif missing_models and _chat_on_ollama:
-                splash.hide()
-                app.processEvents()
-                print(f"⚠️ Missing required models: {missing_models}", flush=True)
-                print("🔧 Opening setup wizard to install missing models...", flush=True)
-                if not setup.run_required(force_server_check=True):
-                    print("Setup wizard cancelled - exiting", flush=True)
-                    return 0
-                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
-                print("✅ Model installation complete" if _chat_on_ollama else "🔌 Provider setup complete", flush=True)
-                splash.show()
-                splash.set_status("Models installed!" if _chat_on_ollama else "Provider configured!")
-                app.processEvents()
-            elif missing_models:
-                # Only embeddings run on Ollama (chat is remote), so the
-                # chat-model wizard does not apply. The embedding model is a
-                # fixed name; surface a clear, non-blocking instruction rather
-                # than silently degrading — memory search falls back to keyword
-                # matching until the model is pulled.
-                pull_cmd = "; ".join(f"ollama pull {m}" for m in missing_models)
-                print(
-                    f"⚠️ Ollama embedding model(s) not installed: {missing_models}. "
-                    f"Memory search will use keyword matching until you run: {pull_cmd}",
-                    flush=True,
-                )
-            else:
-                print("✅ All required models are installed", flush=True)
-
-        # VRAM check: warn if the configured chat model exceeds available GPU memory.
-        # Runs on Windows (DXGI) and any platform with nvidia-smi.
-        if _chat_on_ollama:
-            try:
-                from jarvis.utils.vram import detect_total_vram_mb, format_vram_warning
-                _vram_mb = detect_total_vram_mb()
-                if _vram_mb is not None:
-                    _chat_model = getattr(_provider_cfg, "llm_chat_model", "") if _provider_cfg else ""
-                    if not _chat_model:
-                        _chat_model = getattr(_provider_cfg, "ollama_chat_model", "gemma4:e2b")
-                    _warn = format_vram_warning(_vram_mb, _chat_model)
-                    if _warn:
-                        print(f"  {_warn}", flush=True)
-                        splash.set_status("Low VRAM detected: consider a smaller model")
-                        app.processEvents()
-            except Exception as exc:
-                debug_log(f"Startup VRAM check failed: {exc}", "vram")
-
-        # A wizard already shown this launch is where the model was just chosen.
-        if _chat_on_ollama and not setup.opened:
-            # Check if the user is on an unsupported chat model. Only meaningful
-            # on the Ollama path — an OpenAI-compatible model name is not in the
-            # Ollama catalogue and must not be flagged here.
-            splash.set_status("Checking model compatibility...")
-            if _warn_if_unsupported_model(splash, setup):
-                splash.set_status("Model check complete!")
-                app.processEvents()
-
-        from desktop_app.setup_wizard import finish_first_setup, first_setup_pending
-        if not setup.opened and first_setup_pending():
-            # Everything Jarvis needs is here, so leaving this starts Jarvis as usual.
-            splash.hide()
-            app.processEvents()
-            print("👋 Opening first-time setup...", flush=True)
-            if setup.run() is False:
-                finish_first_setup()
-                print("   ↩️ Setup left; it stays available under Help > Setup Wizard", flush=True)
-            splash.show()
-            app.processEvents()
-
-        splash.set_status("Loading Jarvis...")
         print("Initializing JarvisSystemTray...", flush=True)
         tray_instance = JarvisSystemTray(
-            ollama_runtime_ownership=ollama_runtime_ownership,
+            ollama_runtime_ownership=checks.ollama if checks else None,
+            startup_card=splash,
         )
         print("JarvisSystemTray initialized successfully", flush=True)
 
         # Always auto-start listening
-        splash.set_status("Starting voice assistant...")
+        splash.set_status("Turning on the microphone")
         print("🚀 Auto-starting Jarvis listener...", flush=True)
         startup_logs.stop()
         tray_instance.log_viewer.append_desktop_startup(startup_logs.lines)
         startup_logs.lines.clear()
-        tray_instance.start_daemon()
+        tray_instance.start_daemon(early.take_daemon())
 
-        # Close splash screen
-        splash.close_splash()
-
-        tray_instance.show_launch_windows()
+        # The orb's first frame holds the GUI up for most of a second, so "listening" is said before it.
+        splash.when_hearing(tray_instance.show_launch_windows, within_ms=1500)
+        if checks is None:
+            # Everything else Jarvis may need is looked after while he is already listening.
+            QTimer.singleShot(0, lambda: _check_while_running(tray_instance, splash))
 
         print("Starting event loop...", flush=True)
         return tray_instance.run()

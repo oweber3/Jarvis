@@ -278,13 +278,13 @@ class TestWindowsCudaDetection:
     """Tests for Windows CUDA detection logic."""
 
     def setup_method(self):
-        from jarvis.listening import listener
-        listener._probe_cuda_available.cache_clear()
+        from jarvis.listening import whisper_setup
+        whisper_setup._probe_cuda_available.cache_clear()
 
     def test_setup_nvidia_dll_path_adds_pip_package_dirs(self):
         """_setup_nvidia_dll_path adds NVIDIA pip package bin dirs to PATH."""
         import os
-        from jarvis.listening.listener import _setup_nvidia_dll_path
+        from jarvis.listening.whisper_setup import _setup_nvidia_dll_path
 
         original_path = os.environ.get("PATH", "")
 
@@ -323,11 +323,11 @@ class TestWindowsCudaDetection:
         """When neither cuBLAS nor cuDNN can be loaded, the probe forces CPU."""
         mock_ctypes = MagicMock()
         mock_ctypes.CDLL.side_effect = OSError("not found")
-        with patch("jarvis.listening.listener.sys") as mock_sys:
+        with patch("jarvis.listening.whisper_setup.sys") as mock_sys:
             mock_sys.platform = "win32"
-            with patch("jarvis.listening.listener._setup_nvidia_dll_path"):
+            with patch("jarvis.listening.whisper_setup._setup_nvidia_dll_path"):
                 with patch.dict("sys.modules", {"ctypes": mock_ctypes}):
-                    from jarvis.listening.listener import _probe_windows_cuda_libraries
+                    from jarvis.listening.whisper_setup import _probe_windows_cuda_libraries
 
                     device, missing = _probe_windows_cuda_libraries("auto")
 
@@ -338,11 +338,11 @@ class TestWindowsCudaDetection:
         """When both libraries load, the probe leaves the device choice alone."""
         mock_ctypes = MagicMock()
         mock_ctypes.CDLL.return_value = MagicMock()
-        with patch("jarvis.listening.listener.sys") as mock_sys:
+        with patch("jarvis.listening.whisper_setup.sys") as mock_sys:
             mock_sys.platform = "win32"
-            with patch("jarvis.listening.listener._setup_nvidia_dll_path"):
+            with patch("jarvis.listening.whisper_setup._setup_nvidia_dll_path"):
                 with patch.dict("sys.modules", {"ctypes": mock_ctypes}):
-                    from jarvis.listening.listener import _probe_windows_cuda_libraries
+                    from jarvis.listening.whisper_setup import _probe_windows_cuda_libraries
 
                     device, missing = _probe_windows_cuda_libraries("auto")
 
@@ -351,9 +351,9 @@ class TestWindowsCudaDetection:
 
     def test_probe_short_circuits_off_windows(self):
         """The probe is a no-op on non-Windows platforms regardless of device."""
-        with patch("jarvis.listening.listener.sys") as mock_sys:
+        with patch("jarvis.listening.whisper_setup.sys") as mock_sys:
             mock_sys.platform = "linux"
-            from jarvis.listening.listener import _probe_windows_cuda_libraries
+            from jarvis.listening.whisper_setup import _probe_windows_cuda_libraries
 
             device, missing = _probe_windows_cuda_libraries("auto")
 

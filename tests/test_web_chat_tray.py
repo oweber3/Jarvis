@@ -113,15 +113,13 @@ class TestChatEntry:
 
 @pytest.mark.unit
 class TestReadingTheSetting:
-    def test_settings_give_the_configured_port(self, monkeypatch):
-        monkeypatch.setattr("jarvis.config.load_settings",
-                            lambda: type("S", (), {"web_chat_port": 9200})())
+    def test_settings_give_the_configured_port(self):
+        from jarvis.config import update_config_values
+        assert update_config_values({"web_chat_port": 9200})
         assert app_mod.configured_web_chat_port() == 9200
 
-    def test_an_unreadable_configuration_uses_the_default_port(self, monkeypatch):
-        def boom():
-            raise OSError
-
-        monkeypatch.setattr("jarvis.config.load_settings", boom)
-        from jarvis.config import get_default_config
+    @pytest.mark.parametrize("contents", ["{", '{"web_chat_port": "nine"}', '{"web_chat_port": 1}'])
+    def test_an_unusable_setting_uses_the_default_port(self, contents):
+        from jarvis.config import default_config_path, get_default_config
+        default_config_path().write_text(contents, encoding="utf-8")
         assert app_mod.configured_web_chat_port() == get_default_config()["web_chat_port"]

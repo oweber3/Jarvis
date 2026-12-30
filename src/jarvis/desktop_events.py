@@ -24,6 +24,7 @@ class DesktopEvent(StrEnum):
     MICROPHONE_UNAVAILABLE = "microphone_unavailable"
     SPEECH_UNAVAILABLE = "speech_unavailable"
     LISTENER_EXITED = "listener_exited"
+    LISTENER_HEARING = "listener_hearing"
     LISTENER_READY = "listener_ready"
     WHISPER_PREPARING = "whisper_preparing"
     WHISPER_READY = "whisper_ready"

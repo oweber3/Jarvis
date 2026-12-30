@@ -82,9 +82,11 @@ resident for the daemon's lifetime.
 The daemon fills the tools cache with `registry.start_mcp_discovery(mcps, on_done)`
 on a background thread (`mcp-discovery`), so starting servers (an `npx`
 download can take seconds) overlaps TTS, Whisper and model warm-ups instead
-of holding them up. The MCP client module is imported on the calling thread
-first, so its DLL loads never race the speech models' on the Windows loader
-lock. When discovery ends, `on_done` prints one line per server (tools
+of holding them up. The MCP client module takes about half a second to import.
+It is imported on that thread once the microphone is already open
+(`listening/listening.spec.md`, Head start), and on the calling thread
+otherwise, so its DLL loads never race the listener's microphone check on the
+Windows loader lock. When discovery ends, `on_done` prints one line per server (tools
 available, an error, or none discovered), and only then is the cache
 released:
 
