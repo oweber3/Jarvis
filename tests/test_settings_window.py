@@ -829,29 +829,32 @@ class TestMissingMicrophone:
         monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg))
 
         main_thread = threading.current_thread().name
+        started_worker = threading.Event()
         release = threading.Event()
         called_on = []
 
         def slow_devices():
             called_on.append(threading.current_thread().name)
-            release.wait(2.0)
+            started_worker.set()
+            release.wait(10.0)
             return [("", "System Default"), ("0", "Built-in Microphone")]
 
         monkeypatch.setattr("desktop_app.settings_window.get_input_devices", slow_devices)
         from desktop_app.settings_window import SettingsWindow
 
-        started = time.monotonic()
         win = SettingsWindow()
-        elapsed = time.monotonic() - started
         try:
-            assert elapsed < 1.0, f"SettingsWindow.__init__ blocked for {elapsed:.2f}s"
+            # __init__ returned even though slow_devices() is still blocked on release.
+            assert not release.is_set()
             assert win._widgets["voice_device"].currentData() == "0"
+            assert started_worker.wait(2.0)
+            assert called_on and called_on[0] != main_thread
+            assert win._widgets["voice_device"].currentText() == "0 (checking)"
             release.set()
             deadline = time.monotonic() + 2.0
             while win._widgets["voice_device"].currentText() != "Built-in Microphone" and time.monotonic() < deadline:
                 QTest.qWait(20)
             combo = win._widgets["voice_device"]
-            assert called_on and called_on[0] != main_thread
             assert combo.currentData() == "0"
             assert combo.currentText() == "Built-in Microphone"
         finally:
