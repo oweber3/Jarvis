@@ -88,9 +88,12 @@ _TRAY_FALLBACK_COLOURS = {
 }
 
 
+_IDLE_ORB_STATES = frozenset({"offline", "starting up", "error", "muted"})
+
+
 def tray_icon_name(listening: bool, orb_state: str) -> str:
     """The tray icon file for the daemon state: idle, listening, or thinking while a reply is worked out."""
-    if not listening:
+    if not listening or orb_state in _IDLE_ORB_STATES:
         return "icon_idle.png"
     return "icon_thinking.png" if orb_state == "thinking" else "icon_listening.png"
 
@@ -2618,6 +2621,8 @@ class JarvisSystemTray:
                 if read_config_file().get("ready_sound_enabled", True) is True:
                     play_ready_sound()
                 debug_log("desktop listener ready", "desktop")
+            if getattr(self, "tray_icon", None) is not None:
+                self.update_icon()
         elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
                        DesktopEvent.LISTENER_EXITED):
             self._awaiting_listener = False
@@ -2626,6 +2631,8 @@ class JarvisSystemTray:
             self.status_action.setText("Listening unavailable")
             set_menu_icon(self.status_action, "dot", "warning_light")
             self._settings_status("unavailable")
+            if getattr(self, "tray_icon", None) is not None:
+                self.update_icon()
         self._notifications.milestone(event)
 
     def _maybe_add_cuda_recovery_action(self, help_menu: QMenu) -> None:
@@ -3111,12 +3118,18 @@ class JarvisSystemTray:
         """Update the tray icon based on current state."""
         orb_state = "offline"
         if self.is_listening:
-            try:
-                from desktop_app.face_widget import get_jarvis_state
-                from desktop_app.orb_widget import orb_state_for
-                orb_state = orb_state_for(get_jarvis_state().state.value).value
-            except Exception:
-                orb_state = "idle"
+            override = getattr(getattr(getattr(self, "face_window", None), "orb", None), "_override", None)
+            if override is not None:
+                orb_state = override.value
+            elif getattr(self, "_awaiting_listener", False):
+                orb_state = "starting up"
+            else:
+                try:
+                    from desktop_app.face_widget import get_jarvis_state
+                    from desktop_app.orb_widget import orb_state_for
+                    orb_state = orb_state_for(get_jarvis_state().state.value).value
+                except Exception:
+                    orb_state = "idle"
         icon_name = tray_icon_name(self.is_listening, orb_state)
         if icon_name == getattr(self, "_tray_icon_name", None):
             return
