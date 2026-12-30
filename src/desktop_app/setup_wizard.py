@@ -4650,7 +4650,7 @@ class CompletePage(ScrollableWizardPage):
         super().__init__(parent)
         self.setFinalPage(True)
         self._checking: Optional[StatusCheckWorker] = None
-        self._checked = False
+        self._check_due = False
         self.question("I'm ready.")
 
         layout = QVBoxLayout()
@@ -4664,22 +4664,31 @@ class CompletePage(ScrollableWizardPage):
 
     def initializePage(self):
         wizard = self.wizard()
-        name = wizard.name_page.saved_name if isinstance(wizard, SetupWizard) else ""
-        self.question(f"I'm ready, {name}." if name else "I'm ready.")
+        self._name = wizard.name_page.saved_name if isinstance(wizard, SetupWizard) else ""
+        self._headline("I'm ready")
         self._missing.hide()
-        self._checked = False
+        # Shown on its own, as the screenshot tools do, there was no setup whose result needs checking.
+        self._check_due = isinstance(wizard, SetupWizard) and wizard.startId() != wizard.complete_page_id
 
     def showEvent(self, event):
         super().showEvent(event)
         # Start-up does not reopen setup for a missing model, so anything missing is said here.
-        if not self._checked and not _uses_openai_compatible():
-            self._checked = True
+        if self._check_due and not _uses_openai_compatible():
+            self._check_due = False
             self._checking = StatusCheckWorker()
             self._checking.status_ready.connect(self._on_checked)
             self._checking.start()
 
+    def _headline(self, words: str):
+        self.question(f"{words}, {self._name}." if self._name else f"{words}.")
+
+    def spoken_question(self) -> str:
+        # Nothing is claimed aloud until the check says it is true.
+        return "" if self._checking is not None else super().spoken_question()
+
     def _on_checked(self, status: OllamaStatus):
         self._checking = None
+        wizard = self.wizard()
         if not status.is_cli_installed:
             missing = "Ollama isn't installed yet, so I can't answer."
         elif not status.is_server_running:
@@ -4688,13 +4697,14 @@ class CompletePage(ScrollableWizardPage):
             missing = ("Some models aren't downloaded yet, so I can't answer properly: "
                        f"{', '.join(status.missing_models)}.")
         else:
-            self._missing.hide()
-            return
-        if not status.is_server_running or status.missing_models:
-            missing += " Help > Setup Wizard in my tray menu sorts it out."
-        self._missing.setText(missing)
-        self._missing.show()
-        debug_log("setup finished with something still missing", "setup")
+            missing = ""
+        if missing:
+            self._headline("Almost ready")
+            self._missing.setText(f"{missing} Help > Setup Wizard in my tray menu sorts it out.")
+            self._missing.show()
+            debug_log("setup finished with something still missing", "setup")
+        if isinstance(wizard, SetupWizard) and wizard.currentPage() is self:
+            wizard.speak()
 
     def first_focus(self):
         wizard = self.wizard()

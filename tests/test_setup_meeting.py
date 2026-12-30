@@ -84,6 +84,7 @@ def question(wizard):
 
 def speaking(speaker, wizard):
     """Wait until the current page's question is playing, and return it."""
+    wait_for(lambda: question(wizard), "nothing to say on this page")
     line = question(wizard)
     assert line
     wait_for(lambda: speaker.playing == {line}, f"never said {line!r}: {speaker.started}")
@@ -606,6 +607,9 @@ def test_finishing_says_plainly_what_is_still_missing(speaker, open_wizard, worl
     page = wizard.currentPage()
     wait_for(page._missing.isVisible)
     assert setup_wizard.get_required_models()[0] in page._missing.text()
+    # Jarvis never says he is ready while something he needs is missing.
+    assert speaking(speaker, wizard).startswith("Almost ready")
+    assert not any(line.startswith("I'm ready") for line in speaker.started)
 
 
 def test_the_finish_page_has_nothing_to_warn_about_when_all_is_well(speaker, open_wizard, world):

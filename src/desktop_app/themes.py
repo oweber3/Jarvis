@@ -1547,6 +1547,9 @@ _SETUP_TEMPLATE = Template("""
         color: $text_muted;
         font-size: 15px;
     }
+    QWizard#setupWindow QLabel#notice_warning {
+        font-size: 15px;
+    }
     QWizard#setupWindow QLabel#setupLarge {
         font-size: 19px;
     }

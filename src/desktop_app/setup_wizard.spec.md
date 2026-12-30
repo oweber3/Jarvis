@@ -1,6 +1,6 @@
 # Setup Wizard Specification
 
-First-time setup: it meets what Jarvis needs to run, then makes Jarvis personal.
+First-time setup is a meeting with Jarvis: he asks one question at a time, meets what he needs to run, then gets to know the person.
 
 ## Overview
 
@@ -34,26 +34,33 @@ A wizard that cannot be opened leaves the flag set, and a flag that cannot be sa
 
 Each page saves under the shared config lock. A failed read or save reports the problem and prevents the page claiming success. An unreadable file is never replaced.
 
-## Layout and overflow
+## The meeting
 
-The wizard follows the desktop appearance through the shared stylesheet in themes.py.
-Pages use plain titles and a four-stage header with Start,
-Set up, Personalise, Ready, which only moves forwards on either route. Titles, buttons, status rows and messages are plain text, never
-emoji; status rows show their state in the status colour (`[tone]`), and the final page shows a
-line icon from the palette. The standard window is 960 × 780, bounded
-by the available screen. Normal page content fits without scrolling at this
-size. Provider choices, connection/model settings, and chat/fast selectors use
-paired columns at page widths of at least 820 pixels and stack below that.
-Cards use layout margins rather than additional stylesheet padding. Editable
-dropdowns apply their padding once, on the outer control. Exit sits apart
-from Back and the primary action in the footer.
+### The shared frame (`setup_look.py`)
 
-Every page provides a scroll viewport for content that exceeds the window.
-`ScrollableWizardPage` wraps ordinary page layouts; pages with a dedicated
-scroll area retain it. Content keeps its minimum usable size, including
-after status text or optional controls appear. Navigation stays outside the
-scrolling content. The initial window size is bounded by the available screen;
-page transitions and model installation do not force a larger window.
+Every page is the same frame: the orb at the top centre, a large question in Jarvis's voice, at most one short helper line, the content, and a footer with **Skip** on the left, progress dots in the middle and the main button on the right. **Back** (top left), the voice switch and **Exit** (top right) are quiet controls. There is no stage header and no page title above a card. Cards are plain groups with no border or padding; only a choice draws a shape round itself. Content sits in one centred column (520 to 860 pixels, by page). Titles, buttons, status rows and messages are plain text, never emoji; status rows show their state in the status colour (`[tone]`).
+
+The window follows the desktop appearance through `themes.py`, whose setup rules all begin `QWizard#setupWindow` so nothing else in the app is affected. The accent (selected choice, active dot, underline, focus) comes from the chosen orb colour through `setup_accent`, adjusted until it reads against the background in light and dark.
+
+The window has one `OrbWidget` (`orb_widget.spec.md`) for its whole life. It is large on the first and last pages, smaller elsewhere and smallest where the content needs the room, and glides between sizes. It is driven by its own state override and level source, never the running Jarvis's: idle by default, speaking while Jarvis talks, listening during the microphone test (with rings that widen with the level) and thinking during checks, downloads and saves. It ignores the mouse, and animates only while visible. With reduced motion it does not glide and pages do not fade; otherwise a page change fades in briefly.
+
+The progress dots show the steps still to come (setting up, when a technical page is involved, then name, style, memories, connections, microphone), only move forwards on either route, and carry an accessible name such as "Step 2 of 6: Your name". The first page has no dots.
+
+### Speaking (`setup_voice.py`)
+
+Jarvis says each page's question, and each new step of the memories page, aloud. Only a local voice is used: the one being chosen on the personality page, otherwise the configured one. Rendering and downloading happen off the GUI thread. A voice that is not on this computer is fetched once in the background while setup stays silent, and speaks from the next question after it arrives. A failed download, a missing sound device or no network means silence, never a dialog or a wait.
+
+Speech stops at once on moving to another page or step, muting, playing a sample, starting the microphone test, hiding or closing. Nothing is said while the microphone test runs. The questions and the user's name are spoken; notes, pasted memories and typed text never are, and nothing spoken is logged.
+
+The voice switch is on every page and holds for the rest of setup. Setup starts muted when `tts_enabled` is false or a screen reader is running, so no question is read twice.
+
+### Skip and the keyboard
+
+**Skip** saves nothing from the page and moves on. It is not offered on the first and last pages, and does nothing while a save is under way. Enter presses the main button, Escape leaves as Exit does, and a page opens with the keyboard on its field or its main button, never on Back, Skip, mute or Exit. A page that redraws itself keeps the keyboard where it is. Choices, dots and rows have accessible names.
+
+### Overflow
+
+The standard window is 960 × 780, bounded by the available screen, and normal page content fits without scrolling at this size. Every page is a `ScrollableWizardPage`: its content scrolls when the window or larger text needs it, keeps its minimum usable size after status text or optional controls appear, and leaves the footer in place. Provider choices, connection/model settings and chat/fast selectors use paired columns where the column is at least 700 pixels wide and stack below that. Editable dropdowns apply their padding once, on the outer control. Page changes and model installation do not force a larger window.
 
 ## Page Flow
 
@@ -65,7 +72,7 @@ Start ─┬─ Recommended: [Ollama Install] → [Ollama Server] → [Models] �
                                                                                                     ▼
                                    Cloud Reply Modes → Dictation → MCP Servers → Search Providers → [Location]
                                                                                                     ▼
-          About you → Make Jarvis yours → Bring your memories → Connect what you use → Try it → Complete
+          Name → About you → Personality → Memories → Connect → Microphone → Complete
 ```
 
 Pages in brackets are conditional. **Back** retraces the pages actually shown, on both routes, and Exit is offered on every page before Complete.
@@ -91,24 +98,25 @@ Pages in brackets are conditional. **Back** retraces the pages actually shown, o
 | 11 | **MCP Servers** | Everything route | `mcps` |
 | 12 | **Search Providers** | Everything route | `brave_search_api_key` (credential store), `wikipedia_fallback_enabled` |
 | 13 | **Location** | Everything route, location enabled but detection failing | `location_ip_address` |
-| 14 | **About you** | Always (optional) | Memories, not config |
-| 15 | **Make Jarvis yours** | Always (optional) | `personality`, `personality_custom_text`, voice keys, `personality_voices` |
-| 16 | **Bring your memories** | Always (optional) | Memories; `<mode>_share_long_term_memory` when ticked |
-| 17 | **Connect what you use** | Always (optional) | `apple_music_enabled` |
-| 18 | **Try it** | Always (optional) | `voice_device` |
-| 19 | **Complete** | Always | `first_setup_pending` cleared on finish |
+| 14 | **Name** | Always (optional) | Memories, not config |
+| 15 | **About you** | Always (optional) | Memories, not config |
+| 16 | **Personality** | Always (optional) | `personality`, `personality_custom_text`, voice keys, `personality_voices` |
+| 17 | **Memories** | Always (optional) | Memories; `<mode>_share_long_term_memory` when ticked |
+| 18 | **Connect** | Always (optional) | `apple_music_enabled` |
+| 19 | **Microphone** | Always (optional) | `voice_device` |
+| 20 | **Complete** | Always | `first_setup_pending` cleared on finish |
 
 Fields suffixed `?` are written only when non-empty (minimal-config invariant).
 
 ### Page Details
 
-Each page's title and subtitle say what that step is for, in short British English, and no two pages share a title. The Provider Choice page is about *how* the language models run; the Models page is about *which* models to download and use; the Welcome / Status page is a check of Ollama on this PC, not a greeting.
+Each page's question and helper line say what that step is for, in short British English, and no two pages share a question. The Provider Choice page is about *how* the language models run; the Models page is about *which* models to download and use; the Welcome / Status page is a check of Ollama on this PC, not a greeting.
 
-**StartPage**: one sentence of welcome and two choices, "Use recommended settings" (chosen to begin with) and "Choose everything myself". Unless the saved provider is OpenAI-compatible, a `StatusCheckWorker` checks Ollama off the UI thread when the page opens. Next waits for its answer while the recommended route is chosen, since that route depends on it. A check that fails reads as nothing ready. `recommended_chosen()` and `choose(recommended=...)` are the route's interface.
+**StartPage**: "Hello, I'm Jarvis." The main button, **Get started**, takes the recommended route; a quiet link, "I'd rather choose every setting", takes the other. Coming back offers the recommended route again. Unless the saved provider is OpenAI-compatible, a `StatusCheckWorker` checks Ollama off the UI thread when the page opens. Get started waits, with a short message, for that answer, since the recommended route depends on it. A check that fails reads as nothing ready. `recommended_chosen()` and `choose(recommended=...)` are the route's interface.
 
-**ProviderChoicePage** — Titled "Choose how your models run"; the subtitle says the models themselves are chosen on a later step. Two cards (radio buttons in a shared `QButtonGroup` so they are mutually exclusive across the separate card frames): Ollama (recommended) and OpenAI-compatible server. The copy makes clear both options are local: the OpenAI-compatible card describes pointing at another local app (LM Studio, oMLX, llama.cpp, vLLM, LocalAI) on your own machine or network, not a cloud service. Preselects from the current `llm_provider`. On validate, writes `llm_provider`, omitting it for Ollama. Switching from the OpenAI-compatible server to Ollama also clears `embedding_provider` and `embedding_base_url`, so memory text is embedded by the configured Ollama and no longer sent to a separate server. Confirming the provider already in use changes neither. Chat connection details and stored keys are kept for both providers. Removing a key is a separate, confirmed action in Settings. `nextId` routes to the selected provider path.
+**ProviderChoicePage** — Asks "Where should my models run?"; the helper line says the models themselves are chosen on a later step. Two cards (radio buttons in a shared `QButtonGroup` so they are mutually exclusive across the separate card frames): Ollama (recommended) and OpenAI-compatible server. The copy makes clear both options are local: the OpenAI-compatible card describes pointing at another local app (LM Studio, oMLX, llama.cpp, vLLM, LocalAI) on your own machine or network, not a cloud service. Preselects from the current `llm_provider`. On validate, writes `llm_provider`, omitting it for Ollama. Switching from the OpenAI-compatible server to Ollama also clears `embedding_provider` and `embedding_base_url`, so memory text is embedded by the configured Ollama and no longer sent to a separate server. Confirming the provider already in use changes neither. Chat connection details and stored keys are kept for both providers. Removing a key is a separate, confirmed action in Settings. `nextId` routes to the selected provider path.
 
-**WelcomePage / Status** — Reached only on the Ollama branch, titled "Check Ollama on this PC". Status dashboard showing CLI, server, models, location, and MLX Whisper (Apple Silicon) readiness; a background `StatusCheckWorker` populates `wizard.ollama_status`. Leads into the first applicable Ollama page via `SetupWizard.ollama_entry_page_id()` (install if the CLI is missing, server if it is not running, else models).
+**WelcomePage / Status** — Reached only on the Ollama branch, asks "Is Ollama ready?". Status dashboard showing CLI, server, models, location, and MLX Whisper (Apple Silicon) readiness; a background `StatusCheckWorker` populates `wizard.ollama_status`. Leads into the first applicable Ollama page via `SetupWizard.ollama_entry_page_id()` (install if the CLI is missing, server if it is not running, else models).
 
 **OpenAICompatiblePage** — Shown only on the OpenAI-compatible path. Guided rather than freeform, designed so the common case is "Connect, then Next":
 
@@ -126,11 +134,11 @@ Each page's title and subtitle say what that step is for, in short British Engli
 
 While model downloads are in progress the Models page keeps its list fixed, even on re-entry. Model choices, linking, Install and Skip are unavailable until the downloads finish or fail. A completed download always belongs to the model that was requested.
 
-**ModelsPage** — Titled "Choose which models to download". Uses two `QComboBox` dropdowns for model selection (chat + fast) instead of checkable buttons, eliminating layout compression. A link checkbox (default unchecked) lets the user optionally lock both models to the same ID. The chat dropdown lists all `SUPPORTED_CHAT_MODELS`, the VRAM-tiered catalogue the recommendation below picks from (the tested tool-use models in `TOOL_USE_CHAT_MODELS` are deliberate picks offered in Settings, never recommended by graphics memory, and the start-up model check accepts both sets); the fast dropdown lists only the fast-suitable subset (`qwen3.5:0.8b`, `qwen3.5:4b`, `gemma4:e2b`). Defaults: chat = `DEFAULT_CHAT_MODEL`, fast = `DEFAULT_FAST_MODEL`. Saved chat and fast models are selected even outside the catalogue, with extra choices marked current. Hardware recommendations apply to new setups and deliberate model changes only. On open, runs VRAM detection via `detect_total_vram_mb()` (DXGI on Windows, `nvidia-smi` elsewhere). The VRAM budget includes the chat model, fast model, the embedding model (`nomic-embed-text`, 1 GB), and the whisper model (read from config after WhisperSetupPage runs — ranges from 1 GB for tiny to 6 GB for large-v3-turbo). If VRAM is below the default model's requirement (including overhead), a warning banner appears with a recommendation to switch to `qwen3.5:0.8b`, and the chat model auto-switches. When the user selects a smaller chat model than the current fast model, or the total (chat + fast + embed + whisper) exceeds the detected VRAM, the fast model auto-downgrades to the largest fast-suitable model that fits the budget. Installs: selected chat model + embedding model (`nomic-embed-text`) + fast model (when it differs from chat). Progress bar and log output during `ollama pull`. User can skip if models are already present.
+**ModelsPage** — Asks "Which models should I use?". Uses two `QComboBox` dropdowns for model selection (chat + fast) instead of checkable buttons, eliminating layout compression. A link checkbox (default unchecked) lets the user optionally lock both models to the same ID. The chat dropdown lists all `SUPPORTED_CHAT_MODELS`, the VRAM-tiered catalogue the recommendation below picks from (the tested tool-use models in `TOOL_USE_CHAT_MODELS` are deliberate picks offered in Settings, never recommended by graphics memory, and the start-up model check accepts both sets); the fast dropdown lists only the fast-suitable subset (`qwen3.5:0.8b`, `qwen3.5:4b`, `gemma4:e2b`). Defaults: chat = `DEFAULT_CHAT_MODEL`, fast = `DEFAULT_FAST_MODEL`. Saved chat and fast models are selected even outside the catalogue, with extra choices marked current. Hardware recommendations apply to new setups and deliberate model changes only. On open, runs VRAM detection via `detect_total_vram_mb()` (DXGI on Windows, `nvidia-smi` elsewhere). The VRAM budget includes the chat model, fast model, the embedding model (`nomic-embed-text`, 1 GB), and the whisper model (read from config after WhisperSetupPage runs — ranges from 1 GB for tiny to 6 GB for large-v3-turbo). If VRAM is below the default model's requirement (including overhead), a warning banner appears with a recommendation to switch to `qwen3.5:0.8b`, and the chat model auto-switches. When the user selects a smaller chat model than the current fast model, or the total (chat + fast + embed + whisper) exceeds the detected VRAM, the fast model auto-downgrades to the largest fast-suitable model that fits the budget. Installs: selected chat model + embedding model (`nomic-embed-text`) + fast model (when it differs from chat). Progress bar and log output during `ollama pull`. User can skip if models are already present.
 
 **WhisperSetupPage** — Always shown first (it has no LLM dependencies and its model selection informs the later memory budget). Language mode toggle (multilingual vs English-only), then model size selection from hardcoded options via a slider. An unlisted saved model has its own Current stop and retains its exact identifier or path until another choice is made. Each model name sits above its slider stop and its download size and memory (two lines) below it, with the selected model's description underneath. The labels are centred on their stops (the first and last align to the slider's ends), are reused rather than recreated when the language changes, and never overlap: the row's minimum width keeps neighbours apart, so a window too narrow for them scrolls instead. Apple Silicon: additional FFmpeg and MLX Whisper installation buttons. Both backends offer `large-v3-turbo` in multilingual mode. The wizard saves that name and the listener resolves the pinned faster-whisper snapshot or MLX repository. Switching from Turbo to English-only selects `medium.en`. Exposes a `get_whisper_vram_mb()` static method used by both provider paths for memory estimates. `nextId` routes to Provider Choice.
 
-**CloudModesPage** — "Cloud reply modes (optional)", reached from Models (Ollama path) and from the OpenAI-compatible page, and leading to Dictation. It offers the optional Claude and Codex reply modes (`jarvis/bridge/bridge.spec.md`) without replacing the local setup. Two cards, each with an unticked switch, "Allow Claude Mode" and "Allow Codex Mode", preselected only from an existing `claude_enabled` / `codex_enabled` of `true` (safe re-entry). Each card says plainly that in that mode requests, the chosen context and tool results are sent to Anthropic or OpenAI using the user's own sign-in. Each card shows whether the CLI is installed and signed in: on open, and again on its "Check again" button, a `_CloudCheckWorker` runs `check_cloud_mode(mode)` off the UI thread, which calls the bridge's own `lifecycle.check_sign_in` (Claude: `claude auth status`; Codex: start the app-server child, `account/read`, stop it). No session, thread or turn starts and no request content is sent. When the CLI is missing, signed out, signed in with an API key, too old or cannot be checked (a check that raises counts as this), the status is a warning and a note says how to fix it (install link, sign-in command); the switch stays usable, since the bridge checks again whenever the mode starts. `isComplete` is always true, so the page can be skipped with nothing ticked. On validate, a ticked switch writes `<mode>_enabled: true` and an unticked one removes a `true` value; nothing else is written and `reply_mode` is never touched, so Jarvis still starts in local mode and the offline path is unchanged. A footer says that allowing a mode does not switch to it. It explains separate API billing and sharing, and directs the owner to Settings > Assistant > Custom API. The wizard neither probes nor changes that connection.
+**CloudModesPage** — Asks "May I ask Claude or ChatGPT?", reached from Models (Ollama path) and from the OpenAI-compatible page, and leading to Dictation. It offers the optional Claude and Codex reply modes (`jarvis/bridge/bridge.spec.md`) without replacing the local setup. Two cards, each with an unticked switch, "Allow Claude Mode" and "Allow Codex Mode", preselected only from an existing `claude_enabled` / `codex_enabled` of `true` (safe re-entry). Each card says plainly that in that mode requests, the chosen context and tool results are sent to Anthropic or OpenAI using the user's own sign-in. Each card shows whether the CLI is installed and signed in: on open, and again on its "Check again" button, a `_CloudCheckWorker` runs `check_cloud_mode(mode)` off the UI thread, which calls the bridge's own `lifecycle.check_sign_in` (Claude: `claude auth status`; Codex: start the app-server child, `account/read`, stop it). No session, thread or turn starts and no request content is sent. When the CLI is missing, signed out, signed in with an API key, too old or cannot be checked (a check that raises counts as this), the status is a warning and a note says how to fix it (install link, sign-in command); the switch stays usable, since the bridge checks again whenever the mode starts. `isComplete` is always true, so the page can be skipped with nothing ticked. On validate, a ticked switch writes `<mode>_enabled: true` and an unticked one removes a `true` value; nothing else is written and `reply_mode` is never touched, so Jarvis still starts in local mode and the offline path is unchanged. A footer says that allowing a mode does not switch to it. It explains separate API billing and sharing, and directs the owner to Settings > Assistant > Custom API. The wizard neither probes nor changes that connection.
 
 **DictationPage** — Enable/disable dictation, hotkey selection dropdown (4 presets, plus the saved hotkey marked current when it is none of them), filler word removal toggle with delay warning. Reads current config values on open so re-running the wizard preserves user choices.
 
@@ -144,19 +152,23 @@ Node.js is not bundled. While a ticked server needs it (`MCPEntry.needs_node`, l
 
 ### Personal pages (`meet_pages.py`)
 
-Each can be passed untouched. An unchanged page writes nothing. A save runs off the UI thread, and Exit, Esc and closing the window wait for it to finish. A voice sample or microphone test is stopped by leaving.
+Each can be passed untouched or skipped. An unchanged page writes nothing. A save runs off the UI thread, and Exit, Esc and closing the window wait for it to finish. A voice sample or microphone test is stopped by leaving.
 
-**AboutYouPage**: what Jarvis should call the user, and one fact per line. Saved as memories through `store_facts` (`jarvis/memory/memory_import.spec.md`). The import keeps or refuses a whole batch, so the page first checks each line and the name with the import's own cleaning and limits (`MAX_ITEM_CHARS`, `MAX_ITEMS`), names the one to change and leaves the text for editing. Nothing is cut or dropped. Saved memories are not edited here, so a name changed after saving is stored as "The user now prefers to be called ...".
+**NamePage** ("What should I call you?", one underlined field) and **AboutYouPage** ("Anything I should know about you?", one fact per line): each saves its own answer as memories through `store_facts` (`jarvis/memory/memory_import.spec.md`). The import keeps or refuses a whole batch, so a page first checks its text with the import's own cleaning and limits (`MAX_ITEM_CHARS`, `MAX_ITEMS`), names the line to change and leaves the text for editing. Nothing is cut or dropped. Saved memories are not edited here, so a name changed after saving is stored as "The user now prefers to be called ...".
 
-**PersonalityPage**: Butler, Friendly, Plain or Custom, a voice, and a Play button that renders a local sample (`jarvis/personality.spec.md`, `jarvis/output/tts.spec.md`).
+**PersonalityPage** ("How should I talk?"): Butler, Friendly, Plain and Custom as pills, a speech bubble with one fixed sample line for the chosen style (with the name when known), a voice, and a Play button that says that line with a local voice (`jarvis/personality.spec.md`, `jarvis/output/tts.spec.md`). Custom reveals its text box.
 
-**BringMemoriesPage**: copy a question to another assistant, paste its answer, review the items and save the ticked ones. Over-long or empty edited items are named by number before saving. With ticked items unsaved, the first Next stays on the page and says to press "Remember these" or press Next again to leave them out; the next Next with the same selection continues. The review survives going Back. For each allowed cloud mode, an unticked box offers to share long-term memory with it.
+**BringMemoriesPage** has three steps, and Back walks them before leaving the page:
 
-**ConnectPage**: says whether calendar, email and smart home are on and where to set them up (no sign-in happens in the wizard), and offers Apple Music.
+1. "Does another assistant already know you?": copy a question, ask it there, paste the answer.
+2. "Here's what I found.": one line per fact with a tick. Choosing a line leaves it out (struck through, and unticked for screen readers). "Edit wording" opens the text. The main button reads "Remember N" for the ticked lines, and Skip leaves them all out. Over-long or empty edited lines are named by number before saving. The review survives going Back, and what is already saved is not saved again.
+3. Only when a cloud mode is allowed: whether it may use long-term memory, unticked.
 
-**TryItPage**: choose a microphone and test its level for up to five seconds. A silent or refused microphone is met with advice that names the operating system's microphone permission setting, since a blocked microphone can deliver only silence.
+**ConnectPage** ("What else do you use?"): three rows saying whether calendar, email and smart home are on and where to set them up (no sign-in happens in the wizard), with the Apple Music switch.
 
-**CompletePage**: success summary with tips about follow-up speech, the tray and History > Memory. Hides Exit, which returns on going Back.
+**TryItPage** ("Say something."): the test starts only from "Test microphone", listens for up to five seconds and shows the level on the orb. The verdict is in plain words. "Change microphone" reveals the list. A silent or refused microphone is met with advice that names the operating system's microphone permission setting, since a blocked microphone can deliver only silence.
+
+**CompletePage**: "I'm ready, Sam." (or "I'm ready."), up to three tips (follow-up speech, the tray, History > Memory) and **Start Jarvis**. It checks Ollama again, off the UI thread. When something is missing the question becomes "Almost ready" and a note says plainly what, and where to fix it; Jarvis speaks only once the check has answered. Exit is hidden, and returns on going Back. Opened on its own, as the screenshot tools do, it checks nothing.
 
 ## Detection Functions
 
@@ -193,6 +205,7 @@ Each can be passed untouched. An unchanged page writes nothing. A save runs off 
 - `_ModelFetchWorker` — fetches the OpenAI-compatible model list off the UI thread, emits via `done`.
 - `_CloudCheckWorker` — runs one cloud mode's sign-in check off the UI thread, emits `(mode, failure reason or None)` via `checked`.
 - `_PageWorker` (`meet_pages.py`): one saving, voice sample or microphone job for a personal page, with a stop flag.
+- `SetupVoice` (`setup_voice.py`): plain daemon threads render, play and fetch; they never touch Qt, and a GUI-thread timer watches them.
 
 ## Settings NOT Configured by Wizard
 
