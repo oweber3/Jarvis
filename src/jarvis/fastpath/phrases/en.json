@@ -15,6 +15,27 @@
     "then",
     "or"
   ],
+  "autopilot_steps": {
+    "guide": ["where is {}", "where's {}", "show me {}", "point to {}", "show me where {} is"],
+    "click": ["click {}", "click on {}"],
+    "on": ["turn on {}", "turn {} on", "switch on {}", "switch {} on", "check {}"],
+    "off": ["turn off {}", "turn {} off", "switch off {}", "switch {} off", "uncheck {}"],
+    "switch": ["switch to {}", "focus {}", "bring {} to the front"],
+    "active_tab": ["this tab", "the current tab", "the active tab", "my current tab"],
+    "left": ["move {} to the left", "move {} left", "put {} on the left", "snap {} left", "snap {} to the left", "put {} on the left half", "move the {} window to the left", "put the {} window on the left", "move {} to the left half of the screen"],
+    "right": ["move {} to the right", "move {} right", "put {} on the right", "snap {} right", "snap {} to the right", "put {} on the right half", "move the {} window to the right", "put the {} window on the right", "move {} to the right half of the screen"],
+    "join": ["and also", "and then", "and", "then"],
+    "corrections": ["no", "not", "don't", "dont", "wait", "stop", "instead", "actually", "cancel", "except", "unless", "if", "or"],
+    "reply": {
+      "guide": "Here it is.",
+      "click": "I clicked it.",
+      "unchanged": "I clicked it, but couldn't verify a change.",
+      "on": "It's on.",
+      "off": "It's off.",
+      "switch": "Switched.",
+      "placed": "Done."
+    }
+  },
   "folders": {
     "downloads": "Downloads",
     "documents": "Documents",

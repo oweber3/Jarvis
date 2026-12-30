@@ -15,7 +15,7 @@ from typing import Any, Callable, List, Optional, Tuple
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..reply.cancellation import Progress
-from . import brains, diagnostics
+from . import brains, diagnostics, direct
 from .brains import BrainError
 from .observer import CannotLook, Glance, Observation
 from .planner import Mark, Step
@@ -722,6 +722,8 @@ class AutopilotService:
             self._require(session, task)
 
         capture = False
+        data = direct.phrases(self._cfg, task.language) if task.own_words and not changed else {}
+        commands = direct.parse(task.instruction, data, guide=True)
         while True:
             check()
             if task.steps >= int(getattr(self._cfg, "autopilot_max_steps", 25)):
@@ -730,10 +732,17 @@ class AutopilotService:
             first = task.voice.first_look() if task.voice and not capture else None
             observation = first[1] if first else task.trace.look(self._observer, capture=capture, cancel=signal)
             check()
-            self._phase(session, "thinking")
             task.steps += 1
             if task.voice:
                 task.voice.steps = task.steps
+            if commands and not capture:
+                started = time.monotonic()
+                step = direct.control(commands[0], observation, data)
+                if step is not None:
+                    task.trace.direct(step, started, early=task.partial)
+                    debug_log("exact Guide target", "autopilot")
+                    return step, observation
+            self._phase(session, "thinking")
             step = task.trace.decide(self._planner.plan, session.brain, task.request(), observation,
                                      language=task.language, history=tuple(task.history[-HISTORY_STEPS:]), changed=changed, cancel=signal)
             check()

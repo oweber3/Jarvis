@@ -430,11 +430,11 @@ class Screen:
         self.is_locked, self.captures_allowed = False, True
         self.follows = True     # every action shows
 
-    def look(self, *, capture=False, read_text=True, cancel=None):
+    def look(self, *, capture=False, read_text=True, cancel=None, controls_only=False):
         self.captures.append(capture)
         return Observation(self.hwnd, "Editor", WINDOW, self.targets, captured=capture, image_size=(400, 300))
 
-    def glance(self, *, picture=False, cancel=None):
+    def glance(self, *, picture=False, cancel=None, controls_only=False):
         # The test editor has a latching Save button. Each successful click visibly changes its state.
         from PIL import Image
         state = "on" if self.follows and len(self.hands.done) % 2 else "off"
@@ -467,6 +467,7 @@ def rig(monkeypatch, mock_config):
                         ("_WINDOW_SEC", 0.03), ("_WAIT_SEC", 0.01), ("_GAP_SEC", 0.001)):
         monkeypatch.setattr(loops, name, value)
     cfg = mock_config
+    cfg.fast_commands_enabled = False  # Exercise scripted planner decisions even on exact names.
     cfg.autopilot_input_enabled, cfg.autopilot_resume_ms = True, 50
     cfg.autopilot_idle_minutes, cfg.autopilot_max_steps, cfg.autopilot_brain = 5, 25, "local"
     from jarvis.platform.windows.apps import Application

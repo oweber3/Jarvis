@@ -101,7 +101,7 @@ class Overlay:
 @pytest.fixture
 def rig():
     r = SimpleNamespace(screen=Screen(), planner=Planner(), overlay=Overlay(), said=[], time=100.0, mode="local",
-                        cfg=SimpleNamespace(autopilot_idle_minutes=5, autopilot_max_steps=25))
+                        cfg=SimpleNamespace(autopilot_idle_minutes=5, autopilot_max_steps=25, fast_commands_enabled=False))
     r.brains, r.new_brain = [], lambda which: Brain("" if which == "local" else which)
 
     def make_brain(_cfg, which):

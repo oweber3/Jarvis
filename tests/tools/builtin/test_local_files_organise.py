@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -303,8 +304,20 @@ def test_without_a_desktop_the_important_move_does_not_happen(home):
 
 def test_results_are_printed_with_an_emoji_line(home):
     source = make(home / 'Downloads' / 'a.txt')
-    context = Mock()
+    context = Mock(cfg=SimpleNamespace(db_path=str(home / 'jarvis.db')))
     lf.LocalFilesTool().run({'operation': 'find', 'path': str(home / 'Downloads'), 'name': 'a'}, context)
     lf.LocalFilesTool().run({'operation': 'rename', 'path': str(source), 'new_name': 'b'}, context)
     lines = [call.args[0] for call in context.user_print.call_args_list]
     assert len(lines) == 2 and all(not line[0].isascii() for line in lines)
+
+
+@pytest.mark.parametrize('operation', ['read', 'rename'])
+def test_autopilot_diagnostics_stay_private_beside_the_database(home, operation):
+    context = Mock(cfg=SimpleNamespace(db_path=str(home / 'custom' / 'jarvis.db')))
+    log = make(home / 'custom' / 'autopilot-logs' / 'session.jsonl', b'private session words')
+    args = {'operation': operation, 'path': str(log)}
+    if operation == 'rename':
+        args['new_name'] = 'shared.jsonl'
+    result = lf.LocalFilesTool().run(args, context)
+    assert not result.success and 'Autopilot logs are private' in result.reply_text
+    assert 'private session words' not in result.reply_text and log.is_file()

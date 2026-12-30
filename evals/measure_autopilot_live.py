@@ -2,7 +2,8 @@
 
 Run with python -m evals.measure_autopilot_live --voice PATH.onnx --model PATH
 from the checkout with src on PYTHONPATH. Both models must be local. --wake
-includes the wake word for comparisons with listeners that require it.
+includes the wake word for comparisons with listeners that require it. --arrange
+checks two invented windows, intercepting placement before any call to Windows.
 """
 import argparse
 import time
@@ -16,6 +17,7 @@ from piper import PiperVoice, SynthesisConfig
 from jarvis import daemon  # load the shared query lock outside the timed region
 from jarvis.autopilot import session
 from jarvis.autopilot.control import Executor
+from jarvis.autopilot.observer import OpenWindow
 from jarvis.autopilot.planner import Step
 from jarvis.listening.listener import VoiceListener, _resample
 from jarvis.tools.registry import run_tool_with_retries
@@ -49,12 +51,23 @@ class Script:
         return Step("say", "Please finish.")
 
 
-def measure(model, source, first, second, delay, noise):
+def measure(model, source, first, second, delay, noise, arrange=False):
     cfg = SimpleNamespace(autopilot_enabled=True, autopilot_brain="local", autopilot_input_enabled=False,
                           whisper_model=source, whisper_language="en", wake_word="jarvis", wake_aliases=[],
-                          voice_debug=False, fast_commands_enabled=False, speaker_verification="off")
+                          voice_debug=False, fast_commands_enabled=arrange, speaker_verification="off")
     hands, overlay, actions = Hands(), Overlay(), []
     hands.during = lambda: actions.append(time.perf_counter())
+    moves = []
+
+    def place(act, cfg, stop):
+        assert not stop.is_set()
+        moves.append((act.window.hwnd, act.text))
+        actions.append(time.perf_counter())
+        return "verified by Windows"
+
+    if arrange:
+        hands.windows = lambda *args: (OpenWindow("w1", 7, 70, "editor", "Editor"),
+                                       OpenWindow("w2", 8, 80, "chrome", "Google Chrome"))
 
     def run(name, args, task, ref):
         assert name == "autopilotAction"
@@ -87,6 +100,8 @@ def measure(model, source, first, second, delay, noise):
         clip += np.random.default_rng(42).normal(0, .004, clip.shape).astype(np.float32)
         # Model a detector stuck high even when WebRTC adapts to this noise.
         listener._vad = SimpleNamespace(is_speech=lambda *args: True)
+    placement = patch("jarvis.autopilot.windows.perform", place)
+    placement.start()
     start = time.perf_counter()
     try:
         for offset in range(0, len(clip) - 319, 320):
@@ -99,6 +114,12 @@ def measure(model, source, first, second, delay, noise):
             print(f"⚠️ No action within five seconds of the last word ({delay:.2f} s planner)")
             return False
         latency = actions[0] - start - len(speech) / RATE
+        if arrange:
+            valid = moves == [(8, "left"), (7, "right")] and len(actions) == 2
+            last = actions[-1] - start - len(speech) / RATE
+            print(f"⏱️ First move {latency * 1000:.0f} ms, last {last * 1000:.0f} ms relative to speech end"
+                  f"   {'both correct' if valid else 'unexpected sequence'}")
+            return valid and latency < 0 < last
         print(f"⏱️ CPU int8, {delay:.2f} s planner, {latency * 1000:.0f} ms after the last word,"
               f" {len(actions)} action(s)")
         return len(actions) == 1 and 0 < latency < 3.5
@@ -107,6 +128,7 @@ def measure(model, source, first, second, delay, noise):
         listener._finish_transcription_worker()
         session.set_service(None)
         session.set_presenter(None)
+        placement.stop()
 
 
 def main():
@@ -115,14 +137,17 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--noise", action="store_true")
     parser.add_argument("--wake", action="store_true")
+    parser.add_argument("--arrange", action="store_true")
     parser.add_argument("--delays", type=float, nargs="+", default=[.9, 1.15, 1.4])
     args = parser.parse_args()
     voice = PiperVoice.load(args.voice)
-    first = render(voice, ("Jarvis, " if args.wake else "") + "click save.")
-    second = render(voice, "And tell me whether the file is still open in the editor on the left.")
+    first = render(voice, ("Jarvis, " if args.wake else "") + ("move Chrome to the left." if args.arrange else "click save."))
+    second = render(voice, "And also move Editor to the right." if args.arrange else
+                    "And tell me whether the file is still open in the editor on the left.")
     model = WhisperModel(args.model, device="cpu", compute_type="int8", local_files_only=True)
     list(model.transcribe(first, language="en")[0])
-    results = [measure(model, args.model, first, second, delay, args.noise) for delay in args.delays]
+    results = [measure(model, args.model, first, second, delay, args.noise, args.arrange)
+               for delay in ([0.] if args.arrange else args.delays)]
     return 0 if all(results) else 1
 
 

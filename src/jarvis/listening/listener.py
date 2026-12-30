@@ -2961,7 +2961,9 @@ class VoiceListener(threading.Thread):
             if getattr(job, "owner", None) is not self._current_owner():
                 return
             playback = getattr(job, "playback", None)
-            if getattr(job, "live", None) is not None or (playback and playback.private):
+            if getattr(job, "live", None) is not None:
+                text, language, low_confidence_events = self._transcribe_audio(job.audio, private=True, live=True)
+            elif playback and playback.private:
                 text, language, low_confidence_events = self._transcribe_audio(job.audio, private=True)
             else:
                 text, language, low_confidence_events = self._transcribe_audio(job.audio)
@@ -4525,7 +4527,7 @@ class VoiceListener(threading.Thread):
             print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)
             self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
-    def _transcribe_audio(self, audio, *, private=False) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
+    def _transcribe_audio(self, audio, *, private=False, live=False) -> tuple[str, Optional[str], tuple[LowConfidenceEvent, ...]]:
         """Run Whisper and return filtered text, language and rejection events."""
         language = getattr(self.cfg, "whisper_language", "")
         language = (language.strip().lower() or None) if isinstance(language, str) else None
@@ -4596,8 +4598,16 @@ class VoiceListener(threading.Thread):
                     debug_log(f"Whisper command hints: {len(hints)}", "voice")
                     options.update(beam_size=5, hotwords=", ".join(hints) or None)
                 with self.transcribe_lock:
+                    model = self.model
+                    if live and hasattr(model, "feature_extractor") and len(audio) <= 13 * 16000:
+                        # faster-whisper mutates its extractor's padding. Keep the weights shared and
+                        # the shorter padding private to this utterance, including during lazy decoding.
+                        from copy import copy
+                        model = copy(model)
+                        model.feature_extractor = copy(model.feature_extractor)
+                        options["chunk_length"] = max(6, math.ceil(len(audio) / 16000) + 1)
                     try:
-                        segments, _info = self.model.transcribe(
+                        segments, _info = model.transcribe(
                             audio, language=language, vad_filter=False,
                             condition_on_previous_text=not short_command,
                             without_timestamps=short_command, **options,
