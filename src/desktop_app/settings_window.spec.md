@@ -52,7 +52,7 @@ With Speech Detection on, Speech Detector offers Automatic (default, included
 offline Silero), WebRTC and Silero (verified download on first use). Explicit
 choices persist. A change takes effect on restart.
 
-- Microphones include the system default and available input devices. An unavailable device does not erase the user's preference. Choice, number, optional number, switch, string, multiline text and list controls keep the types in configuration.
+- Microphones include the system default and available input devices, enumerated off the GUI thread. An unavailable saved device stays visible as unavailable, does not erase the user's preference, and allows switching back to System Default. Choice, number, optional number, switch, string, multiline text and list controls keep the types in configuration.
 - The voice preview follows the chosen engine, local voice and speed. It reports download and hardware information and when Piper stands in for Kokoro. Chatterbox has no preview. The voice enrolment section describes the local enrolment command, reports enrolment and requires confirmation to delete the voiceprint.
 - The computer control page reports Windows capabilities and the current quick command and tool switches, explains the three safety tiers and names the settings edited only in config.json.
 - Secret controls show only stored status, accept masked replacement text and require an explicit Store key action or confirmed removal. The credential store is Windows Credential Manager on Windows and Keychain on macOS. A failed store operation is shown without disclosing the secret.
