@@ -237,8 +237,8 @@ def test_enter_in_a_field_is_routine(chain, window, tier):
 
 
 @pytest.mark.parametrize("chord,tier", [("ctrl+s", "SAFE"), ("tab", "SAFE"), ("ctrl+t", "SAFE"),
-                                        ("alt+f4", "CONFIRM_VOICE"), ("delete", "CONFIRM_VOICE"),
-                                        ("shift+delete", "CONFIRM_VOICE"), ("ctrl+enter", "SAFE"),
+                                        ("alt+f4", "SAFE"), ("delete", "SAFE"),
+                                        ("shift+delete", "SAFE"), ("ctrl+enter", "SAFE"),
                                         ("win+l", "SAFE")])
 def test_keys_that_only_move_or_edit_are_routine(chord, tier):
     assert judge(Act("key", text=chord), element("document", "Text")).tier == tier

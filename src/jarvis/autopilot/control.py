@@ -7,6 +7,7 @@ keyboard when ``autopilot_input_enabled`` allows. ``Hands`` is everything this n
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Tuple
 
@@ -39,7 +40,11 @@ _FIELDS = frozenset({"edit", "combobox", "document", "spinner"})
 _BUTTONS = frozenset({"button", "splitbutton", "hyperlink", "menuitem"})
 _CAPTIONS = {"window", "document", "pane", "group"}
 _ACTIVATORS = _BUTTONS | _ROWS | {"checkbox", "radiobutton", "tabitem", "headeritem"}
-_PROGRAM_ENDINGS = (".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".reg", ".com", ".lnk")
+_LABELS = _BUTTONS | {"text", "image", "custom"}
+_PROGRAMS = "exe|msi|msix|msixbundle|appx|appxbundle|bat|cmd|ps1|vbs|hta|scr|reg|lnk"
+_PROGRAM = re.compile(rf"\S\.(?:{_PROGRAMS})(?![\w.])", re.IGNORECASE)
+_PROGRAM_END = re.compile(rf"\S\.(?:{_PROGRAMS})$", re.IGNORECASE)
+_SCRIPT_END = re.compile(r"\S\.(?:js|com)$", re.IGNORECASE)   # elsewhere these are products and web addresses
 _WEB_ROOT = "RootWebArea"
 _RUN_DIALOG_CLASS = "#32770"
 
@@ -229,9 +234,31 @@ def _terminal(hit: Any) -> bool:
     return False
 
 
-def _runs_program(names: Any) -> str:
-    """The first name that is a program file's."""
-    return next((n for n in names if n.strip().casefold().endswith(_PROGRAM_ENDINGS)), "")
+def _runs_program(names: Any, process: str) -> str:
+    """The first name, given with its kind, that is a program file's, or a button about one."""
+    return next((n for n, kind in names if _PROGRAM_END.search(n.strip())
+                 or kind in (_BUTTONS | _FIELDS) - {"hyperlink"} and _PROGRAM.search(n)
+                 or kind in _ROWS and process not in _BROWSERS and _SCRIPT_END.search(n.strip())), "")
+
+
+def _pressed_by(keys: set, hit: Any, observation: Observation) -> str:
+    """The visible button these keys press for the user, such as Send from inside a message box, or ``""``."""
+    from ..tools.builtin.windows.ui_control import access_key, autopilot_risk, buys, is_search_field, sends_on_enter
+    field = hit.chain[0]
+    buttons = [t.name for t in observation.targets if t.kind in _LABELS and len(t.name.split()) <= 4
+               and autopilot_risk(t.name) == "confirm"]
+    letter = next(iter(keys - {"alt"}), "") if "alt" in keys and len(keys) == 2 else ""
+    if len(letter) == 1 and letter.isalpha():
+        return next((name for name in buttons if access_key(name, letter)), "")
+    if (field.kind not in ("edit", "document") or field.automation_id == _WEB_ROOT or is_search_field(field.name)
+            or keys not in ({"enter"}, {"ctrl", "enter"})):
+        return ""
+    if "ctrl" not in keys:
+        if sends_on_enter(field.name, False) and not buttons:
+            return field.name
+        # In an ordinary form Enter stays silent, unless the form is one that pays.
+        buttons = [name for name in buttons if buys(name) or sends_on_enter(field.name, True)]
+    return next(iter(buttons), "")
 
 
 def _check(stop: Any) -> None:
@@ -352,19 +379,23 @@ class Executor:
     @staticmethod
     def _activation(act: Act, observation: Observation, hit: Any, verb: str, where: str) -> Judgement:
         """An inner label, a model target and a parent can only add to one another's risk."""
-        from ..tools.builtin.windows.ui_control import autopilot_risk, autopilot_accept, system_location
+        from ..tools.builtin.windows.ui_control import autopilot_risk, autopilot_accept, installs, system_location
         receiver = hit.chain[0]
-        names = [e.name for e in _receivers(hit) if e.name and e.kind not in _CAPTIONS]
-        if act.target and act.target.name and act.target.kind not in _CAPTIONS:
-            names.append(act.target.name)
+        # A field is named after what it holds: "Send a message" sends nothing when it is clicked, but may on Enter.
+        inert = () if act.kind == "key" and "enter" in act.text else _FIELDS
+        labels = [(e.name, e.kind) for e in (*_receivers(hit), *([act.target] if act.target else ()))
+                  if e.name and e.kind not in _CAPTIONS and e.kind not in inert]
+        names = [name for name, _kind in labels]
+        installing = [name for name, kind in labels if kind in _LABELS - {"hyperlink"} and installs(name)]
         generic = (any(autopilot_accept(name) for name in names)
                    or act.kind == "key" and "enter" in act.text and any(
                        e.class_name == "#32770" for e in hit.chain))
         if generic:
-            names.extend(e.name for e in hit.chain[1:] if e.name)
-            names.extend(observation.texts)
+            offered = [*(e.name for e in hit.chain[1:] if e.name), *observation.texts]
+            installing += [text for text in offered if installs(text, sentence=True)]
+            names.extend(offered)
             names.extend(t.name for t in observation.targets)
-        risks = [(autopilot_risk(name), name) for name in names]
+        risks = [(autopilot_risk(name), name) for name in names] + [("confirm", name) for name in installing]
         if any(risk == "delete" for risk, _ in risks) and any(system_location(name) for name in names):
             return Judgement(DIALOG, f"{verb} a deletion in a system location{where}", contextual=generic,
                              rule="system_deletion")
@@ -374,7 +405,7 @@ class Executor:
                     return Judgement(tier, f'{verb} "{_clip(receiver.name or name)}"{where}'
                                      + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""),
                                      contextual=generic, rule="dialog_consequence" if generic else "control_effect")
-        program = _runs_program(names)
+        program = _runs_program(labels, _stem(hit.process))
         if program:
             return Judgement(CONFIRM, f'{verb} "{_clip(program)}"{where}', rule="program_launch")
         return Judgement(SAFE)
@@ -389,12 +420,16 @@ class Executor:
         if "win" in keys and keys & {"r", "x"}:
             return Judgement(DENY, reason="I do not use the Run box or the system menu.")
         verb = f"press {'+'.join(chord)}"
-        if keys & {"enter", "space"} or input_control.is_destructive(chord):
+        if keys & {"enter", "space"}:
             risk = self._activation(act, observation, hit, verb + " on", where)
             if risk.tier != SAFE:
                 return risk
-            if input_control.is_destructive(chord):
-                return Judgement(CONFIRM, verb + where, rule="destructive_chord")
+        if pressed := _pressed_by(keys, hit, observation):
+            return Judgement(CONFIRM, f'{verb} for "{_clip(pressed)}"{where}', rule="control_effect")
+        # Closing a window is routine, and in a field these keys only edit its text.
+        if ("delete" in keys and hit.chain[0].kind not in _FIELDS
+                or keys == {"ctrl", "d"} and _stem(hit.process) == "explorer"):
+            return Judgement(CONFIRM, verb + where, rule="destructive_chord")
         return Judgement(SAFE)
 
     # -- acting ---------------------------------------------------------------------------------------------------

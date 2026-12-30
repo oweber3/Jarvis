@@ -15,9 +15,23 @@
     "uninstall", "factory reset", "format disk", "format drive", "restart", "shut down", "shutdown"
   ],
   "autopilot_confirm": [
-    "send", "submit", "post", "publish", "buy", "purchase", "pay", "checkout", "check out", "place order",
-    "order now", "transfer", "donate"
+    "send", "submit", "post", "publish", "tweet", "share now", "transfer"
   ],
+  "autopilot_buy": [
+    "buy", "purchase", "pay", "checkout", "check out", "order now", "place order", "place your order",
+    "place my order", "place the order", "submit order", "complete order", "complete your order", "complete my order",
+    "confirm order", "confirm your order", "confirm booking", "confirm your booking", "complete booking",
+    "place bid", "confirm bid", "start subscription", "confirm subscription", "donate"
+  ],
+  "autopilot_install": [
+    "install", "install now", "reinstall", "run setup", "start setup", "run installer", "run the installer",
+    "run anyway"
+  ],
+  "message_fields": [
+    "message", "reply", "comment", "chat", "tweet", "write something", "say something", "what's on your mind",
+    "what is happening", "what's happening"
+  ],
+  "letter_fields": ["message body", "email body"],
   "autopilot_delete": [
     "delete", "remove", "erase", "wipe", "discard", "don't save", "dont save", "trash"
   ],

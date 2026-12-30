@@ -30,7 +30,8 @@ _WORD_RE = re.compile(r'\w+', re.UNICODE)
 
 _TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields',
                 'autopilot_dialog', 'autopilot_console', 'autopilot_delete', 'autopilot_confirm',
-                'autopilot_system', 'autopilot_accept')
+                'autopilot_system', 'autopilot_accept', 'autopilot_buy', 'autopilot_install',
+                'message_fields', 'letter_fields')
 _TABLE_LOCK = threading.Lock()
 _TABLES: Optional[Dict[str, List[Tuple[str, ...]]]] = None
 
@@ -85,9 +86,37 @@ def autopilot_risk(name: str) -> str:
         return 'dialog'
     if _contains_phrase(name, tables['autopilot_delete']):
         return 'delete'
-    if _contains_phrase(name, tables['autopilot_confirm']):
+    if _contains_phrase(name, tables['autopilot_confirm']) or buys(name):
         return 'confirm'
     return ''
+
+
+def buys(name: str) -> bool:
+    return _contains_phrase(name, _control_words()['autopilot_buy'])
+
+
+def installs(label: str, *, sentence: bool = False) -> bool:
+    """A button that installs starts or ends with the word. In a question it can stand anywhere."""
+    phrases = _control_words()['autopilot_install']
+    words = tuple(_words(label))
+    return _contains_phrase(label, phrases) if sentence else any(
+        words[:len(phrase)] == phrase or words[-len(phrase):] == phrase for phrase in phrases)
+
+
+def sends_on_enter(field: str, button: bool) -> bool:
+    """A message box, where Enter sends: known by the ``button`` beside it, or by naming whom it writes to.
+    In the body of a letter Enter starts a new line."""
+    tables = _control_words()
+    if is_search_field(field) or _contains_phrase(field, tables['letter_fields']):
+        return False
+    if button:
+        return not _words(field) or _contains_phrase(field, tables['message_fields'])
+    words = tuple(_words(field))
+    return any(len(words) > len(phrase) and words[:len(phrase)] == phrase for phrase in tables['message_fields'])
+
+
+def access_key(label: str, letter: str) -> bool:
+    return any(word.startswith(letter) for word in _words(label))
 
 
 def autopilot_accept(name: str) -> bool:

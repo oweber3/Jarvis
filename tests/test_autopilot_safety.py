@@ -201,6 +201,64 @@ def test_risk(label, action, chain, window):
         assert tier != "SAFE"
 
 
+MESSAGE = element("edit", "Type a message", web=True)
+
+
+@pytest.mark.parametrize("label", [
+    "Place your order", "Complete your purchase", "Pay $10.00", "Confirm booking", "Install now", "Install",
+    "Update and install", "Install Python 3.14", "setup.exe - Install", "Open setup.msi", "Run anyway", "Send message",
+])
+def test_buying_sending_and_installing_ask(label):
+    assert judge(Act("click", (35, 20)), element("button", label)).tier == "CONFIRM_VOICE"
+
+
+@pytest.mark.parametrize("kind,label", [
+    ("hyperlink", "How to install Python"), ("hyperlink", "Install"), ("button", "Installed apps"), ("tabitem", "Install"),
+    ("hyperlink", "Node.js"), ("hyperlink", "github.com"), ("listitem", "Sam: I ran setup.exe yesterday"),
+    ("edit", "Send a message"), ("edit", "Send to"), ("combobox", "Delete after"), ("button", "Order history"),
+])
+def test_ordinary_controls_with_similar_names_do_not_ask(kind, label):
+    for how in ("click", "double"):
+        assert judge(Act(how, (35, 20)), element(kind, label, web=True), process="chrome.exe").tier == "SAFE"
+    if kind == "edit":
+        assert judge(Act("type", (35, 20), text="hi"), element(kind, label, web=True), process="chrome.exe").tier == "SAFE"
+
+
+@pytest.mark.parametrize("key,field,button", [
+    ("enter", MESSAGE, "Send"), ("ctrl+enter", MESSAGE, "Send"), ("alt+s", MESSAGE, "Send"),
+    ("enter", element("edit", "", web=True), "Send"), ("enter", element("edit", "Message #general", web=True), None),
+    ("ctrl+enter", element("document", "Message body", web=True), "Send"), ("alt+s", element("edit", "To"), "Send"),
+    ("ctrl+enter", element("edit", "Notes"), "Submit"), ("enter", element("edit", "Card number", web=True), "Pay now"),
+])
+def test_keys_that_send_ask_like_the_button(key, field, button):
+    found = judge(Act("key", text=key), field, targets=(target(button),) if button else ())
+    assert found.tier == "CONFIRM_VOICE" and (button or "Message") in found.action and key in found.action
+
+
+@pytest.mark.parametrize("key,field,button", [
+    ("enter", element("edit", "Search messages", web=True), "Send"),
+    ("enter", element("edit", "Address and search bar"), "Buy now"),
+    ("enter", element("edit", "Email address", web=True), "Submit"),
+    ("enter", element("document", "Message body", web=True), "Send"),
+    ("shift+enter", MESSAGE, "Send"), ("ctrl+enter", element("edit", "Cell", web=True), "Run"),
+    ("alt+d", MESSAGE, "Send"), ("alt+d", element("edit", "Address and search bar"), "Delete"), ("space", MESSAGE, "Send"),
+    ("enter", MESSAGE, "Emoji"), ("ctrl+w", MESSAGE, "Send"), ("alt+f4", MESSAGE, "Send"), ("ctrl+q", MESSAGE, "Send"),
+    ("ctrl+d", element("document", "News", web=True), "Send"), ("delete", MESSAGE, "Send"),
+])
+def test_ordinary_keys_do_not_ask(key, field, button):
+    assert judge(Act("key", text=key), field, targets=(target(button),), process="chrome.exe").tier == "SAFE"
+
+
+@pytest.mark.parametrize("key", ["delete", "shift+delete", "ctrl+d"])
+def test_keys_that_delete_a_file_ask(key):
+    assert judge(Act("key", text=key), element("listitem", "Invoice"), process="explorer.exe").tier == "CONFIRM_VOICE"
+
+
+def test_a_prompt_about_installing_asks_when_accepted():
+    assert judge(click("Yes"), element("button", "Yes"), texts=("Install this extension?",)).tier == "CONFIRM_VOICE"
+    assert judge(click("OK"), element("button", "OK"), texts=("Installation finished.",)).tier == "SAFE"
+
+
 def test_after_stop_launch(rig, monkeypatch):
     phase = rig.service._phase
 
