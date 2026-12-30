@@ -55,17 +55,19 @@ flowchart TD
     B2 -->|User: Kill Existing| B3[Terminate Old Instance and Its Helper Processes]
     B3 --> B4[Retry Lock]
     B4 -->|Failed| Z
-    B4 -->|OK| T
-    B -->|OK| T{Mac app translocated?}
+    B -->|OK| N0[Mark a New Install]
+    B4 -->|OK| N0
+    N0 --> T{Mac app translocated?}
     T -->|Yes| T2[Show Move to Applications Warning]
     T2 -->|User: Quit| Z
     T2 -->|User: Continue Anyway| C
     T -->|No| C[Show Splash Screen]
-    C --> D{Setup Completed Before?}
-    D -->|No| E[Show Setup Wizard]
-    D -->|Yes| PR{Ollama in use?}
-    E --> PR
-    PR -->|No, OpenAI-compatible| M[Initialize Tray]
+    C --> D{Something required missing?}
+    D -->|Yes| E[Show Setup Wizard]
+    D -->|No| PR{Ollama in use?}
+    E -->|Accepted, or first-time setup left with nothing missing| PR
+    E -->|Cancelled| Z
+    PR -->|No, OpenAI-compatible| FS
     PR -->|Yes| F{Ollama Running?}
     F -->|No| G[Auto-Start Ollama]
     G --> H[Wait for Ollama]
@@ -76,8 +78,11 @@ flowchart TD
     I -->|Yes| K[Check Model Support]
     F -->|Yes| K
     K -->|Unsupported| L[Show Warning Dialog]
-    K -->|OK| M[Initialize Tray]
-    L -->|Continue Anyway, or Setup Wizard accepted or cancelled| M
+    K -->|OK| FS{First-time setup pending and no wizard shown yet?}
+    L -->|Continue Anyway, or Setup Wizard accepted or cancelled| FS
+    FS -->|Yes| FW[Show Setup Wizard]
+    FS -->|No| M[Initialize Tray]
+    FW -->|Accepted or cancelled| M
     M --> N[Start Daemon Thread]
     N --> O[Close Splash]
     O --> P[Enter Qt Event Loop]
@@ -85,9 +90,10 @@ flowchart TD
 
 ### Key Startup Features
 
+0. **First-time setup and one wizard per launch**: `_mark_new_install()` runs before anything creates files, and `_LaunchSetup` opens the wizard at most once per launch. After one has been shown, a server that will not start, missing models and an unsupported model are reported on the console and start-up continues, and the unreachable-server warning offers no wizard. When the wizard is open only because first-time setup is pending, leaving it starts Jarvis. Full rules: `setup_wizard.spec.md`.
 1. **Splash Screen**: Shows immediately to provide visual feedback while loading. It stays hidden throughout the unreachable-server warning, the unsupported-model warning (`_warn_if_unsupported_model`) and any setup wizard opened from either, then resumes when startup continues. Both warnings are advice: startup always continues to the tray, whether the wizard is accepted or cancelled.
-2. **Provider-aware Ollama gating** (`_ollama_runtime_flags` in `app.py`): The Ollama server-start and model-verification steps run only when a local provider actually uses Ollama. A pure OpenAI-compatible setup (chat and embeddings both remote) skips them entirely. `get_required_models()` is provider-aware, so model verification pulls exactly the models that run locally: chat + intent-judge when chat is on Ollama, and the embedding model when embeddings are on Ollama. When chat is on Ollama, a missing model opens the setup wizard; when only embeddings are local (remote chat), a missing embedding model surfaces a clear non-blocking instruction (memory search falls back to keyword matching until it is pulled). The unsupported-chat-model check runs only on the Ollama chat path. `should_show_setup_wizard()` returns False for an OpenAI-compatible chat provider.
-3. **Ollama Auto-Start**: When Ollama is in use and not running, automatically starts it (up to 15s wait). If the wait times out, the setup wizard opens so the user can diagnose connectivity; cancelling the wizard exits the app. The desktop app records ownership only for an Ollama runtime it launches in this session. On app exit, it stops that owned runtime (on Windows the whole process tree, so Ollama's `llama-server.exe` model runners do not outlive the server) and leaves any pre-existing user-managed Ollama process running.
+2. **Provider-aware Ollama gating** (`_ollama_runtime_flags` in `app.py`): The Ollama server-start and model-verification steps run only when a local provider actually uses Ollama. A pure OpenAI-compatible setup (chat and embeddings both remote) skips them entirely. `get_required_models()` is provider-aware, so model verification pulls exactly the models that run locally: chat + intent-judge when chat is on Ollama, and the embedding model when embeddings are on Ollama. When chat is on Ollama, a missing model opens the setup wizard (unless one has been shown this launch); when only embeddings are local (remote chat), a missing embedding model surfaces a clear non-blocking instruction (memory search falls back to keyword matching until it is pulled). The unsupported-chat-model check runs only on the Ollama chat path. `should_show_setup_wizard()` returns False for an OpenAI-compatible chat provider.
+3. **Ollama Auto-Start**: When Ollama is in use and not running, automatically starts it (up to 15s wait). If the wait times out, the setup wizard opens (unless one has been shown this launch) so the user can diagnose connectivity; cancelling the wizard exits the app. The desktop app records ownership only for an Ollama runtime it launches in this session. On app exit, it stops that owned runtime (on Windows the whole process tree, so Ollama's `llama-server.exe` model runners do not outlive the server) and leaves any pre-existing user-managed Ollama process running.
 3a. **OpenAI-compatible reachability check** (`_check_openai_compat_reachable` in `app.py`): Jarvis cannot start a third-party server the way it starts Ollama, so on a pure OpenAI-compatible setup it checks the server answers `GET /v1/models` and, if not, shows a one-off warning naming the address (never the API key) and pointing to Settings, then continues. The user only otherwise discovers a down server when their first request fails.
 4. **Single Instance Lock**: Prevents multiple copies from running simultaneously. If another instance is detected, shows a dialog offering to close the existing instance and start fresh. Closing it (`kill_existing_instance`) ends it at once, so its own clean-up never runs: the helper processes among its descendants (the daemon subprocess, the memory viewer server, an Ollama it launched and that Ollama's model runners, the Codex and Claude CLIs, MCP servers; recognised by executable name) are stopped with it. Apps it opened for the user (Word, a browser, a game) are descendants too but keep running, since they may hold unsaved work; an Ollama the user started, which is not a descendant, and the new instance itself are left alone as well. A helper that cannot be stopped (access denied) is skipped and does not fail the takeover. A deliberate close is not a crash, so the old session's crash marker is removed and the next start shows no crash dialog.
 5. **Crash Detection**: Detects previous crashes and offers to submit bug reports
@@ -127,7 +133,7 @@ The central controller that manages:
 | **MemoryViewerWindow** | Web-based memory browser (Flask server) |
 | **FaceWindow** | Floating window hosting the reactive orb visual (see `orb_widget.spec.md`) |
 | **SettingsWindow** | Auto-generated config editor with tabbed categories |
-| **SetupWizard** | First-run configuration (Ollama, models, profile) |
+| **SetupWizard** | First-time setup: Ollama and models, then name, personality, memories, connections and microphone (see `setup_wizard.spec.md`) |
 | **DictationHistoryWindow** | Scrollable list of past dictations with copy/delete/clear actions |
 | **WebChatWindow** | **Open Chat** opens the embedded chat page on a verified loopback port. A status page explains setup, stopped listening and load failures (see `jarvis/webchat/webchat.spec.md`). |
 | **PhoneAccessDialog** | `Phone Access…` in the tray: turn phone access on, pair a phone with a one-time code, list and remove paired phones. Works on the shared device files, so it needs no daemon IPC (see `jarvis/remote/remote.spec.md`) |
