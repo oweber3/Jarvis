@@ -317,7 +317,7 @@ class TestWakeSignal:
 
     @pytest.mark.parametrize("side", SIZES)
     @pytest.mark.parametrize("edge", [None, "right", "corner", "near"])
-    def test_the_swell_and_ring_are_never_clipped(self, qapp, side, edge):
+    def test_the_swell_and_halo_are_never_clipped(self, qapp, side, edge):
         pad, near = round(side * 0.3), round(side * 0.08)
         room = {None: None, "right": (pad, pad, 0, pad), "corner": (pad, pad, 0, 0),
                 "near": (pad, pad, near, pad)}[edge]
@@ -328,18 +328,36 @@ class TestWakeSignal:
             assert max(int(line.max()) for line in border) <= 8
 
     @pytest.mark.parametrize("side", SIZES)
-    @pytest.mark.parametrize("colour", ["#15181d", "#f4f4f4"])
-    def test_one_ring_of_light_leaves_the_orb_and_fades(self, qapp, side, colour):
+    def test_a_soft_halo_fades_outwards_without_a_hard_edge(self, qapp, side):
+        import numpy as np
+
         w = _floating(side)
-        outer = []
-        for pixels in _pop(w, steps=60):
-            beyond = pixels[:, :, 3][_distance(w, pixels) > 0.55]
-            outer.append(int(beyond.max()))
-        assert max(outer) > 80                       # clearly visible
-        assert outer[-1] == 0                        # gone
-        first = next(i for i, a in enumerate(outer) if a)
-        last = max(i for i, a in enumerate(outer) if a)
-        assert all(outer[first:last + 1]) and last / 60 < 0.7
+        pixels = list(_pop(w, steps=10))[-1]
+        d, alpha = _distance(w, pixels), pixels[:, :, 3].astype(float)
+        bands = [alpha[(d >= r) & (d < r + 0.02)].mean() for r in np.arange(0.5, 0.78, 0.02)]
+        assert bands[0] > 60
+        assert all(b <= a + 1 for a, b in zip(bands, bands[1:]))      # only ever fainter: no ring
+        assert bands[-1] < 6
+
+    def test_a_cramped_halo_fades_instead_of_becoming_an_outline(self, qapp):
+        pad = round(128 * 0.3)
+        rims = []
+        for room in (None, (pad, pad, 0, 0)):
+            w = _floating(128, room)
+            pixels = list(_pop(w, steps=10))[-1]
+            d = _distance(w, pixels)
+            rims.append(pixels[:, :, 3][(d > 0.455) & (d < 0.465)].mean())
+        assert rims[1] < 0.2 * rims[0], rims
+
+    def test_the_halo_is_gone_when_the_orb_rests(self, qapp):
+        w = _floating(128)
+        for _ in _pop(w, steps=30):
+            pass
+        w.set_state_override(OrbState.IDLE)
+        for _ in range(150):
+            w.tick(1 / 30)
+        pixels = _pixels(w)
+        assert not pixels[:, :, 3][_distance(w, pixels) > 0.5].any()
 
     def test_the_orb_is_held_bigger_while_listening(self, qapp):
         w = _floating(128)
@@ -356,7 +374,7 @@ class TestWakeSignal:
             w.tick(1 / 30)
         assert _solid_radius(w) == pytest.approx(idle, abs=0.01)
 
-    def test_a_host_without_room_keeps_its_size_and_has_no_ring(self, qapp):
+    def test_a_host_without_room_keeps_its_size(self, qapp):
         from desktop_app.orb_widget import OrbWidget
 
         w = OrbWidget(audio_source=AudioLevelSource(), reduced_motion=False)
@@ -368,20 +386,18 @@ class TestWakeSignal:
         for _ in _pop(w):
             assert _solid_radius(w) == pytest.approx(idle, abs=0.012)
 
-    def test_thinking_shows_a_broken_ring_round_the_orb(self, qapp):
+    def test_thinking_has_a_fainter_halo_than_listening(self, qapp):
         w = _floating(128)
-        pictures = {}
+        light = {}
         for state in (OrbState.LISTENING, OrbState.THINKING):
             w.set_state_override(state)
             for _ in range(90):
                 w.tick(1 / 30)
             pixels = _pixels(w)
-            d = _distance(w, pixels)
-            pictures[state] = pixels[:, :, 3][(d > 0.455) & (d < 0.475)]
-        assert pictures[OrbState.THINKING].max() > 150 and pictures[OrbState.THINKING].min() < 60
-        assert pictures[OrbState.LISTENING].max() < 40
+            light[state] = pixels[:, :, 3][(_distance(w, pixels) > 0.45) & (_distance(w, pixels) < 0.5)].mean()
+        assert 5 < light[OrbState.THINKING] < 0.8 * light[OrbState.LISTENING]
 
-    def test_reduced_motion_is_brighter_with_no_ring_and_no_animation(self, qapp):
+    def test_reduced_motion_is_brighter_with_no_animation(self, qapp):
         import numpy as np
 
         w = _floating(128, reduced_motion=True)
@@ -390,7 +406,6 @@ class TestWakeSignal:
         w.set_state_override(OrbState.LISTENING)
         first = _pixels(w)
         assert not w.is_animating()
-        assert not first[:, :, 3][_distance(w, first) > 0.55].any()
         for _ in range(20):
             w.tick(1 / 60)
         assert np.array_equal(first, _pixels(w))

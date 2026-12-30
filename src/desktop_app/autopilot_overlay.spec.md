@@ -31,7 +31,7 @@ All surfaces are dark in every desktop theme, since they sit on top of other app
 
 | Part | Appearance |
 |------|------------|
-| Orb | The Jarvis orb (`OrbWidget`, see `orb_widget.spec.md`) in the user's `orb_colour`, about 40 logical px across, inside the capsule at its left end, with a soft halo in the level's tone. It keeps its size and has no wake ring or thinking arc |
+| Orb | The Jarvis orb (`OrbWidget`, see `orb_widget.spec.md`) in the user's `orb_colour`, about 40 logical px across, inside the capsule at its left end, with a soft halo in the level's tone. It keeps its size and has no wake swell or glow of its own |
 | Capsule | Dark, slightly translucent pill with a faint hairline. Beside the orb, the status in 12 pt and under it the level and provider in 10 pt muted text (`Control · Codex`), then a 28 px round white Stop button with a dark square. No coloured outline, dot or coloured text |
 | Live detail | A smaller dark plate under the capsule, only while there is a detail |
 | Frame | A thin line of light on each screen edge fading inwards over 24 px with rounded inner corners, breathing gently |

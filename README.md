@@ -53,7 +53,7 @@ Choose **Blue** (default), **Grey**, **Violet** or **Emerald** under **Settings 
 
 The orb pulses while Jarvis starts and brightens once when you can speak. On Windows, a quiet chime also lets you know when Jarvis is ready, even if you hide the orb. Turn it off under **Settings > General > Ready Sound**.
 
-When you say his name, the orb lights up at once, swells and sends out one ring of light, then stays bigger and brighter while he listens. A turning arc shows he is thinking. If you have hidden the orb, it comes back for that conversation and hides again afterwards, except over a full-screen game or video.
+When you say his name, the orb lights up at once with a bloom of soft light, then keeps a gentle glow while he listens. It dims and pulses slowly while he thinks. If you have hidden the orb, it comes back for that conversation and hides again afterwards, except over a full-screen game or video.
 
 <details>
 <summary><strong>Hardware and model choices</strong></summary>

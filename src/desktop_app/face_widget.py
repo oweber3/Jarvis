@@ -8,7 +8,7 @@ Jarvis face window: hosts the reactive orb visual and owns the daemon state chan
   its state arrives over stdout instead (``app._face_state_from_line``).
 - ``FaceWindow``: the floating window. The visual itself lives in
   ``desktop_app.orb_widget`` (``OrbWidget``). It keeps transparent room round the
-  light for the wake swell and ring, and brings a hidden orb back for a spoken conversation.
+  light for the wake swell and glow, and brings a hidden orb back for a spoken conversation.
 """
 
 from __future__ import annotations
@@ -164,7 +164,7 @@ class FaceWindow(OrbWindow):
     The saved size and place are those of the light's box (``orb_rect``); the window round it is larger.
     """
 
-    ROOM = 0.3                    # transparent space round the box for the swell and ring, as a share of its size
+    ROOM = 0.3                    # transparent space round the box for the swell and glow, as a share of its size
     SUMMON_TIMEOUT_MS = 120_000   # a hidden orb brought back never stays up longer on an unchanging state
 
     open_chat = pyqtSignal()

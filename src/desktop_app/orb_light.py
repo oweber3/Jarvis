@@ -43,10 +43,10 @@ MUTED = Look(0.06, 0.015, 0.08, 0.35, 0, 0.2)
 LOOKS = {
     OrbState.OFFLINE: MUTED,
     OrbState.IDLE: Look(0.15, 0.04, 0.15, 0.55, 0, 0.7),
-    OrbState.LISTENING: Look(0.4, 0.14, 0.5, 1.1, 0, 1),
-    OrbState.THINKING: Look(0.5, 0.1, 0.35, 0.6, 0.6, 0.85),
-    OrbState.SPEAKING: Look(1.4, 0.35, 0.9, 1.2, 0, 1),
-    OrbState.DICTATING: Look(0.4, 0.14, 0.5, 1.1, 0.3, 1),
+    OrbState.LISTENING: Look(0.4, 0.14, 0.5, 0.85, 0, 1),
+    OrbState.THINKING: Look(0.5, 0.1, 0.35, 0.62, 0.6, 0.95),
+    OrbState.SPEAKING: Look(1.4, 0.35, 0.9, 1, 0, 1),
+    OrbState.DICTATING: Look(0.4, 0.14, 0.5, 0.85, 0.3, 1),
     OrbState.MUTED: MUTED,
     OrbState.ERROR: CONNECTING,
     OrbState.STARTING: CONNECTING,
@@ -70,10 +70,12 @@ CALM_RATE = 2.2      # settling back to rest
 WAKE_S = 0.4         # how long WAKE_RATE applies
 
 # Presentation of the floating desktop orb, on top of the shared parameters.
-HELD_SCALE = 1.1     # the light's size while it listens
-SWELL = 0.08         # how far the wake swell goes past that
+HELD_SCALE = 1.07    # the light's size while it listens
+SWELL = 0.05         # how far the wake swell goes past that
 SWELL_S = 0.5
-RING_S = 0.6         # the life of the wake's one ring of light
+HALOS = {OrbState.LISTENING: 0.6, OrbState.DICTATING: 0.6, OrbState.SPEAKING: 0.5, OrbState.THINKING: 0.42}
+BLOOM = 0.45         # how far the wake lifts the halo
+BLOOM_S = 0.65
 MAX_SCALE = HELD_SCALE + SWELL
 _HELD_STATES = frozenset({OrbState.LISTENING, OrbState.DICTATING})
 _DONE = 1e9          # the age of a wake that is long over
@@ -112,7 +114,7 @@ class OrbModel:
         self.state = OrbState.IDLE
         self._look = LOOKS[OrbState.IDLE]
         self._held = 1.0
-        self.arc = 0.0                # strength of the thinking arc, 0..1
+        self._halo = 0.0
         self._wake_age = _DONE
         self.end_pop()
 
@@ -125,13 +127,13 @@ class OrbModel:
 
     @property
     def popping(self) -> bool:
-        """Whether the wake's swell or ring is still running."""
-        return self._pop_age < max(SWELL_S, RING_S)
+        """Whether the wake's swell or bloom is still running."""
+        return self._pop_age < max(SWELL_S, BLOOM_S)
 
     @property
     def settling(self) -> bool:
         """Whether a resting light is still on its way down from a conversation."""
-        return self.scale != 1.0 or self.arc > 0.0 or (
+        return self.scale != 1.0 or self._halo > 0.0 or (
             self.state is not None and self._look.brightness - LOOKS[self.state].brightness > 0.02)
 
     @property
@@ -142,9 +144,14 @@ class OrbModel:
         return self._held + SWELL * math.sin(math.pi * (self._pop_age / SWELL_S) ** 0.8)
 
     @property
-    def ring(self) -> float | None:
-        """How far the wake's ring of light has travelled, 0..1, or ``None`` when there is none."""
-        return self._pop_age / RING_S if self._pop_age < RING_S else None
+    def halo(self) -> float:
+        """Strength of the soft light round the orb, 0 at rest and about 1 at the height of a wake."""
+        halo = self._halo * (1 + self._look.pulse * math.sin(self.time * 3.5) * 0.35)
+        if self._halo:
+            halo += self.voice * 0.15
+        if self._pop_age < BLOOM_S:
+            halo += BLOOM * math.sin(math.pi * (self._pop_age / BLOOM_S) ** 0.6)
+        return halo
 
     def listener_ready(self, *, still: bool = False) -> None:
         """Replace the connecting pulse with one second of light over idle."""
@@ -160,7 +167,7 @@ class OrbModel:
         held = HELD_SCALE if state in _HELD_STATES else 1.0
         if still or target is MUTED:
             self._look, self._held = target, held
-            self.arc = float(state == OrbState.THINKING)
+            self._halo = HALOS.get(state, 0.0)
             self._wake_age = _DONE
             self.end_pop()
             self.flash = self.voice = 0.0
@@ -182,10 +189,10 @@ class OrbModel:
         self._held = _approach(self._held, held, CALM_RATE if state in CALM_STATES else ACTIVE_RATE, eased)
         if abs(self._held - held) < 0.002:
             self._held = held
-        arc = float(state == OrbState.THINKING)
-        self.arc = _approach(self.arc, arc, ACTIVE_RATE, eased)
-        if abs(self.arc - arc) < 0.02:
-            self.arc = arc
+        halo = HALOS.get(state, 0.0)
+        self._halo = _approach(self._halo, halo, rate, eased)
+        if abs(self._halo - halo) < 0.005:
+            self._halo = halo
         self.time += dt
         self._wake_age += eased
         self._pop_age += eased

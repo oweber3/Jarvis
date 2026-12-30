@@ -207,7 +207,7 @@ class TestWakeSignal:
         _run(idle, OrbState.IDLE, 3)
         for seconds in (1, 5, 30):
             listening = _woken(seconds, int(seconds * 30))
-            assert _centre_luminance(listening) > 1.7 * _centre_luminance(idle)
+            assert _centre_luminance(listening) > 1.5 * _centre_luminance(idle)
             assert listening.scale > 1.05 > idle.scale == 1
 
     @pytest.mark.parametrize("frames", [1, 2, 9, 40])
@@ -216,7 +216,7 @@ class TestWakeSignal:
         assert model.frame().brightness == pytest.approx(reference.frame().brightness)
         assert model.frame().glow == pytest.approx(reference.frame().glow)
         assert model.scale == pytest.approx(reference.scale)
-        assert model.ring == pytest.approx(reference.ring)
+        assert model.halo == pytest.approx(reference.halo)
 
     def test_it_swells_and_settles_and_is_over_within_700_ms(self):
         model = _woken()
@@ -227,56 +227,72 @@ class TestWakeSignal:
         held = scales[-1]
         assert max(scales) > held + 0.03 and held > 1.05
         assert max(abs(b - a) for a, b in zip(scales, scales[1:])) < 0.04  # no jumps
-        assert not model.popping and model.ring is None
+        assert not model.popping
         _run(model, OrbState.LISTENING, 1)
         assert model.scale == pytest.approx(held, abs=0.005)
 
-    def test_one_ring_expands_once_and_never_again_between_active_states(self):
+    def test_the_halo_blooms_once_then_holds_softly(self):
         model = _woken()
         seen = []
-        states = [OrbState.LISTENING, OrbState.THINKING, OrbState.SPEAKING, OrbState.LISTENING]
-        for state in states:
-            for _ in range(45):
-                model.step(1 / 30, state, None)
-                seen.append(model.ring)
-        alive = [value for value in seen if value is not None]
-        assert alive == sorted(alive) and seen[:len(alive)] == alive  # one unbroken run, only outwards
+        for _ in range(60):
+            model.step(1 / 60, OrbState.LISTENING, 0)
+            seen.append(model.halo)
+        held = seen[-1]
+        assert max(seen[:15]) > 1.4 * held > 0
+        peak = seen.index(max(seen))
+        assert seen[peak:] == sorted(seen[peak:], reverse=True)
+        for state in (OrbState.THINKING, OrbState.SPEAKING, OrbState.LISTENING):
+            for _ in range(60):
+                model.step(1 / 60, state, 0)
+                assert model.halo < 1.2 * held, state
 
-    def test_a_request_understood_at_once_rings_too(self):
+    def test_a_request_understood_at_once_blooms_too(self):
         """An instant command goes from idle straight to thinking, without a listening state."""
         model = OrbModel()
         _run(model, OrbState.IDLE, 1)
-        _run(model, OrbState.THINKING, 0.1)
-        assert model.ring is not None and model.scale > 1.02
-        _run(model, OrbState.THINKING, 1)
-        assert model.ring is None and model.scale == 1
+        _run(model, OrbState.THINKING, 0.15)
+        bloom = model.halo
+        assert model.popping and model.scale > 1.02
+        _run(model, OrbState.THINKING, 3)
+        assert model.scale == 1 and model.halo < 0.7 * bloom
 
-    def test_only_a_wake_rings(self):
+    def test_only_a_wake_blooms(self):
         for resting, active in [(OrbState.IDLE, OrbState.DICTATING),
                                 (OrbState.IDLE, OrbState.SPEAKING), (OrbState.THINKING, OrbState.LISTENING)]:
             model = OrbModel()
             _run(model, resting, 1)
             _run(model, active, 0.1)
-            assert model.ring is None, (resting, active)
+            assert not model.popping, (resting, active)
+
+    def test_the_halo_pulses_slowly_while_thinking_and_is_gone_at_rest(self):
+        model = OrbModel()
+        _run(model, OrbState.THINKING, 2)
+        seen = []
+        for _ in range(60):
+            model.step(1 / 30, OrbState.THINKING, None)
+            seen.append(model.halo)
+        assert max(seen) > 1.2 * min(seen) > 0
+        _run(model, OrbState.IDLE, 4)
+        assert model.halo == 0
 
     def test_going_back_to_sleep_is_calm(self):
         model = _woken(2, 60)
         lit = model.frame().brightness
         model.step(1 / 30, OrbState.IDLE, None)
         model.step(0.15, OrbState.IDLE, None)
-        assert model.frame().brightness > lit - 0.2 and model.scale > 1.05
+        assert model.frame().brightness > lit - 0.2 and model.scale > 1.04
         _run(model, OrbState.IDLE, 3)
         assert model.scale == 1 and model.frame().brightness == pytest.approx(0.55, abs=0.01)
 
-    def test_reduced_motion_has_no_swell_or_ring_but_is_still_brighter(self):
+    def test_reduced_motion_has_no_swell_or_bloom_but_is_still_brighter(self):
         idle, listening = OrbModel(), OrbModel()
         idle.step(0, OrbState.IDLE, None, still=True)
         listening.step(0, OrbState.IDLE, None, still=True)
         listening.step(0, OrbState.LISTENING, None, still=True)
         first = listening.scale
         listening.step(0.1, OrbState.LISTENING, None, still=True)
-        assert listening.ring is None and not listening.popping and listening.scale == first
-        assert _centre_luminance(listening) > 1.7 * _centre_luminance(idle)
+        assert not listening.popping and 0 < listening.halo < 1 and listening.scale == first
+        assert _centre_luminance(listening) > 1.5 * _centre_luminance(idle)
 
     def test_thinking_differs_from_listening_in_a_still_picture(self):
         for still in (False, True):
@@ -284,9 +300,9 @@ class TestWakeSignal:
             for _ in range(60):
                 thinking.step(1 / 30, OrbState.THINKING, None, still=still)
                 listening.step(1 / 30, OrbState.LISTENING, None, still=still)
-            assert thinking.arc == 1 and listening.arc == 0
+            assert 0 < thinking.halo < 0.8 * listening.halo
             assert thinking.scale == 1 < listening.scale
-            assert _centre_luminance(thinking) < 0.8 * _centre_luminance(listening)
+            assert _centre_luminance(thinking) < 0.9 * _centre_luminance(listening)
 
 
 def test_desktop_and_phone_use_the_same_reference_frames():

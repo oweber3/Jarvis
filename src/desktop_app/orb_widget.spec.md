@@ -18,8 +18,8 @@ The Qt-free `OrbModel` in `orb_light.py` starts with idle parameters and closes 
 |---|---|
 | Offline | Muted parameters, still |
 | Idle | Slow drift in the chosen colour |
-| Listening | Clearly brighter (about twice idle) and held a little bigger, with the microphone driving distortion, speed and glow |
-| Thinking | Back to resting size and dimmer than listening, with a slow pulse and, on the floating orb, a turning arc round it. Independent of audio |
+| Listening | Clearly brighter than idle, held a little bigger and, on the floating orb, with a soft glow round it, with the microphone driving distortion, speed and glow |
+| Thinking | Back to resting size and dimmer than listening, with a slow pulse and, on the floating orb, a fainter glow that pulses with it. Independent of audio |
 | Speaking | The fastest and brightest response, following the reply |
 | Dictating | Listening with a shallow pulse |
 | Muted | Dim and desaturated, still, on Stop Listening |
@@ -30,13 +30,13 @@ Entering listening, thinking, speaking or dictating from a resting state gives o
 
 ### The floating orb's wake
 
-A host that leaves room round the light turns on `OrbWidget.swells`; the floating face does. The splash and the Autopilot orb do not: they keep their size and show neither ring nor arc.
+A host that leaves room round the light turns on `OrbWidget.swells`; the floating face does. The splash and the Autopilot orb do not: they keep their size and show no glow round them.
 
-- **Wake pop.** Only the change from a resting state to listening, or straight to thinking when an instant command is understood at once: the light swells past the size it is going to and settles within 500 ms, and one ring of light in the orb colour leaves it, spreads to 1.5 times the resting box and fades within 600 ms. Frames come every 16 ms while this runs. It happens once per wake, never between active states, and a hidden orb never replays it.
-- **Held size.** 1.1 times the resting size while listening or dictating. It returns to the resting size as it settles. The resting circle's diameter is the same as without the room round it.
-- **Thinking arc.** A 250 degree arc with a fading tail, in the orb colour, turns just outside the circle, so thinking reads in a single glance.
-- **Never clipped.** Swell and ring are limited to the room the widget really has from the light's centre to its nearest edge. At the edge of the screen the ring travels less, and is left out when there is nowhere for it to go.
-- **Reduced motion.** No swell or ring. The held size applies at once, the arc is still, and listening is clearly brighter than idle.
+- **Wake pop.** Only the change from a resting state to listening, or straight to thinking when an instant command is understood at once: the light swells past the size it is going to and settles within 500 ms, and the glow round it blooms outwards and eases back within 650 ms. Frames come every 16 ms while this runs. It happens once per wake, never between active states, and a hidden orb never replays it.
+- **Held size.** 1.07 times the resting size while listening or dictating. It returns to the resting size as it settles. The resting circle's diameter is the same as without the room round it.
+- **Glow.** Soft light in the orb colour (`HALOS`) sits behind the light while listening, dictating, thinking and speaking, strongest at its rim and only ever fainter outwards, with no line or edge. A voice lifts it slightly. It fades away as the orb settles to rest.
+- **Never clipped.** Swell and glow are limited to the room the widget really has from the light's centre to its nearest edge. At the edge of the screen the glow reaches less far and grows fainter, so it never tightens into an outline.
+- **Reduced motion.** No swell or bloom. The held size and glow apply at once and stay still, and listening is clearly brighter than idle.
 
 On the first listener-ready event of a start, the visible face gives one second of extra brightness and glow over idle at the active frame rate. It peaks after about 200 ms and settles to the idle drift. Until the first live state arrives, the ready face treats the start-up asleep value as idle. An active state takes precedence. Reduced motion goes straight to the still state. Hiding cancels the bloom, and showing a hidden face never replays it.
 
@@ -49,7 +49,7 @@ On the first listener-ready event of a start, the visible face gives one second 
 
 ## Window and controls
 
-- The face window is the light's box (the saved size and place) plus transparent room of 30% of its size on each side, cut to the screen's available area, for the swell and ring. Clicks pass through the transparent room, and only the light itself starts a click or drag.
+- The face window is the light's box (the saved size and place) plus transparent room of 30% of its size on each side, cut to the screen's available area, for the swell and glow. Clicks pass through the transparent room, and only the light itself starts a click or drag.
 - The default size is 128 logical pixels. Scrolling, pinching and the Size submenu resize around the centre between 80 and 280. A left drag moves the window. Crossing the platform drag threshold cancels the click even if the pointer returns. A left click on the light uses the tray's manual wake, deactivate and stop behaviour.
 - Right-click offers Open Chat, Colour, Size, Always on Top (default on) and Hide. The tray has one Show or Hide Jarvis action. Settings > General offers keyboard access to colour, size and Always on Top. The orb and Settings update each other immediately.
 - The tool does not take focus on show. Windows also sets the non-activating style and uses the layered window's transparent input corners. macOS keeps the tool visible when another app is active.
@@ -70,4 +70,4 @@ Only the two numbers and their times are shared: never audio, and nothing is log
 
 ## Phone Access
 
-Voice mode uses WebGL 2 on a transparent canvas (`webchat-ui/src/phone/Orb.tsx`). `desktop_app.web_chat_theme` generates the shader sources, variant colours, state parameters and easing rates. `orbModel.ts` implements the same easing, timing and volume handling; the swell, held size, ring, arc and hidden-orb behaviour are the desktop's alone. A missing or lost context switches to `orbSoftware.ts` at up to 64 pixels per side. Both implementations check their uniforms and software pixel samples against `orbModel.golden.json`. The paired phone receives the validated colour name on its normal long poll. It follows its own voice session first and the PC's state otherwise. See `jarvis/remote/remote.spec.md`.
+Voice mode uses WebGL 2 on a transparent canvas (`webchat-ui/src/phone/Orb.tsx`). `desktop_app.web_chat_theme` generates the shader sources, variant colours, state parameters and easing rates. `orbModel.ts` implements the same easing, timing and volume handling; the swell, held size, glow and hidden-orb behaviour are the desktop's alone. A missing or lost context switches to `orbSoftware.ts` at up to 64 pixels per side. Both implementations check their uniforms and software pixel samples against `orbModel.golden.json`. The paired phone receives the validated colour name on its normal long poll. It follows its own voice session first and the PC's state otherwise. See `jarvis/remote/remote.spec.md`.

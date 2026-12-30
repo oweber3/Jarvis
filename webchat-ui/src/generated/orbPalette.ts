@@ -110,7 +110,7 @@ export const ORB_LOOKS = {
     "speed": 0.4,
     "amplitude": 0.14,
     "glow": 0.5,
-    "brightness": 1.1,
+    "brightness": 0.85,
     "pulse": 0,
     "saturation": 1
   },
@@ -118,15 +118,15 @@ export const ORB_LOOKS = {
     "speed": 0.5,
     "amplitude": 0.1,
     "glow": 0.35,
-    "brightness": 0.6,
+    "brightness": 0.62,
     "pulse": 0.6,
-    "saturation": 0.85
+    "saturation": 0.95
   },
   "speaking": {
     "speed": 1.4,
     "amplitude": 0.35,
     "glow": 0.9,
-    "brightness": 1.2,
+    "brightness": 1,
     "pulse": 0,
     "saturation": 1
   },
@@ -134,7 +134,7 @@ export const ORB_LOOKS = {
     "speed": 0.4,
     "amplitude": 0.14,
     "glow": 0.5,
-    "brightness": 1.1,
+    "brightness": 0.85,
     "pulse": 0.3,
     "saturation": 1
   },
