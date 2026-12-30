@@ -634,6 +634,11 @@ class ControlLoop:
                     complete = False
                     break
                 act, judged_on, looked = found
+                if act.kind == "click" and act.target.state in ("on", "off"):
+                    # The brain did not know which. Pressing it could undo what the user wants.
+                    work.history.append(f"{told(act)}: not done yet, it is {act.target.state} now")
+                    complete = False
+                    break
                 seen, batch_hits = judged_on, {}
                 before = current = seen.baseline or self._observer.glance(cancel=signal)
                 focus = hands.focused()

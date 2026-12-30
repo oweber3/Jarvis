@@ -127,26 +127,52 @@ def test_sparse_canvas(control):
     assert -1600 <= x < -1400 and 560 <= y < 680, step
 
 
+def named(act, screen):
+    """The action on the control Jarvis would find by its name, or in the only field, or ``None``."""
+    found = [t for t in screen.targets if (t.name.casefold() == act.name.casefold() if act.name
+                                           else t.kind in ("edit", "document"))]
+    if len(found) != 1 or "disabled" in found[0].state or act.kind == "click" and found[0].state in ("on", "off"):
+        return None
+    return replace(act, target=found[0])
+
+
 def run_task(control, goal, stages, final):
-    """Each stage lists all permitted actions on this screen. A partial batch stays on the screen."""
-    history = []
-    for index, (screen, actions) in enumerate(stages):
-        pending = list(actions)
-        while pending:
-            step = control(goal, screen, tuple(history))
-            assert step and step.kind == "act" and step.actions, (index, step)
-            for act in step.actions:
-                assert pending, (index, "action beyond the known window", step)
-                kind, name, text = pending.pop(0)
-                assert act.kind == kind and act.text == text, (index, step)
-                if kind == "scroll":
-                    assert act.notches > 0, step
-                elif name:
-                    assert act.target and act.target.name == name, (index, step)
-                history.append(f"{told(act)}: " + ("waited" if kind == "wait" else "done"))
-            if step.last:
-                assert index == len(stages) - 1 and not pending, (index, "premature finish", step)
-                return
+    """Each stage lists all permitted actions on this screen. A partial batch stays on the screen. A batch can go on
+    in the next one only with controls it names."""
+    history, index, pending = [], 0, list(stages[0][1])
+    while index < len(stages):
+        step = control(goal, stages[index][0], tuple(history))
+        assert step and step.kind == "act" and step.actions, (index, step)
+        whole = True
+        for act in step.actions:
+            if not pending:
+                index += 1
+                assert index < len(stages) and (act.kind == "wait" or act.name or act.kind == "type" and not act.point), (
+                    index, "action beyond the known window", step)
+                pending = list(stages[index][1])
+            if act.kind == "wait" and pending[0][0] != "wait":
+                history.append("wait: waited")  # harmless anywhere
+                continue
+            if act.name or act.kind == "type" and not act.point:
+                there = named(act, stages[index][0])
+                if there is None:
+                    history.append(f"{told(act)}: not done, no single control of that name came up")
+                    whole = False
+                    break
+                act = there
+            kind, name, text = pending.pop(0)
+            assert act.kind == kind and act.text == text, (index, step)
+            if kind == "scroll":
+                assert act.notches > 0, step
+            elif name:
+                assert act.target and act.target.name == name, (index, step)
+            history.append(f"{told(act)}: " + ("waited" if kind == "wait" else "done"))
+        if step.last and whole:
+            assert index == len(stages) - 1 and not pending, (index, "premature finish", step)
+            return
+        if not pending:
+            index += 1
+            pending = list(stages[index][1]) if index < len(stages) else []
     step = control(goal, final, tuple(history))
     assert step and step.kind == "done", step
 

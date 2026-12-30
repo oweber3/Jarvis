@@ -314,6 +314,17 @@ def test_a_name_that_is_missing_or_double_presses_nothing(rig, monkeypatch, foun
     assert not rig.hands.done and "Save" in rig.planner.asked[1].history[-1]
 
 
+def test_a_switch_is_not_pressed_by_name_before_its_state_is_known(rig, monkeypatch):
+    from dataclasses import replace
+    monkeypatch.setattr(loops, "_CALM_SEC", .01)
+    rig.screen.targets = (replace(target("Word wrap", "menuitem"), state="on"),)
+    rig.planner.steps = [act(Act("site", text="https://example.org"), Act("click", name="Word wrap"), last=True, say="On."),
+                         Step("done", "It is already on.")]
+    rig.service.instruct("open the editor and turn on word wrap")
+    wait(lambda: rig.said)
+    assert not rig.hands.done and "is on now" in rig.planner.asked[1].history[-1]
+
+
 def test_a_named_button_that_sends_still_asks(rig, monkeypatch):
     monkeypatch.setattr(loops, "_CALM_SEC", .01)
     rig.screen.targets = (target("Send"),)

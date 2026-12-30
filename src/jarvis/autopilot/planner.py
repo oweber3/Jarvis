@@ -79,7 +79,7 @@ Answer with one JSON object and nothing else, as short as possible:
 - {{"a": "click", "t": "ID"}} also "double" and "right". ID is the id of the target you mean, copied exactly from the start of its line in the list. Only if what you need is not listed and there is a picture, give its place in the picture in pixels instead: {{"a": "click", "x": 640, "y": 360}}
 - {{"a": "type", "t": "ID", "text": "..."}} clicks the field, then types. Leave "t" out to type where the cursor is. "clear": true replaces what the field holds. A line break at the end presses Enter afterwards. Text with line breaks inside needs "clear": true, except in a text editor.
 - {{"a": "key", "k": "ctrl+t"}} one key or combination, such as enter, esc, tab, down, ctrl+s.
-- {{"a": "scroll", "t": "ID", "n": 5}} n is wheel steps, negative scrolls up.
+- {{"a": "scroll", "t": "ID", "n": 5}} scrolls down five wheel steps, -5 scrolls up.
 - {{"a": "drag", "x": 10, "y": 20, "x2": 300, "y2": 20}} in the picture.
 - {{"a":"window","t":"w2","op":"move","monitor":"other"}} moves that exact window, even in the background. Monitor is other, primary, left, right or a number. Other ops: left or right (half of its current or specified monitor), maximise, minimise, restore, switch (bring to front).
 - Prefer an open window. Switch to it yourself to use its controls. For a possible browser tab, switch to the open browser, find and select the tab, then act. Never ask the user to click or bring a window forward.
