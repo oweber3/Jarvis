@@ -761,7 +761,6 @@ class TestAutopilotOverlayController:
         _run_frames(overlay, 20)
         orb = overlay._orb_window.orb
         assert overlay._orb_window.isVisible()
-        assert 56 <= round(orb.width() * 0.8) <= 64
         assert orb.orb_state is OrbState.LISTENING
         expected = {
             "looking": OrbState.THINKING,
@@ -774,9 +773,14 @@ class TestAutopilotOverlayController:
         for phase, state in expected.items():
             overlay.handle({"type": "phase", "session": 2, "phase": phase})
             assert orb.orb_state is state, phase
-        # The orb overlaps the top of the capsule.
-        circle_bottom = overlay._orb_window.geometry().center().y() + orb.width() * 0.4
-        assert overlay._pill.y() < circle_bottom < overlay._pill.y() + 20
+        # The whole orb sits inside the capsule, left of the words, on the capsule's own centre line.
+        pill, circle = overlay._pill.geometry(), orb.width() * 0.4
+        orb_x = overlay._orb_window.x() + overlay._orb_window.width() / 2
+        orb_y = overlay._orb_window.y() + overlay._orb_window.height() / 2
+        assert orb_x - circle > pill.x()
+        assert orb_x + circle < pill.x() + overlay._pill.phase_label.x()
+        assert pill.y() < orb_y - circle and orb_y + circle < pill.y() + pill.height()
+        assert abs(orb_y - (pill.y() + pill.height() / 2)) <= 1
         overlay.shutdown()
 
     def test_only_the_capsule_takes_the_mouse(self, qapp, monkeypatch):

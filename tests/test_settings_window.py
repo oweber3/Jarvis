@@ -367,7 +367,8 @@ class TestDefaultValueTypes:
         for fm in FIELD_METADATA:
             if fm.field_type == "bool":
                 val = defaults.get(fm.key)
-                assert isinstance(val, bool), (
+                # "auto" is a switch whose default depends on the build (dev on, release off).
+                assert isinstance(val, bool) or val == "auto", (
                     f"Field '{fm.key}' default {val!r} is not bool"
                 )
 

@@ -1,6 +1,6 @@
 """
-Autopilot overlay for Guide and Control sessions: the Jarvis orb over a small dark
-status capsule, a soft glow round every screen, pointer marks and Jarvis's own cursor.
+Autopilot overlay for Guide and Control sessions: a small dark status capsule
+holding the Jarvis orb, a soft glow round every screen, pointer marks and Jarvis's own cursor.
 
 Portions adapted from OpenSky (https://github.com/Abhishek764/opensky),
 Copyright (c) 2026 Abhishek and OpenSky contributors, MIT licence; see
@@ -15,7 +15,7 @@ Layers (see ``autopilot_overlay.spec.md``):
   ``edge_glow`` (the frame's inward fade).
 - Qt windows: ``_BorderWindow`` (four click-through edge strips per screen),
   ``_PillWindow`` (status capsule with the clickable Stop button that never takes
-  focus), ``_OrbWindow`` (click-through Jarvis orb overlapping the capsule),
+  focus), ``_OrbWindow`` (click-through Jarvis orb inside the capsule),
   ``_CaptionWindow`` (click-through live detail under it), ``_MarkWindow``
   (click-through shapes and readable labels per screen) and ``_CursorWindow``
   (one small click-through cursor that glides, ripples, shows type/scroll
@@ -133,16 +133,14 @@ BORDER_STRIP = 24          # depth of the inward glow along each screen edge (lo
 FONT_POINT_SIZE = 12.0     # status and mark label text size in points
 SECONDARY_POINT_SIZE = 10.0  # level, provider and live detail text size in points
 
-PILL_TOP_MARGIN = 62       # capsule's gap below the top of the available geometry, leaving room for the orb
+PILL_TOP_MARGIN = 14       # capsule's gap below the top of the available geometry
 STOP_SIZE = 28             # round Stop button (logical px)
-CAPSULE_PAD_LEFT = 20      # capsule edge to the text column
-CAPSULE_PAD_RIGHT = 10     # Stop button to capsule edge
-CAPSULE_GAP = 10           # text column to Stop button
-CAPSULE_PAD_TOP = 13       # clears the orb's overlap
-CAPSULE_PAD_BOTTOM = 7
-ORB_WIDGET_SIZE = 76       # the orb's circle fills 80% of its widget, about 61 logical px
-ORB_WINDOW_SIZE = 88       # the orb widget plus room for its soft halo
-ORB_OVERLAP = 12           # how far the orb's circle overlaps the capsule
+ORB_WIDGET_SIZE = 50       # the orb's circle fills 80% of its widget, about 40 logical px
+ORB_WINDOW_SIZE = 56       # the orb widget plus room for its soft halo
+CAPSULE_PAD_Y = 9          # capsule edge to the text, above and below
+CAPSULE_PAD_LEFT = 8       # capsule edge to the orb's circle
+CAPSULE_PAD_RIGHT = 14     # Stop button to capsule edge
+CAPSULE_GAP = 12           # orb to text column, and text column to Stop button
 CAPTION_GAP = 6            # capsule to live detail
 CAPTION_HEIGHT = 28
 CAPTION_PAD_X = 14
@@ -990,6 +988,7 @@ class _FadeLabel(QLabel):
         self._previous = ""
         self._progress = 1.0
         self.elide_mode = Qt.TextElideMode.ElideRight
+        self.align = Qt.AlignmentFlag.AlignCenter
 
     def set_words(self, text: str, fade: bool) -> None:
         if text == self.text():
@@ -1026,9 +1025,9 @@ class _FadeLabel(QLabel):
         p.setPen(QColor(self._colour))
         if self.is_fading() and self._previous:
             p.setOpacity(1.0 - self._progress)
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.shown_text(self._previous))
+            p.drawText(self.rect(), self.align, self.shown_text(self._previous))
         p.setOpacity(self._progress)
-        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.shown_text())
+        p.drawText(self.rect(), self.align, self.shown_text())
         p.end()
 
 
@@ -1071,6 +1070,8 @@ class _PillWindow(QWidget):
         self.phase_label = _FadeLabel(self, _font(FONT_POINT_SIZE, QFont.Weight.Medium), PHASE_TEXT_COLOUR)
         self.phase_label.setText(phase_text)
         self.level_label = _FadeLabel(self, _font(SECONDARY_POINT_SIZE), LEVEL_TEXT_COLOUR)
+        self.phase_label.align = self.level_label.align = (
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.stop_button = _StopButton(self)
         self.stop_button.clicked.connect(on_stop)
 
@@ -1099,15 +1100,16 @@ class _PillWindow(QWidget):
             self.level_label.natural_width(),
             *(self.phase_label.natural_width(words) for words in PHASE_LABELS.values()),
         )
-        chrome = CAPSULE_PAD_LEFT + CAPSULE_GAP + STOP_SIZE + CAPSULE_PAD_RIGHT
+        text_x = CAPSULE_PAD_LEFT + round(ORB_WIDGET_SIZE * 0.8) + CAPSULE_GAP
+        chrome = text_x + CAPSULE_GAP + STOP_SIZE + CAPSULE_PAD_RIGHT
         column = max(1, min(column, self._max_width - chrome))
         phase_h = math.ceil(QFontMetricsF(self.phase_label.font()).height())
         level_h = math.ceil(QFontMetricsF(self.level_label.font()).height())
         width = column + chrome
-        height = CAPSULE_PAD_TOP + phase_h + level_h + CAPSULE_PAD_BOTTOM
+        height = phase_h + level_h + 2 * CAPSULE_PAD_Y
         self.setFixedSize(width, height)
-        self.phase_label.setGeometry(CAPSULE_PAD_LEFT, CAPSULE_PAD_TOP, column, phase_h)
-        self.level_label.setGeometry(CAPSULE_PAD_LEFT, CAPSULE_PAD_TOP + phase_h, column, level_h)
+        self.phase_label.setGeometry(text_x, CAPSULE_PAD_Y, column, phase_h)
+        self.level_label.setGeometry(text_x, CAPSULE_PAD_Y + phase_h, column, level_h)
         self.stop_button.move(width - CAPSULE_PAD_RIGHT - STOP_SIZE, (height - STOP_SIZE) // 2)
         self.update()
 
@@ -1675,9 +1677,9 @@ class AutopilotOverlay(QObject):
         centre = x + w / 2.0
         self._rest = [(self._pill, QPoint(x, y))]
         if self._orb_window is not None:
-            circle = ORB_WIDGET_SIZE * 0.8
-            orb_y = round(y + ORB_OVERLAP - circle / 2.0 - ORB_WINDOW_SIZE / 2.0)
-            self._rest.append((self._orb_window, QPoint(round(centre - ORB_WINDOW_SIZE / 2.0), orb_y)))
+            orb_x = x + CAPSULE_PAD_LEFT + ORB_WIDGET_SIZE * 0.4 - ORB_WINDOW_SIZE / 2.0
+            orb_y = y + (h - ORB_WINDOW_SIZE) / 2.0
+            self._rest.append((self._orb_window, QPoint(round(orb_x), round(orb_y))))
         if self._caption_window is not None:
             cx, cy, _w, _h = _clamp_rect(
                 (round(centre - self._caption_window.width() / 2.0), y + h + CAPTION_GAP,
