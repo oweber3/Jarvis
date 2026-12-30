@@ -45,6 +45,39 @@ def _speak_and_capture_completion(listener, tts, speak):
     return callbacks.get("complete")
 
 
+@pytest.mark.parametrize("kind", ["whole", "streamed", "announcement"])
+def test_queued_speech_only_owns_the_echo_reference_during_playback(kind):
+    from jarvis.listening.listener import _ReplySpeech
+    listener, tts = _create_listener()
+    listener.cfg.hot_window_enabled = False
+    listener._speak_reply("First answer.")
+    first = tts.speak.call_args.kwargs
+    first["first_audio_callback"]()
+    detector = listener.echo_detector
+    playing = detector.playback
+    assert playing.text == "first answer."
+    if kind == "streamed":
+        reply = _ReplySpeech(listener, None, threading.Event())
+        reply.say("Later.")
+        reply.say("Answer.")
+        second = tts.open_utterance.call_args.kwargs
+    elif kind == "announcement":
+        listener._is_engaged = lambda: True
+        listener.speak_announcement("Later. Answer.")
+        second = tts.speak.call_args.kwargs
+    else:
+        listener._speak_reply("Later. Answer.")
+        second = tts.speak.call_args.kwargs
+    assert detector.playback == playing
+    first["completion_callback"]()
+    assert detector.playback.text == playing.text and detector.playback.finish
+    second["first_audio_callback"]()
+    assert detector.playback.text == "later. answer."
+    assert not detector.playback.finish and not detector._last_tts_finish_time
+    second["completion_callback"]()
+    assert detector.playback.finish >= detector.playback.start
+
+
 def test_the_orb_returns_to_idle_after_a_reply_when_the_follow_up_window_is_off(face_states):
     listener, tts = _create_listener()
     listener.cfg.hot_window_enabled = False

@@ -137,6 +137,11 @@ the captured reference before any transcript output. Ambiguous recordings
 spanning two replies cannot authorise an action. Distinct corrections still
 reach the session.
 
+The first audio callback sets the echo reference for a reply, announcement
+or progress message. Queued text and streamed sentences stay with their own
+reply until it starts. Each playback has its own finish time. A queued reply
+that fails before starting leaves the playing reply and its echo tail intact.
+
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         Audio Stream                            │

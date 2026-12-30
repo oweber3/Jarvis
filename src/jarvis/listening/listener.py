@@ -515,6 +515,7 @@ class _ReplySpeech:
     def __init__(self, listener: "VoiceListener", turn: Optional[TurnLatency], flag: threading.Event) -> None:
         self._listener, self._turn, self._flag = listener, turn, flag
         self._utterance: Optional[Any] = None
+        self._queued_sentences: list[str] = []
         self._stopped = False  # Stop came before there was anything to open
 
     @property
@@ -531,9 +532,13 @@ class _ReplySpeech:
 
     def say(self, sentence: str) -> None:
         if self._utterance is not None:
-            self._listener.echo_detector.track_tts_sentence(sentence)
+            with self._listener._reply_lock:
+                if self._listener._echo_reply is self._flag:
+                    self._listener.echo_detector.track_tts_sentence(sentence)
+                else:
+                    self._queued_sentences.append(sentence)
         elif not self._stopped:
-            self._utterance = self._listener._open_reply_speech(sentence, self._turn, self._flag)
+            self._utterance = self._listener._open_reply_speech(sentence, self._turn, self._flag, self)
             self._stopped = self._utterance is None
         if self._utterance is not None:
             self._utterance.append(sentence)
@@ -604,6 +609,7 @@ class VoiceListener(threading.Thread):
     _early_reply: Optional[tuple[str, EarlyReply]] = None
     _pending_replies: tuple = ()  # Cancel flags of replies queued or being generated
     _latest_spoken_reply: Optional[threading.Event] = None  # The reply most recently handed to TTS
+    _echo_reply: Optional[threading.Event] = None  # The reply that reached playback
     _begun_reply: Optional[threading.Event] = None  # The pending reply already being spoken while it is written
     _voice_replies: tuple = ()  # (cancel flag, VoiceReply) until speech ends
     _reply_lock = threading.RLock()
@@ -874,7 +880,10 @@ class VoiceListener(threading.Thread):
         debug_log("TTS completed, checking hot window activation", "voice")
 
         # Track TTS finish time for echo detection, with or without a hot window
-        self.echo_detector.track_tts_finish()
+        with self._reply_lock:
+            if spoken is None or self._echo_reply is spoken:
+                self.echo_detector.track_tts_finish()
+                self._echo_reply = None
 
         follows = None
         if spoken is not None:
@@ -1534,8 +1543,8 @@ class VoiceListener(threading.Thread):
         if self._is_engaged() or self._unspoken_replies():
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
-                self.track_tts_start(text, **options)
-                self.tts.speak(text)
+                self.tts.speak(text, first_audio_callback=lambda: self.track_tts_start(text, **options),
+                               completion_callback=lambda: self.echo_detector.track_tts_finish())
             return
         self._speak_reply(text, **options)
 
@@ -1677,7 +1686,7 @@ class VoiceListener(threading.Thread):
             def finished():
                 if self._progress is progress:
                     self._progress = None
-                    if self.echo_detector.playback is playback:
+                    if playback is not None and self.echo_detector.playback is playback:
                         self.echo_detector.track_tts_finish()
                         if not self._should_stop and self._waits:
                             set_state(AssistantState.THINKING)
@@ -1688,16 +1697,21 @@ class VoiceListener(threading.Thread):
                     cancel(progress.cancelled)
                 finished()
 
+            def started():
+                nonlocal playback
+                with self._reply_lock:
+                    if self._progress is progress:
+                        self.track_tts_start(text)
+                        playback = self.echo_detector.playback
+
             playback = None
             if not progress.claim(retire):
                 return
             self._progress = progress
-            self.track_tts_start(text)
-            playback = self.echo_detector.playback
             if progress.cancelled.is_set():
                 finished()
                 return
-            self.tts.speak(text, cancel=progress.cancelled, completion_callback=finished)
+            self.tts.speak(text, cancel=progress.cancelled, first_audio_callback=started, completion_callback=finished)
 
     def _dispatch_query(self, query: str) -> None:
         """
@@ -1911,7 +1925,7 @@ class VoiceListener(threading.Thread):
         emit_desktop_event(DesktopEvent.SPEAKER_UNAVAILABLE)
 
     def _begin_speech(self, text: str, turn: Optional[TurnLatency], spoken: threading.Event,
-                      private_sources=()) -> Optional[dict]:
+                      private_sources=(), *, stream: Optional[_ReplySpeech] = None) -> Optional[dict]:
         """Prepare the listener for a reply that is about to be spoken, starting with ``text``.
 
         Returns the TTS callbacks that end it, or None when the reply was stopped first.
@@ -1936,6 +1950,17 @@ class VoiceListener(threading.Thread):
             self.echo_detector._tts_exact_duration = duration
 
         def _on_first_audio():
+            with self._reply_lock:
+                if spoken.is_set():
+                    return
+                self.track_tts_start(text, private_sources)
+                self._echo_reply = spoken
+                if stream is not None:
+                    utterance = stream._utterance
+                    self.echo_detector.track_tts_timeline(lambda: utterance.timeline)
+                    for sentence in stream._queued_sentences:
+                        self.echo_detector.track_tts_sentence(sentence)
+                    stream._queued_sentences.clear()
             self._stop_waiting(spoken)
             if turn is not None:
                 turn.mark("first TTS audio")
@@ -1950,10 +1975,6 @@ class VoiceListener(threading.Thread):
                 wait.progress.stop()
                 wait.stage = DesktopEvent.WAITING_VOICE
                 wait.deadline = time.monotonic() + 15
-            if private_sources:
-                self.track_tts_start(text, private_sources)
-            else:
-                self.track_tts_start(text)
             debug_log(f"starting TTS for reply ({len(text)} chars)", "voice")
             if turn is not None:
                 turn.mark("TTS requested")
@@ -1963,16 +1984,15 @@ class VoiceListener(threading.Thread):
             callbacks["failure_callback"] = _on_tts_failure
         return callbacks
 
-    def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event) -> Optional[Any]:
+    def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event,
+                           stream: _ReplySpeech) -> Optional[Any]:
         """Open the utterance of a reply spoken sentence by sentence, or None when it was stopped first."""
-        callbacks = self._begin_speech(sentence, turn, flag)
+        callbacks = self._begin_speech(sentence, turn, flag, stream=stream)
         if callbacks is None:
             return None
         with self._reply_lock:
             self._begun_reply = flag
-        utterance = self.tts.open_utterance(cancel=flag, **callbacks)
-        self.echo_detector.track_tts_timeline(lambda: utterance.timeline)
-        return utterance
+        return self.tts.open_utterance(cancel=flag, **callbacks)
 
     def _silence(self) -> None:
         """Interrupt all speech. A reply cut short keeps only what was said in the conversation."""

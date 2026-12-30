@@ -66,6 +66,7 @@ class EchoDetector:
             exact_duration: Exact audio duration in seconds (from Piper synthesis)
         """
         self._tts_start_time = time.time()
+        self._last_tts_finish_time = 0.0
         self._last_tts_text = tts_text.lower().strip()
         self._tts_energy_baseline = baseline_energy
         self._tts_exact_duration = exact_duration
@@ -99,9 +100,10 @@ class EchoDetector:
 
     def track_tts_finish(self) -> None:
         """Track when TTS finishes speaking."""
+        if not self.playback or self.playback.finish:
+            return
         self._last_tts_finish_time = time.time()
-        if self.playback:
-            self.playback = replace(self.playback, finish=self._last_tts_finish_time)
+        self.playback = replace(self.playback, finish=self._last_tts_finish_time)
         debug_log("TTS finished", "echo")
     
     def track_utterance_timing(self, start_time: float, end_time: float) -> None:
