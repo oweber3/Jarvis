@@ -1201,35 +1201,6 @@ def build_theme_stylesheet(colours: dict[str, str]) -> str:
 HUD_THEME_STYLESHEET = build_theme_stylesheet(HUD_COLORS)
 
 
-# The Autopilot status pill (autopilot_overlay.spec.md): dark in every theme, since it sits on top of other applications.
-AUTOPILOT_PILL_STYLESHEET = Template("""
-QFrame#autopilot_pill {
-    background-color: $bg_secondary;
-    border: 2px solid $warning_light;
-    border-radius: 20px;
-}
-QFrame#autopilot_pill[level="control"] { border-color: $control_accent; }
-QFrame#autopilot_dot { background-color: $warning_light; border: none; border-radius: 5px; }
-QFrame#autopilot_dot[level="control"] { background-color: $control_accent; }
-QLabel { background: transparent; border: none; color: $text_primary; font-size: 12pt; }
-QLabel#autopilot_level { color: $warning_light; font-weight: 700; }
-QLabel#autopilot_level[level="control"] { color: $control_accent; }
-QPushButton#autopilot_stop {
-    background-color: $stop;
-    color: $stop_text;
-    border: 1px solid $stop_text;
-    border-radius: 14px;
-    padding: 4px 14px;
-    font-size: 12pt;
-    font-weight: 700;
-}
-QPushButton#autopilot_stop:hover { background-color: $stop_hover; }
-""").substitute(_TOKENS, control_accent=ORB_PALETTE["red_light"],
-                stop=PALETTES["light"]["error"], stop_hover=PALETTES["light"]["error_light"],
-                stop_text=ORB_PALETTE["white"])
-
-
-
 # ---- Line icons ------------------------------------------------------------
 #
 # 24-unit line drawings, stroked in a palette colour with round caps. Shared by

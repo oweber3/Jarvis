@@ -11,18 +11,17 @@ from jarvis.debug import debug_log
 
 
 def ready_wav() -> bytes:
-    """Two rising notes with soft attacks and tapered tails, in mono PCM."""
+    """Two rising bell notes, clear on laptop speakers without being loud, in mono PCM."""
     rate = 16000
     time = np.arange(round(rate * .56)) / rate
     samples = np.zeros_like(time)
-    for frequency, start, duration in ((320, 0, .30), (400, .18, .38)):
+    for frequency, start, duration in ((880, 0, .30), (1320, .18, .38)):
         age = time - start
         progress = np.clip(age / duration, 0, 1)
-        envelope = (np.sin(np.pi * progress) * (1 - progress)) ** 2
-        # Keep the low tone faint. A short, bell-like harmonic above the
-        # WebRTC speech bands gives each note a distinct attack.
+        # A quick, click-free attack and a bell-like fall, with a faint octave above.
+        envelope = np.minimum(progress / .06, 1) * (1 - progress) ** 2
         phase = 2 * np.pi * frequency * age
-        samples += envelope * (.006 * np.sin(phase) + .044 * (1 - progress) ** 2 * np.sin(16 * phase))
+        samples += envelope * (.12 * np.sin(phase) + .03 * np.sin(2 * phase))
 
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
