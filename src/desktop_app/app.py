@@ -2315,12 +2315,6 @@ class JarvisSystemTray:
 
         self.face_window = FaceWindow()
 
-        # Wake screen effect: the edges of every screen breathe with light from the wake word until
-        # the conversation ends (see wake_overlay.spec.md).
-        from desktop_app.wake_overlay import WakeOverlay, configured_enabled
-        self.wake_overlay = WakeOverlay(enabled=configured_enabled())
-        self.wake_overlay.start()
-
         # Pointer ring: a glowing ring round the mouse pointer while gesture snapping is on
         # (see pointer_ring.spec.md).
         from desktop_app import pointer_ring
@@ -2598,9 +2592,6 @@ class JarvisSystemTray:
     def cleanup_on_exit(self) -> None:
         """Cleanup when app is exiting."""
         debug_log("cleaning up on exit", "desktop")
-        overlay = getattr(self, "wake_overlay", None)
-        if overlay is not None:
-            overlay.shutdown()
         ring = getattr(self, "pointer_ring", None)
         if ring is not None:
             ring.shutdown()
@@ -2891,8 +2882,6 @@ class JarvisSystemTray:
     def _apply_settings_now(self, changed: dict) -> None:
         """Send only key names. No credentials or uncommitted values travel over IPC."""
         from jarvis.config import LIVE_ASSISTANT_KEYS
-        if "wake_overlay_enabled" in changed and getattr(self, "wake_overlay", None) is not None:
-            self.wake_overlay.set_enabled(changed["wake_overlay_enabled"])
         if "gesture_snap_pointer_ring" in changed and getattr(self, "pointer_ring", None) is not None:
             self.pointer_ring.set_enabled(changed["gesture_snap_pointer_ring"])
         if not self.is_listening:

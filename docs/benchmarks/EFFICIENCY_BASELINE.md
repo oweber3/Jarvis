@@ -188,7 +188,7 @@ A sampler thread inside the harness recorded every thread's current frame 4 time
 
 Offscreen, 30 s idle, 3 runs: **0.6 %** of one core with the face window hidden. With the face window shown (it opens at launch) the orb animates at its resting 16 FPS (`RESTING_INTERVAL_MS = 62`) and costs **10.7 %** of one core, more than three times the whole daemon. The orb's timer stops only when the window is hidden, not when it is minimised behind other windows or covered. This was measured with Qt's offscreen platform; the real display path may differ and should be checked on the desktop.
 
-Other desktop timers, all cheap: tray icon refresh every 500 ms, daemon status check every 2 s, wake overlay state poll every 100 ms (a safety net under its file watcher), pointer ring flag read every 200 ms.
+Other desktop timers, all cheap: tray icon refresh every 500 ms, daemon status check every 2 s, pointer ring flag read every 200 ms.
 
 ### Short-interval loops found in the code
 
@@ -202,7 +202,6 @@ Other desktop timers, all cheap: tray icon refresh every 500 ms, daemon status c
 | `webchat/hub.py` sync | 0.5 s | always while web chat is on | negligible CPU, polls SQLite with no client |
 | `webchat/mic.py` | 1.0 s | while web chat is on | negligible |
 | `orb_widget.py` | 62 ms (16 FPS) at rest, 30 ms active | whenever the face window is shown | **10.7 % of one core** |
-| `wake_overlay.py` watch | 100 ms | always | cheap state read |
 | `pointer_ring.py` poll | 200 ms | always | cheap shared-memory read |
 | `app.py` tray icon / status | 500 ms / 2 s | always | cheap |
 

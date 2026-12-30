@@ -117,10 +117,10 @@ export const ORB_LOOKS = {
   "thinking": {
     "speed": 0.5,
     "amplitude": 0.1,
-    "glow": 0.45,
-    "brightness": 0.75,
-    "pulse": 1,
-    "saturation": 0.9
+    "glow": 0.35,
+    "brightness": 0.62,
+    "pulse": 0.6,
+    "saturation": 0.95
   },
   "speaking": {
     "speed": 1.4,
@@ -162,4 +162,10 @@ export const ORB_LOOKS = {
     "pulse": 1,
     "saturation": 0.9
   }
+} as const
+export const ORB_EASING = {
+  "wakeRate": 30.0,
+  "activeRate": 12.0,
+  "calmRate": 2.2,
+  "wakeSeconds": 0.4
 } as const

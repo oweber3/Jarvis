@@ -49,11 +49,11 @@ Choose **Open Chat** from the tray menu when you would rather type. Text replies
 
 Click the floating orb to wake Jarvis. Click again to deactivate him, or click during a reply to stop it. Drag to move it and scroll or pinch to resize. Right-click for Chat, size, colour, Always on Top and Hide. Use **Settings > General** for keyboard access to size, colour and Always on Top. **Show Jarvis** in the tray brings the orb back. Jarvis remembers your placement and whether you hid the orb.
 
-Choose **Blue** (default), **Grey**, **Violet** or **Emerald** under **Settings > General > Orb colour** (`orb_colour`). The wake screen effect, pointer ring and paired phone follow your choice. The orb respects reduced motion.
+Choose **Blue** (default), **Grey**, **Violet** or **Emerald** under **Settings > General > Orb colour** (`orb_colour`). The pointer ring and paired phone follow your choice. The orb respects reduced motion.
 
 The orb pulses while Jarvis starts and brightens once when you can speak. On Windows, a quiet chime also lets you know when Jarvis is ready, even if you hide the orb. Turn it off under **Settings > General > Ready Sound**.
 
-When you wake him, the edges of every screen fill with soft holographic light that breathes with what he is doing (a slow breath while listening, a quicker pulse while thinking, following his voice while speaking) and fades once the conversation ends. It never takes focus, clicks pass straight through it, and screens showing a full-screen game or video are left alone. Turn it off in **Settings → General → Wake Screen Effect**.
+When you say his name, the orb lights up at once with a bloom of soft light, then keeps a gentle glow while he listens. It dims and pulses slowly while he thinks. If you have hidden the orb, it comes back for that conversation and hides again afterwards, except over a full-screen game or video.
 
 <details>
 <summary><strong>Hardware and model choices</strong></summary>
@@ -230,7 +230,7 @@ This fork is developed and tested on Windows 11, and the desktop controls are Wi
 - **Apple Music playback follows the app's own layout.** Jarvis presses the app's Play controls through Windows accessibility, so an Apple Music update that changes them can stop it working until Jarvis is updated; it then says it could not find the Play control rather than pressing anything else. Songs you uploaded yourself and Apple's editorial playlists cannot be searched.
 - **The activity log is Windows only and records what is in front, not what you did there.** It sees the application and window title, and Windows' list of recently opened files, so it can say you opened a spreadsheet called budget, not which cells you edited.
 - **Gmail needs an app password, and the new Outlook cannot be read.** Google's sign-in is used for Google Calendar only (reading Gmail through it would need a paid security audit), so Gmail is added with an app password. The new Outlook app has no interface Jarvis can use, and Outlook.com mail refuses passwords, so Outlook.com mail can only be read through classic Outlook. Its calendar works through a calendar link.
-- **With the Chatterbox voice, the orb does not follow Jarvis's own voice.** Only the Piper and Kokoro voices report how loud each moment of a reply is; with Chatterbox the orb and the wake screen effect follow what the microphone hears instead.
+- **With the Chatterbox voice, the orb does not follow Jarvis's own voice.** Only the Piper and Kokoro voices report how loud each moment of a reply is; with Chatterbox the orb follows what the microphone hears instead.
 - **Kokoro is slower to start on the processor.** On a PC without a usable graphics card it begins speaking about 0.3 to 1 second after a reply is ready (Piper takes about 0.1 to 0.3 seconds) and uses roughly 600 MB of memory. Using an NVIDIA graphics card (**Runs On** in Settings) needs the graphics card build of ONNX Runtime, which the standard install does not include. Instead, run `python -m jarvis.output.kokoro_gpu install` (about 1.9 GB, from source installs only): it sets up a separate graphics card helper that leaves Jarvis's own libraries alone, and Kokoro then starts speaking in about 0.2 seconds. The voices offered are English only.
 - **Optional capabilities need their dependencies.** Location awareness needs a GeoLite2 database. Semantic memory search needs working embeddings; otherwise search falls back to keywords.
 

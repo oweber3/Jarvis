@@ -26,7 +26,7 @@ class TestFloatingOrb:
             assert window.windowType() == Qt.WindowType.Tool
             assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             assert window.testAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
-            assert window.width() == window.height() == 128
+            assert window.orb_size == 128 and window.geometry().contains(window.orb_rect())
             assert window.grab().toImage().pixelColor(4, 4).alpha() == 0
             assert "offline" in window.accessibleName().lower()
             assert not window.orb.is_animating()
@@ -56,7 +56,7 @@ class TestFloatingOrb:
         orb = window.orb
         clicks = []
         orb.clicked.connect(lambda: clicks.append(True))
-        centre = orb.rect().center()
+        centre = orb.box_rect().center().toPoint()
         start = window.pos()
         left = Qt.MouseButton.LeftButton
         QTest.mouseClick(orb, left, pos=QPoint(2, 2))
@@ -85,16 +85,16 @@ class TestFloatingOrb:
         assert orb_colour().name == "violet"
         assert read_config_file() == {"unknown": 23, "orb_colour": "violet"}
         action(action(menu, "Size").menu(), "192 px").trigger()
-        assert window.width() == window.height() == 192
+        assert window.orb_size == 192
         action(menu, "Always on Top").trigger()
         assert window.isVisible() and not window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
-        window.move(57, 63)
+        window.move_orb(QPoint(57, 63))
         action(menu, "Hide").trigger()
         assert not window.isVisible() and not window.orb.is_animating()
         other = FaceWindow()
         assert not other.launch_visible
         other.show()
-        assert other.pos() == QPoint(57, 63) and other.width() == 192
+        assert other.orb_rect() == QRect(57, 63, 192, 192)
         assert not other.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
         assert FaceWindow().launch_visible
         other.close()
@@ -107,12 +107,12 @@ class TestFloatingOrb:
         from PyQt6.QtCore import QPointF
         window = FaceWindow()
         window.show()
-        centre = window.rect().center()
-        before = window.width()
+        centre = window.orb.box_rect().center().toPoint()
+        before = window.orb_size
         event = QWheelEvent(QPointF(centre), QPointF(window.mapToGlobal(centre)), QPoint(), QPoint(0, 120),
                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
         qapp.sendEvent(window.orb, event)
-        assert window.width() > before
+        assert window.orb_size > before
         window.close()
 
     def test_native_pinch_over_the_light_resizes_it(self, qapp):
@@ -121,12 +121,12 @@ class TestFloatingOrb:
         from PyQt6.QtCore import QPointF
         window = FaceWindow()
         window.show()
-        point = QPointF(window.rect().center())
-        before = window.width()
+        point = window.orb.box_rect().center()
+        before = window.orb_size
         event = QNativeGestureEvent(Qt.NativeGestureType.ZoomNativeGesture, QPointingDevice.primaryPointingDevice(),
                                     2, point, point, point, -0.15, QPointF())
         qapp.sendEvent(window.orb, event)
-        assert window.width() < before
+        assert window.orb_size < before
         window.close()
 
     def test_shutdown_does_not_count_as_choosing_hide(self, qapp):
@@ -140,12 +140,12 @@ class TestFloatingOrb:
         from desktop_app.face_widget import FaceWindow
         window = FaceWindow()
         window.show()
-        window.move(240, 130)
-        centre = window.geometry().center()
+        window.move_orb(QPoint(240, 130))
+        centre = window.orb_rect().center()
         window.set_size(1000)
-        assert window.width() == 280 and window.geometry().center() == centre
+        assert window.orb_size == 280 and window.orb_rect().center() == centre
         window.set_size(1)
-        assert window.width() == 80 and window.geometry().center() == centre
+        assert window.orb_size == 80 and window.orb_rect().center() == centre
         window.close()
 
     def test_screen_recovery_and_relative_position_after_rescaling(self):
@@ -176,6 +176,188 @@ class TestFloatingOrb:
             tray._set_chat_daemon_status(status)
             assert expected in tray.face_window.accessibleName().lower()
         tray.face_window.close()
+
+
+def _say(qapp, *states):
+    from desktop_app.face_widget import JarvisState, get_jarvis_state
+
+    for state in states:
+        get_jarvis_state().set_state(JarvisState(state))
+        qapp.processEvents()
+
+
+@pytest.fixture
+def faces(qapp):
+    """Face windows of this test only, so none of them keeps listening to later tests."""
+    from PyQt6 import sip
+    from desktop_app.face_widget import FaceWindow
+
+    made = []
+
+    def make(*, hidden=True):
+        _say(qapp, "idle")
+        window = FaceWindow()
+        window.show()
+        if hidden:
+            window.hide()
+        made.append(window)
+        return window
+
+    yield make
+    for window in made:
+        if not sip.isdeleted(window):
+            window.close()
+            sip.delete(window)
+    _say(qapp, "asleep")
+
+
+def _saved():
+    from jarvis.config import _config_path, _load_json
+
+    return _load_json(_config_path().with_name("orb-window.json"))
+
+
+class TestHiddenOrbAnswersTheWakeWord:
+    def test_it_appears_for_the_conversation_and_hides_again_without_saving_that(self, qapp, faces):
+        window = faces()
+        seen = []
+        window.visibility_changed.connect(seen.append)
+        saved = _saved()
+        assert saved["visible"] is False
+        for state in ("listening", "thinking", "speaking", "listening"):
+            _say(qapp, state)
+            assert window.isVisible(), state
+            assert _saved() == saved, state
+        _say(qapp, "idle")
+        assert not window.isVisible()
+        assert seen == [True, False] and _saved() == saved
+        from desktop_app.face_widget import FaceWindow
+        assert not FaceWindow().launch_visible      # the next launch keeps it hidden
+
+    def test_it_pops_as_it_appears(self, qapp, faces):
+        window = faces()
+        window.orb._reduced = False
+        _say(qapp, "listening")
+        assert window.orb.model.popping and window.orb.frame_interval_ms() <= 17
+
+    def test_a_request_understood_at_once_brings_it_up(self, qapp, faces):
+        window = faces()
+        window.orb._reduced = False
+        saved = _saved()
+        _say(qapp, "thinking")
+        assert window.isVisible() and window.orb.model.popping
+        _say(qapp, "speaking", "idle")
+        assert not window.isVisible() and _saved() == saved
+
+    @pytest.mark.parametrize("state", ["dictating", "dictation_processing", "speaking"])
+    def test_dictation_and_announcements_never_bring_it_up(self, qapp, faces, state):
+        window = faces()
+        _say(qapp, state)
+        assert not window.isVisible()
+        _say(qapp, "listening")
+        assert not window.isVisible()
+
+    def test_dictation_ends_the_temporary_showing(self, qapp, faces):
+        window = faces()
+        _say(qapp, "listening", "dictating")
+        assert not window.isVisible()
+
+    def test_it_stays_away_from_a_full_screen_app(self, qapp, faces, monkeypatch):
+        from desktop_app import win32_overlay
+
+        screen = qapp.primaryScreen().geometry()
+        window = faces()
+        monkeypatch.setattr(win32_overlay, "fullscreen_monitor_rect",
+                            lambda: (screen.x(), screen.y(), screen.x() + screen.width(), screen.y() + screen.height()))
+        _say(qapp, "listening")
+        assert not window.isVisible()
+        monkeypatch.setattr(win32_overlay, "fullscreen_monitor_rect", lambda: None)
+        _say(qapp, "idle", "listening")
+        assert window.isVisible()
+
+    def test_hiding_it_during_the_conversation_wins(self, qapp, faces):
+        window = faces()
+        _say(qapp, "listening")
+        window.hide()
+        _say(qapp, "thinking", "speaking", "listening")
+        assert not window.isVisible() and _saved()["visible"] is False
+
+    def test_showing_it_on_purpose_during_the_conversation_wins(self, qapp, faces):
+        window = faces()
+        _say(qapp, "listening")
+        window.show()
+        assert _saved()["visible"] is True
+        _say(qapp, "speaking", "idle")
+        assert window.isVisible()
+
+    def test_changing_always_on_top_does_not_make_the_showing_permanent(self, qapp, faces):
+        window = faces()
+        _say(qapp, "listening")
+        window.set_on_top(False)
+        assert window.isVisible() and _saved()["visible"] is False
+        _say(qapp, "idle")
+        assert not window.isVisible() and _saved()["visible"] is False
+
+    def test_moving_it_keeps_the_new_place_but_not_the_visibility(self, qapp, faces):
+        window = faces()
+        _say(qapp, "listening")
+        window.set_size(160)
+        assert _saved()["size"] == 160 and _saved()["visible"] is False
+
+    def test_a_stuck_state_cannot_keep_it_up_for_ever(self, qapp, faces, monkeypatch):
+        from desktop_app.face_widget import FaceWindow
+
+        assert FaceWindow.SUMMON_TIMEOUT_MS == 120_000
+        monkeypatch.setattr(FaceWindow, "SUMMON_TIMEOUT_MS", 60)
+        window = faces()
+        _say(qapp, "listening")
+        QTest.qWait(200)
+        assert not window.isVisible() and _saved()["visible"] is False
+        _say(qapp, "thinking")
+        assert not window.isVisible()
+
+    def test_a_change_of_state_restarts_the_safety_net(self, qapp, faces, monkeypatch):
+        from desktop_app.face_widget import FaceWindow
+
+        monkeypatch.setattr(FaceWindow, "SUMMON_TIMEOUT_MS", 400)
+        window = faces()
+        _say(qapp, "listening")
+        for state in ("thinking", "speaking", "listening"):
+            QTest.qWait(200)
+            _say(qapp, state)
+        assert window.isVisible()
+
+    def test_a_daemon_that_fails_takes_it_down(self, qapp, faces):
+        window = faces()
+        _say(qapp, "listening")
+        window.daemon_status("crashed")
+        assert not window.isVisible()
+
+    def test_an_orb_the_user_keeps_visible_is_left_visible(self, qapp, faces):
+        window = faces(hidden=False)
+        _say(qapp, "listening", "idle")
+        assert window.isVisible() and _saved().get("visible") is not False
+
+
+class TestRoomRoundTheOrb:
+    @pytest.mark.parametrize("size", [80, 128, 280])
+    def test_the_window_leaves_room_without_moving_or_resizing_the_orb(self, qapp, faces, size):
+        window = faces(hidden=False)
+        window.set_size(size)
+        window.move_orb(QPoint(250, 150))
+        window._settle()
+        rect = window.orb_rect()
+        assert rect == QRect(250, 150, size, size)
+        assert window.geometry().contains(rect.adjusted(-size // 4, -size // 4, size // 4, size // 4))
+        assert window.screen().availableGeometry().contains(window.geometry())
+
+    def test_at_the_edge_of_the_screen_the_orb_stays_put_and_the_window_stays_on_screen(self, qapp, faces):
+        window = faces(hidden=False)
+        area = window.screen().availableGeometry()
+        window.move_orb(QPoint(area.right() + 1 - window.orb_size, area.y()))
+        window._settle()
+        assert window.orb_rect().right() == area.right() and window.orb_rect().top() == area.top()
+        assert area.contains(window.geometry())
 
 
 class TestFaceWidgetImports:

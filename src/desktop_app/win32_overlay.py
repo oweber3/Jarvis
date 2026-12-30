@@ -1,8 +1,8 @@
 """
-Windows only helpers for desktop overlay windows (``wake_overlay``, ``pointer_ring``, ``autopilot_overlay``).
+Windows only helpers for desktop overlay windows (the orb, ``pointer_ring``, ``autopilot_overlay``).
 
-- ``fullscreen_monitor_rect``: the monitor a full-screen foreground app covers,
-  so games and full-screen video are left alone.
+- ``fullscreen_monitor_rect`` and ``fullscreen_covers``: the monitor a full-screen
+  foreground app covers, so games and full-screen video are left alone.
 - ``make_never_activate``: marks an overlay window so Windows never activates it.
 - ``exclude_from_capture``: excludes an overlay window from screen captures.
 - ``client_area_animations_enabled``: reads the Windows "show animations" preference.
@@ -106,6 +106,18 @@ def fullscreen_monitor_rect() -> Optional[Tuple[int, int, int, int]]:
     except Exception as exc:
         debug_log(f"full-screen check failed: {exc}", "desktop")
         return None
+
+
+def fullscreen_covers(x: int, y: int, width: int, height: int, dpr: float) -> bool:
+    """Whether a full-screen app covers the screen with this logical geometry and device pixel ratio.
+
+    Qt keeps a screen's native top-left and scales only its size, which is how the two are matched.
+    """
+    busy = fullscreen_monitor_rect()
+    if busy is None:
+        return False
+    native = (x, y, x + round(width * dpr), y + round(height * dpr))
+    return all(abs(a - b) <= 2 for a, b in zip(native, busy))
 
 
 def exclude_from_capture(hwnd: int) -> bool:

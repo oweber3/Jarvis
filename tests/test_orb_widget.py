@@ -248,12 +248,199 @@ class TestLiveVoiceLevels:
             w.tick(1.0 / 30)
         assert w.model.voice < 0.05
 
-    def test_the_wake_screen_effect_follows_the_same_level(self):
-        from desktop_app import wake_overlay
-        from jarvis import voice_levels
 
-        voice_levels.publish(voice_levels.Voice.MICROPHONE, 0.8)
-        assert wake_overlay.WakeOverlay(enabled=False)._audio.current() == pytest.approx(0.8)
+SIZES = [80, 128, 280]
+
+
+def _floating(side, room=None, **kwargs):
+    """A visible orb as the face window hosts it: room around the light's box on each side."""
+    from PyQt6.QtCore import QRect
+    from desktop_app.orb_widget import OrbWidget
+
+    left, top, right, bottom = room if room is not None else (round(side * 0.3),) * 4
+    w = OrbWidget(audio_source=AudioLevelSource(), **{"reduced_motion": False, **kwargs})
+    w.swells = True
+    w.resize(left + side + right, top + side + bottom)
+    w.set_box(QRect(left, top, side, side))
+    w.set_state_override(OrbState.IDLE)
+    for _ in range(30):
+        w.tick(1 / 30)
+    return w
+
+
+def _pixels(widget):
+    import numpy as np
+    from PyQt6.QtGui import QImage
+
+    image = widget.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+    data = image.constBits().asstring(image.sizeInBytes())
+    return np.frombuffer(data, np.uint8).reshape(image.height(), image.width(), 4).copy()
+
+
+def _distance(widget, pixels):
+    """Each pixel's distance from the middle of the light, in box sides."""
+    import numpy as np
+
+    box = widget.box_rect()
+    y, x = np.mgrid[:pixels.shape[0], :pixels.shape[1]] + 0.5
+    return np.hypot(x - (box.x() + box.width() / 2), y - (box.y() + box.height() / 2)) / box.width()
+
+
+def _solid_radius(widget):
+    pixels = _pixels(widget)
+    return float(_distance(widget, pixels)[pixels[:, :, 3] > 230].max())
+
+
+def _pop(widget, steps=40, dt=1 / 60):
+    """Wake the orb and yield its picture at every frame of the pop."""
+    widget.set_state_override(OrbState.LISTENING)
+    for _ in range(steps):
+        widget.tick(dt)
+        yield _pixels(widget)
+
+
+class TestWakeSignal:
+    @pytest.mark.parametrize("side", SIZES)
+    def test_the_resting_light_keeps_its_size_when_there_is_room_around_it(self, qapp, side):
+        import numpy as np
+        from desktop_app.orb_widget import OrbWidget
+
+        floating = _floating(side)
+        plain = OrbWidget(audio_source=AudioLevelSource(), reduced_motion=False)
+        plain.resize(side, side)
+        plain.set_state_override(OrbState.IDLE)
+        for _ in range(30):
+            plain.tick(1 / 30)
+        box = floating.box_rect().toRect()
+        inside = _pixels(floating)[box.y():box.y() + side, box.x():box.x() + side]
+        assert np.array_equal(inside, _pixels(plain))
+
+    @pytest.mark.parametrize("side", SIZES)
+    @pytest.mark.parametrize("edge", [None, "right", "corner", "near"])
+    def test_the_swell_and_halo_are_never_clipped(self, qapp, side, edge):
+        pad, near = round(side * 0.3), round(side * 0.08)
+        room = {None: None, "right": (pad, pad, 0, pad), "corner": (pad, pad, 0, 0),
+                "near": (pad, pad, near, pad)}[edge]
+        w = _floating(side, room)
+        for pixels in _pop(w):
+            border = [pixels[0, :, 3], pixels[-1, :, 3], pixels[:, 0, 3], pixels[:, -1, 3]]
+            # Only the last faint breath of the glow may reach the edge of a screen.
+            assert max(int(line.max()) for line in border) <= 8
+
+    @pytest.mark.parametrize("side", SIZES)
+    def test_a_soft_halo_fades_outwards_without_a_hard_edge(self, qapp, side):
+        import numpy as np
+
+        w = _floating(side)
+        pixels = list(_pop(w, steps=10))[-1]
+        d, alpha = _distance(w, pixels), pixels[:, :, 3].astype(float)
+        bands = [alpha[(d >= r) & (d < r + 0.02)].mean() for r in np.arange(0.5, 0.78, 0.02)]
+        assert bands[0] > 60
+        assert all(b <= a + 1 for a, b in zip(bands, bands[1:]))      # only ever fainter: no ring
+        assert bands[-1] < 6
+
+    def test_a_cramped_halo_fades_instead_of_becoming_an_outline(self, qapp):
+        pad = round(128 * 0.3)
+        rims = []
+        for room in (None, (pad, pad, 0, 0)):
+            w = _floating(128, room)
+            pixels = list(_pop(w, steps=10))[-1]
+            d = _distance(w, pixels)
+            rims.append(pixels[:, :, 3][(d > 0.455) & (d < 0.465)].mean())
+        assert rims[1] < 0.2 * rims[0], rims
+
+    def test_the_halo_is_gone_when_the_orb_rests(self, qapp):
+        w = _floating(128)
+        for _ in _pop(w, steps=30):
+            pass
+        w.set_state_override(OrbState.IDLE)
+        for _ in range(150):
+            w.tick(1 / 30)
+        pixels = _pixels(w)
+        assert not pixels[:, :, 3][_distance(w, pixels) > 0.5].any()
+
+    def test_the_orb_is_held_bigger_while_listening(self, qapp):
+        w = _floating(128)
+        idle = _solid_radius(w)
+        for _ in _pop(w, steps=90):
+            pass
+        assert _solid_radius(w) > 1.05 * idle
+        for _ in range(60):
+            w.tick(1 / 30)
+        held = _solid_radius(w)
+        assert held > 1.05 * idle
+        w.set_state_override(OrbState.IDLE)
+        for _ in range(150):
+            w.tick(1 / 30)
+        assert _solid_radius(w) == pytest.approx(idle, abs=0.01)
+
+    def test_a_host_without_room_keeps_its_size(self, qapp):
+        from desktop_app.orb_widget import OrbWidget
+
+        w = OrbWidget(audio_source=AudioLevelSource(), reduced_motion=False)
+        w.resize(128, 128)
+        w.set_state_override(OrbState.IDLE)
+        for _ in range(30):
+            w.tick(1 / 30)
+        idle = _solid_radius(w)
+        for _ in _pop(w):
+            assert _solid_radius(w) == pytest.approx(idle, abs=0.012)
+
+    def test_thinking_has_a_fainter_halo_than_listening(self, qapp):
+        w = _floating(128)
+        light = {}
+        for state in (OrbState.LISTENING, OrbState.THINKING):
+            w.set_state_override(state)
+            for _ in range(90):
+                w.tick(1 / 30)
+            pixels = _pixels(w)
+            light[state] = pixels[:, :, 3][(_distance(w, pixels) > 0.45) & (_distance(w, pixels) < 0.5)].mean()
+        assert 5 < light[OrbState.THINKING] < 0.8 * light[OrbState.LISTENING]
+
+    def test_reduced_motion_is_brighter_with_no_animation(self, qapp):
+        import numpy as np
+
+        w = _floating(128, reduced_motion=True)
+        w.show()
+        idle = _total_brightness(w)
+        w.set_state_override(OrbState.LISTENING)
+        first = _pixels(w)
+        assert not w.is_animating()
+        for _ in range(20):
+            w.tick(1 / 60)
+        assert np.array_equal(first, _pixels(w))
+        assert _total_brightness(w) > 1.5 * idle
+        w.hide()
+
+    def test_a_wake_leaves_the_slow_idle_frame_rate_at_once(self, qapp):
+        w = _floating(128)
+        w.show()
+        for _ in range(60):
+            w.tick(1 / 30)
+        resting = w.frame_interval_ms()
+        w.set_state_override(OrbState.LISTENING)     # no frame has passed
+        assert resting > 100 and w.frame_interval_ms() <= 17
+        for _ in range(60):
+            w.tick(1 / 30)
+        assert w.frame_interval_ms() == w.ACTIVE_INTERVAL_MS
+        w.hide()
+
+    def test_only_the_light_takes_clicks(self, qapp):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+
+        w = _floating(200)
+        for _ in _pop(w, steps=90):
+            pass
+        clicks = []
+        w.clicked.connect(lambda: clicks.append(True))
+        centre = w.box_rect().center().toPoint()
+        left = Qt.MouseButton.LeftButton
+        QTest.mouseClick(w, left, pos=QPoint(2, 2))
+        QTest.mouseClick(w, left, pos=centre + QPoint(120, 0))
+        assert not clicks
+        QTest.mouseClick(w, left, pos=centre + QPoint(96, 0))    # on the swollen light
+        assert clicks == [True]
 
 
 def test_choice_in_settings_drives_both_desktop_lights(qapp):

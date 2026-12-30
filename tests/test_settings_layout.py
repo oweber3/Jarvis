@@ -384,7 +384,7 @@ def test_more_options_has_gap_above_divider(
             QTest.qWait(40)
         page = win._pages.currentWidget().widget()
         more_bottom = more.mapTo(page, QPoint(0, more.height())).y()
-        next_row = win._rows["web_chat_port"] if expanded else win._rows["wake_overlay_enabled"]
+        next_row = win._rows["web_chat_port"] if expanded else win._rows["low_power_mode"]
         next_top = next_row.mapTo(page, QPoint(0, 0)).y()
         assert next_top - more_bottom >= 6, (expanded, more_bottom, next_top)
     finally:

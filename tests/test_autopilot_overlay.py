@@ -273,6 +273,21 @@ def _intersects(a, b):
     return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
 
 
+class TestFrameStrips:
+    """The frame's four edge bands."""
+
+    @pytest.mark.parametrize("size", [(2560, 1440), (1080, 1920), (800, 600), (3840, 2160)])
+    def test_strips_frame_the_edges_and_leave_the_middle_clear(self, size):
+        from desktop_app.autopilot_overlay import BORDER_STRIP, edge_strips
+
+        w, h = size
+        t = min(BORDER_STRIP, w // 2, h // 2)
+        strips = edge_strips(w, h, t)
+        assert strips == [(0, 0, w, t), (0, h - t, w, t), (0, t, t, h - 2 * t), (w - t, t, t, h - 2 * t)]
+        # No pixel is drawn twice: the strips do not overlap.
+        assert sum(sw * sh for _, _, sw, sh in strips) == w * h - (w - 2 * t) * (h - 2 * t)
+
+
 class TestLayout:
     def test_pill_is_top_centre_inside_available_geometry(self):
         from desktop_app.autopilot_overlay import PILL_TOP_MARGIN, pill_rect

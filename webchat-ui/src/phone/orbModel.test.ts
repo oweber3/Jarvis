@@ -28,12 +28,25 @@ describe("phone voice orb", () => {
     expect(coloursFor("error", "blue")).toEqual(coloursFor("error", "emerald"))
   })
 
-  it("eases once per frame and respects a measured silence", () => {
+  it("eases over elapsed time, the same at any frame rate", () => {
+    const wake = (frames: number) => {
+      const model = new OrbModel()
+      model.step(1, "idle", null)
+      model.step(0.125, "listening", null) // the frame the wake is seen on
+      for (let i = 0; i < frames; i++) model.step(0.15 / frames, "listening", null)
+      return model.frame()
+    }
+    const settled = new OrbModel()
+    settled.step(10, "listening", null)
+    expect(wake(2).brightness).toBeCloseTo(wake(30).brightness, 7)
+    expect(wake(2).brightness).toBeGreaterThan(0.95 * settled.frame().brightness)
+  })
+
+  it("respects a measured silence", () => {
     const a = new OrbModel()
     const b = new OrbModel()
     a.step(1 / 30, "speaking", 0)
     b.step(1 / 30, "speaking", null)
-    expect(a.frame().amplitude).toBeCloseTo(0.04 + 0.045 * (0.35 - 0.04), 7)
     expect(b.frame().amplitude).toBeGreaterThan(a.frame().amplitude)
   })
 })

@@ -10,7 +10,7 @@ While an Autopilot session is active, a small dark capsule at the top centre of 
 | `pill_rect`, `mark_shape_rect`, `arrow_geometry`, `layout_marks`, `marks_window_rect` | Qt-free geometry. Keeps the capsule inside the primary screen's available geometry, places shapes outside target rectangles, flips arrows and labels away from screen edges and avoids label overlap |
 | `contrast_ratio` | WCAG 2.1 relative-luminance contrast check for text and plate colours |
 | `GuideModel`, `CursorModel` | Qt-free animation state: fade and gentle breathing for the frame, and glide, click ripple and idle fade for Jarvis's cursor, all bypassed when Windows animations are disabled |
-| `level_tones`, `edge_glow` | The colour of each level, and the image of one edge strip of the frame |
+| `level_tones`, `edge_strips`, `edge_glow` | The colour of each level, the four non-overlapping edge bands of a screen, and the image of one of them |
 | `_BorderWindow`, `_PillWindow`, `_OrbWindow`, `_CaptionWindow`, `_MarkWindow`, `_CursorWindow` | Frameless, always-on-top, never-activating tool windows |
 | `AutopilotOverlay` | Public Qt controller handling protocol events, emitting requests, watching screen changes and managing window lifetime |
 | `win32_overlay` | Windows-only helpers: `exclude_from_capture` (`WDA_EXCLUDEFROMCAPTURE = 0x11`), `client_area_animations_enabled` (`SPI_GETCLIENTAREAANIMATION`), `monitor_rects` (`EnumDisplayMonitors` / `GetMonitorInfoW`) and `make_never_activate` (`WS_EX_NOACTIVATE`) |
@@ -31,7 +31,7 @@ All surfaces are dark in every desktop theme, since they sit on top of other app
 
 | Part | Appearance |
 |------|------------|
-| Orb | The Jarvis orb (`OrbWidget`, see `orb_widget.spec.md`) in the user's `orb_colour`, about 40 logical px across, inside the capsule at its left end, with a soft halo in the level's tone |
+| Orb | The Jarvis orb (`OrbWidget`, see `orb_widget.spec.md`) in the user's `orb_colour`, about 40 logical px across, inside the capsule at its left end, with a soft halo in the level's tone. It keeps its size and has no wake swell or glow of its own |
 | Capsule | Dark, slightly translucent pill with a faint hairline. Beside the orb, the status in 12 pt and under it the level and provider in 10 pt muted text (`Control · Codex`), then a 28 px round white Stop button with a dark square. No coloured outline, dot or coloured text |
 | Live detail | A smaller dark plate under the capsule, only while there is a detail |
 | Frame | A thin line of light on each screen edge fading inwards over 24 px with rounded inner corners, breathing gently |

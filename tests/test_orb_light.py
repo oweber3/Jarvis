@@ -75,17 +75,8 @@ class TestOrbModelBehaviour:
 
 
 class TestOrbLight:
-    def test_easing_and_volume_match_the_reference_after_one_frame(self):
-        model = OrbModel()
-        model.step(1/30, OrbState.SPEAKING, 0.8)
-        frame = model.frame()
-        assert frame.phase == pytest.approx((0.15 + 0.045 * (1.4 - 0.15) + 0.8 * 0.4) / 30)
-        assert frame.amplitude == pytest.approx(0.04 + 0.045 * (0.35 - 0.04) + 0.8 * 0.12)
-        assert frame.glow == pytest.approx(0.15 + 0.045 * (0.9 - 0.15) + 0.8 * 0.2)
-        assert frame.brightness == pytest.approx(0.55 + 0.045 * 0.45)
-
     def test_equivalent_visual_states_follow_the_same_parameters(self):
-        for first, second in [(OrbState.OFFLINE, OrbState.MUTED), (OrbState.THINKING, OrbState.STARTING)]:
+        for first, second in [(OrbState.OFFLINE, OrbState.MUTED), (OrbState.ERROR, OrbState.STARTING)]:
             a, b = OrbModel(), OrbModel()
             _run(a, first, 2)
             _run(b, second, 2)
@@ -181,6 +172,137 @@ class TestWakeFlash:
         for state in (OrbState.OFFLINE, OrbState.IDLE, OrbState.MUTED, OrbState.ERROR):
             _run(model, state, 0.5)
             assert model.flash < 0.01
+
+
+def _centre_luminance(model, colour="blue", size=96):
+    """Mean luminance of the middle of the orb over a dark desktop."""
+    from desktop_app.orb_light import render
+    pixels = render(model.frame(), size, colour).astype(float)
+    alpha = pixels[:, :, 3:4] / 255
+    rgb = pixels[:, :, :3] * alpha + np.array([21, 24, 29]) * (1 - alpha)
+    light = rgb @ np.array([0.299, 0.587, 0.114])
+    y, x = np.mgrid[:size, :size] - (size - 1) / 2
+    return float(light[np.hypot(x, y) <= 0.2 * size].mean())
+
+
+def _woken(seconds=0.0, frames=1):
+    """A resting orb that has just been seen listening, then ran ``seconds`` in ``frames`` equal frames."""
+    model = OrbModel()
+    _run(model, OrbState.IDLE, 2)
+    model.step(1 / 8, OrbState.LISTENING, None)  # the frame the wake is seen on, after a slow idle one
+    if seconds:
+        for _ in range(frames):
+            model.step(seconds / frames, OrbState.LISTENING, None)
+    return model
+
+
+class TestWakeSignal:
+    @pytest.mark.parametrize("colour", ["blue", "grey", "violet", "emerald"])
+    def test_the_orb_is_clearly_lit_within_150_ms(self, colour):
+        settled = _centre_luminance(_woken(3, 90), colour)
+        assert _centre_luminance(_woken(0.15, 5), colour) >= 0.9 * settled
+
+    def test_listening_is_clearly_brighter_and_bigger_than_idle_while_it_lasts(self):
+        idle = OrbModel()
+        _run(idle, OrbState.IDLE, 3)
+        for seconds in (1, 5, 30):
+            listening = _woken(seconds, int(seconds * 30))
+            assert _centre_luminance(listening) > 1.5 * _centre_luminance(idle)
+            assert listening.scale > 1.05 > idle.scale == 1
+
+    @pytest.mark.parametrize("frames", [1, 2, 9, 40])
+    def test_the_wake_follows_elapsed_time_at_any_frame_rate(self, frames):
+        reference, model = _woken(0.3, 18), _woken(0.3, frames)
+        assert model.frame().brightness == pytest.approx(reference.frame().brightness)
+        assert model.frame().glow == pytest.approx(reference.frame().glow)
+        assert model.scale == pytest.approx(reference.scale)
+        assert model.halo == pytest.approx(reference.halo)
+
+    def test_it_swells_and_settles_and_is_over_within_700_ms(self):
+        model = _woken()
+        scales = [model.scale]
+        for _ in range(42):
+            model.step(1 / 60, OrbState.LISTENING, None)
+            scales.append(model.scale)
+        held = scales[-1]
+        assert max(scales) > held + 0.03 and held > 1.05
+        assert max(abs(b - a) for a, b in zip(scales, scales[1:])) < 0.04  # no jumps
+        assert not model.popping
+        _run(model, OrbState.LISTENING, 1)
+        assert model.scale == pytest.approx(held, abs=0.005)
+
+    def test_the_halo_blooms_once_then_holds_softly(self):
+        model = _woken()
+        seen = []
+        for _ in range(60):
+            model.step(1 / 60, OrbState.LISTENING, 0)
+            seen.append(model.halo)
+        held = seen[-1]
+        assert max(seen[:15]) > 1.4 * held > 0
+        peak = seen.index(max(seen))
+        assert seen[peak:] == sorted(seen[peak:], reverse=True)
+        for state in (OrbState.THINKING, OrbState.SPEAKING, OrbState.LISTENING):
+            for _ in range(60):
+                model.step(1 / 60, state, 0)
+                assert model.halo < 1.2 * held, state
+
+    def test_a_request_understood_at_once_blooms_too(self):
+        """An instant command goes from idle straight to thinking, without a listening state."""
+        model = OrbModel()
+        _run(model, OrbState.IDLE, 1)
+        _run(model, OrbState.THINKING, 0.15)
+        bloom = model.halo
+        assert model.popping and model.scale > 1.02
+        _run(model, OrbState.THINKING, 3)
+        assert model.scale == 1 and model.halo < 0.7 * bloom
+
+    def test_only_a_wake_blooms(self):
+        for resting, active in [(OrbState.IDLE, OrbState.DICTATING),
+                                (OrbState.IDLE, OrbState.SPEAKING), (OrbState.THINKING, OrbState.LISTENING)]:
+            model = OrbModel()
+            _run(model, resting, 1)
+            _run(model, active, 0.1)
+            assert not model.popping, (resting, active)
+
+    def test_the_halo_pulses_slowly_while_thinking_and_is_gone_at_rest(self):
+        model = OrbModel()
+        _run(model, OrbState.THINKING, 2)
+        seen = []
+        for _ in range(60):
+            model.step(1 / 30, OrbState.THINKING, None)
+            seen.append(model.halo)
+        assert max(seen) > 1.2 * min(seen) > 0
+        _run(model, OrbState.IDLE, 4)
+        assert model.halo == 0
+
+    def test_going_back_to_sleep_is_calm(self):
+        model = _woken(2, 60)
+        lit = model.frame().brightness
+        model.step(1 / 30, OrbState.IDLE, None)
+        model.step(0.15, OrbState.IDLE, None)
+        assert model.frame().brightness > lit - 0.2 and model.scale > 1.04
+        _run(model, OrbState.IDLE, 3)
+        assert model.scale == 1 and model.frame().brightness == pytest.approx(0.55, abs=0.01)
+
+    def test_reduced_motion_has_no_swell_or_bloom_but_is_still_brighter(self):
+        idle, listening = OrbModel(), OrbModel()
+        idle.step(0, OrbState.IDLE, None, still=True)
+        listening.step(0, OrbState.IDLE, None, still=True)
+        listening.step(0, OrbState.LISTENING, None, still=True)
+        first = listening.scale
+        listening.step(0.1, OrbState.LISTENING, None, still=True)
+        assert not listening.popping and 0 < listening.halo < 1 and listening.scale == first
+        assert _centre_luminance(listening) > 1.5 * _centre_luminance(idle)
+
+    def test_thinking_differs_from_listening_in_a_still_picture(self):
+        for still in (False, True):
+            thinking, listening = OrbModel(), OrbModel()
+            for _ in range(60):
+                thinking.step(1 / 30, OrbState.THINKING, None, still=still)
+                listening.step(1 / 30, OrbState.LISTENING, None, still=still)
+            assert 0 < thinking.halo < 0.8 * listening.halo
+            assert thinking.scale == 1 < listening.scale
+            assert _centre_luminance(thinking) < 0.9 * _centre_luminance(listening)
 
 
 def test_desktop_and_phone_use_the_same_reference_frames():

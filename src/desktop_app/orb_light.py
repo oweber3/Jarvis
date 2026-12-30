@@ -24,6 +24,8 @@ class OrbState(Enum):
 
 
 RESTING_STATES = frozenset({OrbState.OFFLINE, OrbState.IDLE, OrbState.MUTED, OrbState.ERROR})
+WAKE_STATES = frozenset({OrbState.LISTENING, OrbState.THINKING})   # an instant command skips listening
+CALM_STATES = RESTING_STATES - {OrbState.ERROR}      # settled into gently; an error shows promptly
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,7 @@ LOOKS = {
     OrbState.OFFLINE: MUTED,
     OrbState.IDLE: Look(0.15, 0.04, 0.15, 0.55, 0, 0.7),
     OrbState.LISTENING: Look(0.4, 0.14, 0.5, 0.85, 0, 1),
-    OrbState.THINKING: CONNECTING,
+    OrbState.THINKING: Look(0.5, 0.1, 0.35, 0.62, 0.6, 0.95),
     OrbState.SPEAKING: Look(1.4, 0.35, 0.9, 1, 0, 1),
     OrbState.DICTATING: Look(0.4, 0.14, 0.5, 0.85, 0.3, 1),
     OrbState.MUTED: MUTED,
@@ -59,6 +61,24 @@ def synthetic_speech_level(t: float) -> float:
     """A speech-like envelope when no fresh output level is available."""
     syllables = 0.5 + 0.5 * math.sin(t * 9.0) * math.sin(t * 2.3 + 1.0)
     return 0.25 + 0.55 * syllables
+
+
+# How fast the light closes on a new state, as the rate of an exponential approach per second.
+WAKE_RATE = 30.0     # the first moments after leaving rest: all but there in 100 ms
+ACTIVE_RATE = 12.0   # between the states of a conversation
+CALM_RATE = 2.2      # settling back to rest
+WAKE_S = 0.4         # how long WAKE_RATE applies
+
+# Presentation of the floating desktop orb, on top of the shared parameters.
+HELD_SCALE = 1.07    # the light's size while it listens
+SWELL = 0.05         # how far the wake swell goes past that
+SWELL_S = 0.5
+HALOS = {OrbState.LISTENING: 0.6, OrbState.DICTATING: 0.6, OrbState.SPEAKING: 0.5, OrbState.THINKING: 0.42}
+BLOOM = 0.45         # how far the wake lifts the halo
+BLOOM_S = 0.65
+MAX_SCALE = HELD_SCALE + SWELL
+_HELD_STATES = frozenset({OrbState.LISTENING, OrbState.DICTATING})
+_DONE = 1e9          # the age of a wake that is long over
 
 
 def _approach(value: float, target: float, rate: float, dt: float) -> float:
@@ -81,18 +101,57 @@ class Frame:
 
 
 class OrbModel:
-    """Ease per drawn frame and integrate speed so state changes never jump phase."""
+    """Ease over elapsed time and integrate speed so state changes never jump phase."""
 
     def __init__(self):
-        self.state = None
         self.time = self.phase = self.flash = self.voice = 0.0
-        self._wake_age = 1.0
         self._ready_age = 1.0
+        self.rest()
+        self.state = None             # nothing seen yet, so a first listening is not a wake
+
+    def rest(self) -> None:
+        """Be at rest, so that a request next is seen as a wake."""
+        self.state = OrbState.IDLE
         self._look = LOOKS[OrbState.IDLE]
+        self._held = 1.0
+        self._halo = 0.0
+        self._wake_age = _DONE
+        self.end_pop()
+
+    def end_pop(self) -> None:
+        self._pop_age = _DONE
 
     @property
     def blooming(self) -> bool:
         return self._ready_age < 1.0
+
+    @property
+    def popping(self) -> bool:
+        """Whether the wake's swell or bloom is still running."""
+        return self._pop_age < max(SWELL_S, BLOOM_S)
+
+    @property
+    def settling(self) -> bool:
+        """Whether a resting light is still on its way down from a conversation."""
+        return self.scale != 1.0 or self._halo > 0.0 or (
+            self.state is not None and self._look.brightness - LOOKS[self.state].brightness > 0.02)
+
+    @property
+    def scale(self) -> float:
+        """The light's size against its resting size."""
+        if self._pop_age >= SWELL_S:
+            return self._held
+        return self._held + SWELL * math.sin(math.pi * (self._pop_age / SWELL_S) ** 0.8)
+
+    @property
+    def halo(self) -> float:
+        """Strength of the soft light round the orb, 0 at rest and about 1 at the height of a wake."""
+        halo = self._halo * (1 + self._look.pulse * math.sin(self.time * 3.5) * 0.35)
+        if self._halo:
+            halo += self.voice * 0.15
+        if self._pop_age < BLOOM_S:
+            halo += BLOOM * math.sin(math.pi * (self._pop_age / BLOOM_S) ** 0.6)
+        return halo
 
     def listener_ready(self, *, still: bool = False) -> None:
         """Replace the connecting pulse with one second of light over idle."""
@@ -103,18 +162,40 @@ class OrbModel:
     def step(self, dt: float, state: OrbState, level: float | None, *, still: bool = False) -> None:
         target = LOOKS[state]
         self._ready_age = min(1.0, self._ready_age + dt) if state == OrbState.IDLE and not still else 1.0
-        if self.state in RESTING_STATES and state not in RESTING_STATES and state != OrbState.STARTING:
-            self._wake_age = 0.0
+        woke = self.state in RESTING_STATES and state not in RESTING_STATES and state != OrbState.STARTING
         self.state = state
+        held = HELD_SCALE if state in _HELD_STATES else 1.0
         if still or target is MUTED:
-            self._look = target
-            self._wake_age = 1.0
+            self._look, self._held = target, held
+            self._halo = HALOS.get(state, 0.0)
+            self._wake_age = _DONE
+            self.end_pop()
             self.flash = self.voice = 0.0
             return
 
-        self._look = Look(*(a + 0.045 * (b - a) for a, b in zip(astuple(self._look), astuple(target))))
+        if woke:
+            self._wake_age = 0.0
+            if state in WAKE_STATES:
+                self._pop_age = 0.0
+        elif state in RESTING_STATES:
+            self.end_pop()
+        # The time before the frame a wake is seen on passed at rest, so it moves nothing towards the wake.
+        eased = 0.0 if woke else dt
+        if state in CALM_STATES:
+            rate = CALM_RATE
+        else:
+            rate = WAKE_RATE if self._wake_age < WAKE_S else ACTIVE_RATE
+        self._look = Look(*(_approach(a, b, rate, eased) for a, b in zip(astuple(self._look), astuple(target))))
+        self._held = _approach(self._held, held, CALM_RATE if state in CALM_STATES else ACTIVE_RATE, eased)
+        if abs(self._held - held) < 0.002:
+            self._held = held
+        halo = HALOS.get(state, 0.0)
+        self._halo = _approach(self._halo, halo, rate, eased)
+        if abs(self._halo - halo) < 0.005:
+            self._halo = halo
         self.time += dt
-        self._wake_age += dt
+        self._wake_age += eased
+        self._pop_age += eased
         self.flash = (1 - math.exp(-32 * self._wake_age)) * max(0.0, 1 - self._wake_age / 0.65) ** 2
         if level is None:
             level = synthetic_speech_level(self.time) if state == OrbState.SPEAKING else 0.0
