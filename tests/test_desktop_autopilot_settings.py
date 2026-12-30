@@ -240,7 +240,7 @@ def test_missing_api_refusal_reaches_the_desktop_without_an_open_frame(route, mo
     monkeypatch.setattr(session, "_service", service)
     monkeypatch.setattr(session, "_presenter", events.append)
     if route == "tray":
-        service.toggle("control")
+        service.handle_request({"type": "set_level", "level": "control"})
         assert done.wait(3)
     else:
         with user_commanding("autopilotControl"):
