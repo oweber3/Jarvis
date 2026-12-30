@@ -2045,3 +2045,181 @@ class TestListeningWindowVisibility:
         assert show_idx > start_idx, (
             "the launch windows must open after the daemon auto-start"
         )
+
+
+class TestStartupWizardProviderSwitch:
+    """Switching to an OpenAI-compatible server in the Setup Wizard during startup
+    must reload provider flags so Jarvis starts instead of exiting."""
+
+    def test_switching_to_openai_compat_after_ollama_timeout_starts_jarvis(
+        self, qapp, monkeypatch
+    ):
+        import desktop_app.app as app_mod
+        import desktop_app.setup_wizard as wiz
+        import desktop_app.splash_screen as splash_mod
+        import desktop_app.updater as updater
+        import jarvis.config as config_mod
+        import time
+
+        state = {"provider": "ollama"}
+        events = []
+
+        def fake_load_settings():
+            if state["provider"] == "openai_compatible":
+                return SimpleNamespace(
+                    llm_provider="openai_compatible",
+                    embedding_provider="openai_compatible",
+                    llm_base_url="http://127.0.0.1:1234/v1",
+                    llm_chat_model="local-model",
+                )
+            return SimpleNamespace(
+                llm_provider="ollama",
+                embedding_provider="",
+                llm_base_url="http://127.0.0.1:11434",
+                ollama_chat_model="gemma4:e2b",
+            )
+
+        def fake_wizard():
+            events.append("wizard")
+            state["provider"] = "openai_compatible"
+            return True
+
+        class FakeSplash:
+            def show(self): pass
+            def hide(self): pass
+            def isVisible(self): return True
+            def set_status(self, _text): pass
+            def close_splash(self): events.append("close_splash")
+
+        class FakeTray:
+            def __init__(self, ollama_runtime_ownership=None):
+                events.append("tray_created")
+                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
+
+            def start_daemon(self):
+                events.append("start_daemon")
+
+            def show_launch_windows(self):
+                events.append("show_launch_windows")
+
+            def run(self):
+                events.append("run")
+                return 0
+
+        class FakeProcess:
+            pid = 99999
+            returncode = None
+            def poll(self): return None
+
+        fake_clock = [0.0]
+        def fake_sleep(dt):
+            fake_clock[0] += 15.0  # finish the 15 s wait immediately
+
+        monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
+        monkeypatch.setattr(app_mod, "acquire_single_instance_lock", lambda: True)
+        monkeypatch.setattr(app_mod, "check_previous_crash", lambda: None)
+        monkeypatch.setattr(app_mod, "setup_crash_logging", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_started", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_clean_exit", lambda: None)
+        monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
+        monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
+        monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
+        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
+        monkeypatch.setattr(wiz, "check_ollama_cli", lambda: (True, "ollama"))
+        monkeypatch.setattr(wiz, "check_ollama_server", lambda: (False, None))
+        monkeypatch.setattr(wiz, "get_required_models", lambda: ["gemma4:e2b"])
+        monkeypatch.setattr(wiz, "check_installed_models", lambda _p=None: [])
+        monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
+        monkeypatch.setattr(config_mod, "load_settings", fake_load_settings)
+        monkeypatch.setattr(app_mod.subprocess, "Popen", lambda *a, **k: FakeProcess())
+        monkeypatch.setattr(time, "sleep", fake_sleep)
+        monkeypatch.setattr(app_mod, "_run_setup_wizard", fake_wizard)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: events.append("unsupported_check") or False)
+        monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
+
+        rc = app_mod.main()
+
+        assert rc == 0
+        assert "wizard" in events
+        assert "tray_created" in events
+        assert "start_daemon" in events
+        assert "run" in events
+        assert "unsupported_check" not in events
+
+    def test_switching_to_openai_compat_in_missing_models_wizard_skips_ollama_checks(
+        self, qapp, monkeypatch
+    ):
+        import desktop_app.app as app_mod
+        import desktop_app.setup_wizard as wiz
+        import desktop_app.splash_screen as splash_mod
+        import desktop_app.updater as updater
+        import jarvis.config as config_mod
+
+        state = {"provider": "ollama"}
+        events = []
+
+        def fake_load_settings():
+            if state["provider"] == "openai_compatible":
+                return SimpleNamespace(
+                    llm_provider="openai_compatible",
+                    embedding_provider="openai_compatible",
+                    llm_base_url="http://127.0.0.1:1234/v1",
+                    llm_chat_model="local-model",
+                )
+            return SimpleNamespace(
+                llm_provider="ollama",
+                embedding_provider="",
+                llm_base_url="http://127.0.0.1:11434",
+                ollama_chat_model="gemma4:e2b",
+            )
+
+        def fake_wizard():
+            events.append("wizard")
+            state["provider"] = "openai_compatible"
+            return True
+
+        class FakeSplash:
+            def show(self): pass
+            def hide(self): pass
+            def isVisible(self): return True
+            def set_status(self, _text): pass
+            def close_splash(self): events.append("close_splash")
+
+        class FakeTray:
+            def __init__(self, ollama_runtime_ownership=None):
+                events.append("tray_created")
+                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
+
+            def start_daemon(self):
+                events.append("start_daemon")
+
+            def show_launch_windows(self): pass
+            def run(self): return 0
+
+        monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
+        monkeypatch.setattr(app_mod, "acquire_single_instance_lock", lambda: True)
+        monkeypatch.setattr(app_mod, "check_previous_crash", lambda: None)
+        monkeypatch.setattr(app_mod, "setup_crash_logging", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_started", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_clean_exit", lambda: None)
+        monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
+        monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
+        monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
+        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
+        monkeypatch.setattr(wiz, "check_ollama_server", lambda: (True, "0.5.0"))
+        monkeypatch.setattr(wiz, "get_required_models", lambda: ["gemma4:e2b"])
+        monkeypatch.setattr(wiz, "check_installed_models", lambda _p=None: [])
+        monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
+        monkeypatch.setattr(config_mod, "load_settings", fake_load_settings)
+        monkeypatch.setattr(app_mod, "_run_setup_wizard", fake_wizard)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: events.append("unsupported_check") or False)
+        monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
+
+        rc = app_mod.main()
+
+        assert rc == 0
+        assert "wizard" in events
+        assert "start_daemon" in events
+        assert "unsupported_check" not in events

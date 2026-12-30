@@ -3725,6 +3725,17 @@ class JarvisSystemTray:
         return self.app.exec()
 
 
+def _load_provider_flags() -> tuple[object, bool, bool]:
+    """Load provider settings and compute ``(ollama_needed, chat_on_ollama)``."""
+    try:
+        from jarvis.config import load_settings
+        cfg = load_settings()
+        ollama_needed, chat_on_ollama = _ollama_runtime_flags(cfg)
+        return cfg, ollama_needed, chat_on_ollama
+    except Exception:
+        return None, True, True
+
+
 def _ollama_runtime_flags(cfg) -> tuple[bool, bool]:
     """Decide how much of the Ollama startup flow applies given the active
     providers.
@@ -4158,13 +4169,7 @@ def main() -> int:
         # local Ollama server to start or models to pull, so skip the whole
         # block. When chat runs on Ollama we verify the chat model; when only
         # embeddings run on Ollama we just make sure the server is up.
-        try:
-            from jarvis.config import load_settings as _load_provider_settings
-            _provider_cfg = _load_provider_settings()
-            _ollama_needed, _chat_on_ollama = _ollama_runtime_flags(_provider_cfg)
-        except Exception:
-            _provider_cfg = None
-            _ollama_needed, _chat_on_ollama = True, True
+        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
 
         if not _ollama_needed:
             print("🔌 OpenAI-compatible provider configured: skipping Ollama startup checks", flush=True)
@@ -4186,6 +4191,7 @@ def main() -> int:
             if not _reach[0]:
                 print("⚠️ LLM server not reachable at startup", flush=True)
                 _show_openai_unreachable_dialog(_provider_cfg, splash)
+                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
 
         # Default ownership: not started by us. Re-assigned below if Jarvis
         # launches its own Ollama server process.
@@ -4330,16 +4336,23 @@ def main() -> int:
                             if not _run_setup_wizard():
                                 print("Setup wizard cancelled - exiting", flush=True)
                                 return 0
-                            # Re-check after the wizard in case the user fixed
-                            # the issue (e.g. started Ollama manually).
-                            is_running, version = check_ollama_server()
-                            if not is_running:
-                                print("⚠️ Server still unreachable after setup wizard", flush=True)
-                                return 0
-                            print(f"✅ Ollama server is running (version {version})", flush=True)
-                            splash.show()
-                            splash.set_status("Ollama configured!")
-                            app.processEvents()
+                            _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                            if not _ollama_needed:
+                                print("🔌 OpenAI-compatible provider configured: skipping Ollama check", flush=True)
+                                splash.show()
+                                splash.set_status("Provider configured!")
+                                app.processEvents()
+                            else:
+                                # Re-check after the wizard in case the user fixed
+                                # the issue (e.g. started Ollama manually).
+                                is_running, version = check_ollama_server()
+                                if not is_running:
+                                    print("⚠️ Server still unreachable after setup wizard", flush=True)
+                                    return 0
+                                print(f"✅ Ollama server is running (version {version})", flush=True)
+                                splash.show()
+                                splash.set_status("Ollama configured!")
+                                app.processEvents()
                 except Exception as e:
                     print(f"⚠️ Failed to start Ollama: {e}", flush=True)
                     # Continue anyway - user may start Ollama manually
@@ -4376,9 +4389,10 @@ def main() -> int:
                 if not _run_setup_wizard():
                     print("Setup wizard cancelled - exiting", flush=True)
                     return 0
-                print("✅ Model installation complete", flush=True)
+                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                print("✅ Model installation complete" if _chat_on_ollama else "🔌 Provider setup complete", flush=True)
                 splash.show()
-                splash.set_status("Models installed!")
+                splash.set_status("Models installed!" if _chat_on_ollama else "Provider configured!")
                 app.processEvents()
             elif missing_models:
                 # Only embeddings run on Ollama (chat is remote), so the
