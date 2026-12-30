@@ -84,7 +84,7 @@ Answer with one JSON object and nothing else, as short as possible:
 - {{"a":"window","t":"w2","op":"move","monitor":"other"}} moves that exact window, even in the background. Monitor is other, primary, left, right or a number. Other ops: left or right (half of its current or specified monitor), maximise, minimise, restore, switch (bring to front).
 - Prefer an open window. Switch to it yourself to use its controls. For a possible browser tab, switch to the open browser, find and select the tab, then act. Never ask the user to click or bring a window forward.
 - {{"a":"app","name":"Notepad"}} opens or switches to an app. Add "new":true only for an explicitly requested new window. {{"a":"site","url":"https://example.com"}} opens a site by itself, so never click or type to open one. Either can say where its window goes: "place" is left, right or maximise, "monitor" as above. Sites side by side need "place" on each.
-- What is not on the screen yet has no id. Give the exact name it will have instead, and Jarvis waits for it: {{"a":"click","name":"Downloads"}} or {{"a":"type","name":"Search","text":"trains\\n"}}. Go on this way after a menu, app or site you know well opens, so that the request fits in one answer. Into an app that opens with its text field ready, {{"a":"type","text":"..."}} types directly.
+- What is not on the screen yet has no id. Give the exact name it will have instead, and Jarvis waits for it: {{"a":"click","name":"Downloads"}} or {{"a":"type","name":"Search","text":"trains\\n"}}. Go on this way after a menu, app or site you know well opens, so that the request fits in one answer. Into an app that opens with its text field ready, {{"a":"type","text":"..."}} types directly. In a page, always name the field. To search a site, open the address of its search results instead when you know it.
 - After a window, app or site action, ids no longer hold: only more of those three, or names, may follow. Arrange several windows in one answer and set "last": opening YouTube on the left and Notepad on the right is {{"do":[{{"a":"site","url":"https://www.youtube.com","place":"left"}},{{"a":"app","name":"Notepad","place":"right"}}],"kind":"act","last":true,"say":"They are side by side."}}
 - {{"a": "wait"}} when something is still loading.
 
@@ -306,7 +306,7 @@ def _follows(act: Act, actions: List[Act]) -> bool:
         return True
     before = actions[-1]
     if act.kind == "type":
-        return act.point is None and before.kind in (APP, SITE)
+        return act.point is None and before.kind == APP  # a page opens with the cursor in no field
     return act.kind == "key" and act.text == "enter" and before.kind == "type"
 
 

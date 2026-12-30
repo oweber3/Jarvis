@@ -72,6 +72,8 @@ Autopilot Control reuses an open window unless the user requests a new one. It c
 
 ## Websites
 
+`sites.json` holds the addresses of well-known sites by name and the endings a spoken address may have. `known_site` looks a name up for Autopilot's exact commands and never makes an address up. An Autopilot launch can carry the exact part of the display for its window (`LaunchGuard.zone`), which needs no configured or FancyZones zone.
+
 `openWebsite` opens one web page, optionally in a new browser window placed on a display and zone, in one call. It is the only tool that opens web addresses; `appControl` opens browsers as applications and `openPath` refuses web addresses.
 
 - Arguments: `url` (required), optional `browser` and the placement fields. `url` is an `http` or `https` address with a host, or a bare host such as `youtube.com` or `youtube.com/feed`, which is opened as `https`. Any other scheme (`file:`, `javascript:`, `data:` and so on), local paths, text with spaces, credentials in the address and a bare host without a dot are rejected before anything is launched.

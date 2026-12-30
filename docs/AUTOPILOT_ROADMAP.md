@@ -2,6 +2,21 @@
 
 Jarvis works from the front window and stays local by default. The most useful comparison with Skydive is whether the user can point out a target, redirect the work and trust the result. There is no head-to-head speed or accuracy measurement.
 
+## Whole requests on real websites
+
+Single runs of `evals/measure_autopilot_sites.py` on one PC in December 2026, from the finished instruction to the spoken answer, with low effort. "Before" is `64a27c6`.
+
+| Request | Model | Before | After |
+|---|---|---|---|
+| Open a YouTube tab on the left and a new Google Docs tab on the right | Claude | 19.5 s, 10 model calls | 1.5 s, none |
+| The same | ChatGPT | wrong result after 6.4 s | not run: the exact words use no model |
+| I want YouTube filling the left half and a fresh Google Docs tab next to it | Claude | not run | 2.9 s, 1 call |
+| The same | ChatGPT | not run | 3.6 s, 1 call |
+| Open YouTube, search for lofi beats and play the first video | Claude | not completed, a Windows prompt was in the way | 10.3 s, 4 calls |
+| The same | ChatGPT | not run | 10.4 s, 4 calls |
+
+The new cases in `evals/test_autopilot_control.py` take both models from 30 and 31 of 35 to 35 of 35. [Freefall](https://github.com/walidboulanouar/freefall) and [DeskDive](https://github.com/lymvista/DeskDive) were read for comparison. Naming a control before it is on the screen follows Freefall's idea; no code was taken. Neither can place windows on Windows.
+
 ## Time to an exact match in an active session
 
 These are median times in seconds from a complete instruction to the verified mark or action, with three timed runs after one warm-up for each case. Both configurations used low effort and included subscription usage. ChatGPT used Codex with GPT-6.1 Terra on the standard tier. Claude used Sonnet. All 24 timed trials found the correct control and each Control trial changed it exactly once.

@@ -98,6 +98,7 @@ class Glance:
     thumb: Any = field(default=None, compare=False)                # a small grey picture
     dialogs: tuple[tuple[str, Rect], ...] = ()
     items: tuple = field(default=(), repr=False, compare=False)    # every named element, for ``destination``
+    page: int = field(default=0, compare=False)                    # named things on its web page, none while blank
 
     def state_of(self, target: Target) -> Optional[str]:
         """The state at this exact place, or None when the target is missing or ambiguous."""
@@ -327,7 +328,7 @@ class Observer:
             if self._front()["hwnd"] != hwnd or self._screen.bounds(hwnd) != rect:
                 raise CannotLook("The window changed while I was looking.")
             baseline = Glance(hwnd, rect, frozenset((t.kind, t.name, t.rect, t.state) for t in targets),
-                              texts, dialogs=found.dialogs)
+                              texts, dialogs=found.dialogs, page=found.page)
         return Observation(hwnd, str(front.get("application") or front.get("process") or ""), rect, tuple(targets),
                            texts, image, captured, size, found.text_rects if found else (),
                            title=getattr(found, "title", "") or front.get("title", ""),
@@ -380,7 +381,7 @@ class Observer:
             hwnd, rect,
             frozenset((c.kind, c.name, place, _state(c)) for c in controls
                       if (place := overlaps(c.rect, rect))), found.texts if found else (), thumb,
-            found.dialogs if found else (), found.items if found else ())
+            found.dialogs if found else (), found.items if found else (), found.page if found else 0)
 
     def locked(self) -> bool:
         try:

@@ -12,7 +12,7 @@ from jarvis.autopilot.planner import Step
 from jarvis.platform.windows import _bounded, displays, websites, workspaces
 from jarvis.platform.windows.control_actions import Element
 from jarvis.tools.types import ToolExecutionResult
-from tests.test_autopilot_control import WINDOW, act, answer, element, hit, rig as rig, seen, target, wait
+from tests.test_autopilot_control import WINDOW, act, answer, click, element, hit, rig as rig, seen, target, wait
 from tests.test_autopilot_direct import quick as quick
 from tests.test_autopilot_windows import desktop as desktop
 
@@ -342,4 +342,81 @@ def test_a_password_field_is_refused_even_without_questions(rig):
     rig.planner.steps = [act(Act("type", (35, 20), target("Password", "edit"), "x")), Step("say", "Please fill it in.")]
     rig.service.instruct("log in")
     wait(lambda: rig.said or rig.planner.asked)
+    assert not rig.hands.done
+
+
+# -- a page that is still loading ---------------------------------------------------------------------------------
+
+def test_a_blank_page_is_never_taken_for_a_finished_one(rig, monkeypatch):
+    """A browser stands perfectly still while its page is empty."""
+    for name, value in (("_SETTLE_SEC", 2.), ("_WINDOW_SEC", 2.), ("_CALM_SEC", .01), ("_SPARSE_SEC", .02)):
+        monkeypatch.setattr(loops, name, value)
+    looks = []
+
+    def glance(**kw):
+        looks.append(1)
+        page = 0 if len(looks) < 12 else loops._SPARSE
+        controls = {("button", "Reload", (0, 0, 9, 9), "")} | {("hyperlink", str(n), (9, 9, 20, 20), "") for n in range(page)}
+        return Glance(7, WINDOW, frozenset(controls), (str(len(rig.opened)),), page=page)
+    rig.screen.glance = glance
+    rig.planner.steps = [act(Act("site", text="https://example.org")), lambda: (seen_at.append(len(looks)), Step("done", "Open."))[1]]
+    seen_at = []
+    rig.service.instruct("open example and read it")
+    wait(lambda: rig.said)
+    assert seen_at[0] >= 12
+
+
+def test_what_a_web_page_holds_is_counted_apart_from_its_browser():
+    from jarvis.platform.windows.visible_controls import Node, WEB_ROOT, flatten
+    page = Node("document", "News", (0, 20, 90, 90), automation_id=WEB_ROOT)
+    root = Node("window", "", (0, 0, 90, 90), children=[Node("button", "Reload", (0, 0, 9, 9)), page])
+    assert flatten(root, root.rect).page == 0
+    page.children.append(Node("hyperlink", "Weather", (5, 30, 40, 40)))
+    assert flatten(root, root.rect).page == 1
+
+
+# -- the control is still there, only somewhere else --------------------------------------------------------------
+
+def moved(rig, left, *, drop=0, dialogs=(), state=""):
+    """Every glance from now on shows Save further right, among ten others of which ``drop`` have gone."""
+    others = frozenset(("hyperlink", str(n), (0, 100 + n, 9, 105 + n), "") for n in range(10))
+    places = iter([10] + [left] * 10 ** 4)
+
+    def glance(**kw):
+        x = next(places)
+        shown = others if x == 10 else frozenset(sorted(others)[drop:])
+        return Glance(7, WINDOW, shown | {("button", "Save", (x, 10, x + 50, 30), "" if x == 10 else state)},
+                      ("saved",) if rig.hands.done else (), dialogs=() if x == 10 else dialogs)
+    rig.screen.glance = glance
+    rig.hands.hit = lambda x, y: hit(Element("button", "Save", (left, 10, left + 50, 30), False, True, "", False)
+                                     if left <= x < left + 50 else element("pane"))
+
+
+def test_a_button_that_shifted_is_pressed_without_asking_the_model_again(rig):
+    moved(rig, 200)
+    rig.planner.steps = [act(), Step("done", "Saved.")]
+    rig.service.instruct("save")
+    wait(lambda: rig.said)
+    assert len(rig.hands.done) == 1 and len(rig.planner.asked) == 2
+    assert not any("not done" in h for h in rig.planner.asked[1].history)
+
+
+def test_news_elsewhere_in_the_window_does_not_end_the_plan(rig):
+    """A message comes in between two clicks on different controls."""
+    other = target("Bold", ident="e2")
+    rows = {("button", "Save", (10, 10, 60, 30), ""), ("button", "Bold", (10, 10, 60, 30), "")}
+    rig.screen.glance = lambda **kw: Glance(7, WINDOW, frozenset(rows), (f"{len(rig.hands.done)} new messages",))
+    rig.hands.at = hit(element("button", "Save"), element("button", "Bold"))
+    rig.planner.steps = [act(click(), Act("click", (35, 20), other)), Step("done", "Done.")]
+    rig.service.instruct("save and make it bold")
+    wait(lambda: rig.said)
+    assert len(rig.hands.done) == 2 and len(rig.planner.asked) == 2
+
+
+@pytest.mark.parametrize("change", [dict(drop=9), dict(dialogs=(("x", (0, 0, 9, 9)),)), dict(state="on")])
+def test_a_button_of_the_same_name_somewhere_else_is_not_the_same_button(rig, change):
+    moved(rig, 200, **change)
+    rig.planner.steps = [act(), Step("say", "It has gone.")]
+    rig.service.instruct("save")
+    wait(lambda: rig.said)
     assert not rig.hands.done

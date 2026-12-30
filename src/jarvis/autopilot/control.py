@@ -380,7 +380,7 @@ class Executor:
         destination = None
         if act.kind == "type":
             if _field(hit) is None:
-                raise CannotAct("There is no verified text field there.")
+                raise CannotAct("I found no text field to type in there.")
             if set(act.text) & {"\n", "\t"} and not _native_document(hit) and not act.clear:
                 raise CannotAct("Text of several lines can only replace what that field holds.")
             # Include the implicit click which places the caret.

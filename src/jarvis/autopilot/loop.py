@@ -20,8 +20,8 @@ from ..platform.windows._bounded import ActionOutcomeUnknown
 from ..tools.types import OUTCOME_UNKNOWN_REPLY
 from . import destination, direct
 from .brains import BrainError
-from .control import (APP, CONFIRM, DENY, DESKTOP, DIALOG, SAFE, SITE, WAIT, WINDOW, Act, CannotAct, Changed, Judgement,
-                      _same_field, unidentified)
+from .control import (APP, CLICKS, CONFIRM, DENY, DESKTOP, DIALOG, SAFE, SITE, WAIT, WINDOW, Act, CannotAct, Changed, Judgement,
+                      _field, _same_field, unidentified)
 from .observer import CannotLook, Glance, MIN_NAMED_CONTROLS, Observation, Target, changed_share
 from .planner import Step, told
 from .windows import PLACES, bound, landing, matching
@@ -37,6 +37,8 @@ _POLL_SEC = 0.03
 _FIRST_CHANGE_SEC = 0.6      # how long an action may take to show at all
 _SETTLE_SEC = 2.5
 _CALM_SEC = 0.4             # controls that stand still this long are ready, although a picture may play on
+_SPARSE, _SPARSE_SEC = 12, 1.0   # a page that has just come up with less on it than this may only be its frame
+_FIND_AGAIN = 3              # times a control that has moved is looked up before the brain is asked
 _LATE_SEC = 6.0             # how long something the brain named may take to come up
 _ABSENT_SEC = 1.2           # it is not coming when the controls have stood still this long without it
 _FOCUS_SEC = 0.6            # how long a shortcut may take to put the cursor in its field
@@ -621,10 +623,10 @@ class ControlLoop:
                     break
                 act = replace(act, window=fresh)
                 judged_on = replace(seen, windows=(fresh,))
-            elif act.name or index and act.kind == "type" and step.actions[index - 1].kind in (APP, SITE):
+            elif act.name or index and act.kind == "type" and step.actions[index - 1].kind == APP:
                 opened = index and step.actions[index - 1].kind in (APP, SITE)
                 came = not opened or not watched or self._appeared(before, signal, check)
-                found = self._awaited(act, check, signal) if came else None
+                found = self._awaited(act, check, signal, step.actions[index - 1].kind == SITE if index else False) if came else None
                 if found is None:
                     what = f'"{act.name}"' if act.name else "its text field"
                     task.trace.event("outcome", outcome="changed", reason="named control not found")
@@ -651,6 +653,12 @@ class ControlLoop:
                 if follows:
                     # What Enter does depends on the buttons there are now.
                     judged_on = self._refreshed(seen, next_view)
+                elif (not (_same_focus(focus, next_focus, previous) and _expected_change(current, next_view, previous))
+                      and act.target and all(a.target != act.target for a in step.actions[:index])
+                      and (again := self._refound(act, current, next_view))):
+                    judged_on, batch_hits = self._refreshed(seen, next_view), {}
+                    act = replace(again, target=next(t for t in judged_on.targets if t.rect == again.target.rect
+                                                     and (t.kind, t.name) == (again.target.kind, again.target.name)))
                 elif not _same_focus(focus, next_focus, previous) or not _expected_change(current, next_view, previous):
                     task.trace.event("outcome", outcome="changed", reason="screen or focus changed")
                     work.history.append("the screen or focus changed, so the batch ended")
@@ -666,7 +674,19 @@ class ControlLoop:
             try:
                 act = self._aimed(act, seen, work)
                 task.trace.action(act)
-                outcome = self._do(session, task, work, act, judged_on, looked, current, batch_hits)
+                for attempt in range(_FIND_AGAIN):
+                    try:
+                        outcome = self._do(session, task, work, act, judged_on, looked, current, batch_hits)
+                        break
+                    except Changed:
+                        # A list that is still loading pushes its rows about. The same control is worth one more try.
+                        view = (self._observer.glance(cancel=signal) if act.kind in CLICKS and self._user_at < looked
+                                and attempt + 1 < _FIND_AGAIN else None)
+                        again = self._refound(act, before, view)
+                        if again is None:
+                            raise
+                        debug_log("the target had moved; found it again", "autopilot")
+                        act, current, batch_hits = again, view, {}
             except ActionOutcomeUnknown:
                 task.trace.unknown()
                 debug_log("action outcome unknown, ending the request", "autopilot")
@@ -685,7 +705,8 @@ class ControlLoop:
                 work.refused += 1
                 if work.refused >= MAX_REFUSED:
                     return str(exc)
-                work.history.append(f"{told(act)}: not possible ({exc})")
+                work.history.append(f"{told(act)}: not possible ({exc})"
+                                    + (" Say which field by its id or name." if act.kind == "type" and not act.point else ""))
                 complete = False
                 break
             if work.asked is not None:
@@ -740,7 +761,7 @@ class ControlLoop:
             work.history.append("nothing changed on the screen after that")
         return self._stuck(work)
 
-    def _awaited(self, act: Act, check: Callable[[], None], signal: Any) -> Optional[tuple]:
+    def _awaited(self, act: Act, check: Callable[[], None], signal: Any, paged: bool) -> Optional[tuple]:
         """The action on the one control of its name once that is on the screen and stands still, with that look, or
         ``None``. Without a name: once the cursor is in a text field."""
         fields = ("edit", "document", "combobox")
@@ -756,7 +777,8 @@ class ControlLoop:
             check()
             now = time.monotonic()
             controls = view and view.targets
-            if view is None or controls != last:
+            blank = paged and view is not None and view.baseline is not None and not view.baseline.page
+            if view is None or controls != last or blank:
                 last, still_since = controls, now
             chosen = None
             if view is not None and wanted:
@@ -766,8 +788,7 @@ class ControlLoop:
                 chosen = same[0] if len(same) == 1 and "disabled" not in same[0].state else None
             elif view is not None:
                 focus = self._executor.hands.focused()
-                chosen = (focus.chain[0] if focus and focus.chain and focus.hwnd == view.hwnd
-                          and focus.chain[0].kind in fields else None)
+                chosen = _field(focus) if focus and focus.chain and focus.hwnd == view.hwnd else None
             where = chosen and (view.hwnd, chosen.kind, tuple(chosen.rect))
             if where != place:
                 place, found_at = where, now
@@ -779,6 +800,22 @@ class ControlLoop:
             if now - began >= _LATE_SEC or not chosen and now - still_since >= _ABSENT_SEC:
                 return None
             self._closed.wait(_POLL_SEC)
+
+    @staticmethod
+    def _refound(act: Act, before: Optional[Glance], view: Optional[Glance]) -> Optional[Act]:
+        """The action on the same control where it is now, or ``None`` when that is not certain: only one of its kind,
+        name and state, in the same window without a new dialog, and most of what was there still is."""
+        target = act.target
+        if (before is None or view is None or target is None or not target.id.startswith("e") or not target.name
+                or act.kind not in (*CLICKS, "type") or before.hwnd != view.hwnd or before.dialogs != view.dialogs):
+            return None
+        was, now = ({(kind, name) for kind, name, _, _ in g.controls} for g in (before, view))
+        found = [rect for kind, name, rect, state in view.controls
+                 if (kind, name, state) == (target.kind, target.name, target.state)]
+        if len(found) != 1 or 2 * len(was & now) < len(was):
+            return None
+        left, top, right, bottom = found[0]
+        return replace(act, target=replace(target, rect=found[0]), point=((left + right) // 2, (top + bottom) // 2))
 
     def _field_ready(self, now: Any, before: Any, check: Callable[[], None]) -> Any:
         """The focus once a shortcut has put the cursor in a field of the window itself, not of the page, or ``None``."""
@@ -825,7 +862,7 @@ class ControlLoop:
         if kind == WAIT:
             first_change += _WAIT_SEC
         began = time.monotonic()
-        last, changed, calm = before, False, None
+        last, changed, calm, loading = before, False, None, kind == SITE
         next_read = began
         while True:
             # A requested wait can end as soon as the new screen settles. Poll less often while it is loading.
@@ -842,13 +879,20 @@ class ControlLoop:
             waited = time.monotonic() - began
             if now is not None:
                 steady = not _seems_changed(last, now)
+                blank = (waited < _WINDOW_SEC and not now.page
+                         and (kind == SITE or bool(before and before.page and before.hwnd == now.hwnd)))  # its browser stands still while it loads
+                loading = loading or blank
+                need = _SPARSE_SEC if loading and 0 < now.page < _SPARSE else _CALM_SEC
                 still = (last is not None and last.same_place(now) and last.controls == now.controls
                          and last.texts == now.texts)
                 calm = (calm or time.monotonic()) if still else None
                 changed = changed or _seems_changed(before, now)
                 last = now
-                if changed and (steady or calm and time.monotonic() - calm >= _CALM_SEC):
+                if changed and not blank and (steady and need == _CALM_SEC
+                                              or calm and time.monotonic() - calm >= need):
                     return _seems_changed(before, now) or not steady, now
+                if blank and changed:
+                    continue
             if waited >= first_change and not changed or waited >= max(_SETTLE_SEC, first_change):
                 return changed, None
 

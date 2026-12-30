@@ -401,6 +401,7 @@ The [Autopilot evaluation](AUTOPILOT_ROADMAP.md) reports results for Terra at lo
 | Setting | Default | What it does |
 |---|---|---|
 | `autopilot_input_enabled` | `false` | Lets Control use the real mouse and keyboard. With it off, Control can still switch and arrange windows, open apps and sites and use controls that support Windows UI Automation |
+| `autopilot_ask_first` | `true` | Asks before Control sends, buys, deletes, installs or runs something. With `false` it does these at once, also when it misheard you or a page misled it. Password fields and administrator windows stay yours |
 | `autopilot_resume_ms` | `1500` | How long Control waits after you last used the mouse or keyboard |
 | `autopilot_excluded_apps` | `[]` | Applications it never reads, by process name, for example `["KeePassXC"]` |
 | `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | A key such as `ctrl+alt+g`, and whether it starts `guide` or `control` |

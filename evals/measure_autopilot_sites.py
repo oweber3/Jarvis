@@ -46,7 +46,7 @@ class Clock:
     """Seconds spent per part of the work. Parts nested in another count once, for the outer one."""
 
     def __init__(self):
-        self.spent, self.calls, self.depth = {}, {}, threading.local()
+        self.spent, self.calls, self.longest, self.depth = {}, {}, {}, threading.local()
         self.steps = []
 
     def wrap(self, owner, name, part):
@@ -60,12 +60,14 @@ class Clock:
                 return real(*args, **kwargs)
             finally:
                 self.depth.busy = False
-                self.spent[part] = self.spent.get(part, 0) + time.perf_counter() - began
+                took = time.perf_counter() - began
+                self.spent[part] = self.spent.get(part, 0) + took
+                self.longest[part] = max(self.longest.get(part, 0), took)
                 self.calls[part] = self.calls.get(part, 0) + 1
         setattr(owner, name, timed)
 
     def __str__(self):
-        return "   ".join(f"{part} {seconds:.1f} s in {self.calls[part]}"
+        return "   ".join(f"{part} {seconds:.1f} s in {self.calls[part]} (longest {self.longest.get(part, 0):.1f})"
                           for part, seconds in sorted(self.spent.items(), key=lambda item: -item[1]))
 
 
@@ -80,8 +82,8 @@ def run(cfg, listing, pid, request, blank, expect=""):
     class Decisions(Planner):
         def act(self, *args, **kwargs):
             step = super().act(*args, **kwargs)
-            clock.steps.append("unusable" if step is None else step.kind + "".join(
-                f" {a.kind}:{a.text[:24]!r}" for a in step.actions))
+            clock.steps.append("unusable" if step is None else f"{step.kind} ({len(args[2].targets)} targets{', picture' if args[2].captured else ''})" + "".join(
+                f" {a.kind}:{(a.target.name if a.target else a.name) or a.text[:60]!r}" for a in step.actions))
             return step
 
     observer, planner, hands = Observer(cfg, OwnScreen({})), Decisions(), Hands()

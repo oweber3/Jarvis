@@ -23,6 +23,7 @@ MAX_DEPTH = 40
 MAX_NAME = 80
 MAX_TEXTS = 12
 MAX_TEXT = 160
+WEB_ROOT = 'RootWebArea'   # the automation id of a web page in its window
 
 _CACHED = {  # UIA property ids held by the one cache request
     'rect': 30001, 'type': 30003, 'name': 30005, 'enabled': 30010, 'automation_id': 30011,
@@ -70,6 +71,7 @@ class VisibleControls:
     title: str = field(default="", repr=False, compare=False)  # root caption for local diagnostics only
     # Every visible named element as (kind, name, rect, state, value), past the limits above. Stays on this PC.
     items: tuple[tuple[str, str, Rect, str, str], ...] = field(default=(), repr=False, compare=False)
+    page: int = 0                      # how many named things the web page shows, none while it is blank
 
 
 def _clip(value: object, limit: int) -> str:
@@ -92,20 +94,23 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     texts: dict[str, Rect] = {}
     dialogs = []
     items = []
-    stack = list(reversed(root.children))
+    page = 0
+    stack = [(node, False) for node in reversed(root.children)]
     while stack:
-        node = stack.pop()
+        node, in_page = stack.pop()
         complete = complete and not node.cut
         if node.password:
             protected.append(node.rect)
             continue
-        stack.extend(reversed(node.children))
+        within = in_page or node.kind == 'document' and node.automation_id == WEB_ROOT
+        stack.extend((child, within) for child in reversed(node.children))
         left, top, right, bottom = node.rect
         cx, cy = (left + right) // 2, (top + bottom) // 2
         if node.offscreen or right <= left or bottom <= top or not (
                 window[0] <= cx < window[2] and window[1] <= cy < window[3]):
             continue
         if node.name.strip():
+            page += in_page
             items.append((node.kind, _clip(node.name, MAX_TEXT), node.rect, node.state, _clip(node.value, MAX_TEXT)))
         if node.kind == 'window':
             dialogs.append((node.automation_id, node.rect))
@@ -122,7 +127,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     names = {control.name for control in controls}
     labels = tuple(text for text in texts if text not in names)
     return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels),
-                           tuple(dialogs), _clip(root.name, 512), tuple(items))
+                           tuple(dialogs), _clip(root.name, 512), tuple(items), page)
 
 
 def _get(element, prop: str, default=None):
