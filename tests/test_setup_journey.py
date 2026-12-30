@@ -541,3 +541,21 @@ def test_memories_added_from_help_reach_the_restarted_daemon(world, monkeypatch)
     finally:
         if running and running[-1].is_alive():
             stop_daemon()
+
+
+@pytest.mark.parametrize("was_listening", [True, False])
+@pytest.mark.parametrize("accepted", [True, False])
+def test_help_setup_brings_back_a_jarvis_that_was_running(monkeypatch, was_listening, accepted):
+    """Pages save as they are passed, so leaving part-way must not switch Jarvis off."""
+    from desktop_app import app as app_module
+
+    events = []
+    monkeypatch.setattr(setup_wizard, "SetupWizard", lambda: SimpleNamespace(
+        exec=lambda: events.append("setup") or int(accepted)))
+    tray = SimpleNamespace(is_listening=was_listening, _set_face_asleep=lambda: None,
+                           stop_daemon=lambda: events.append("stop"), start_daemon=lambda: events.append("start"))
+
+    app_module.JarvisSystemTray.show_setup_wizard(tray)
+
+    expected = (["stop"] if was_listening else []) + ["setup"]
+    assert events == expected + (["start"] if was_listening or accepted else [])

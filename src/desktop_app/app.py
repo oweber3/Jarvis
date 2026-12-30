@@ -2841,11 +2841,9 @@ class JarvisSystemTray:
         wizard = SetupWizard()
         result = wizard.exec()
 
-        # Restart daemon only when the wizard was completed.
-        # Cancelling means the user didn't finalise their setup, so
-        # we leave the daemon stopped rather than starting with a
-        # potentially incomplete configuration.
-        if result == QWizard.DialogCode.Accepted:
+        # Each page saves whole settings as it is passed, so leaving part-way is
+        # safe to run with, and Jarvis comes back if it was running before.
+        if was_listening or result == QWizard.DialogCode.Accepted:
             self.start_daemon()
 
     def _settings_status(self, state: str) -> None:

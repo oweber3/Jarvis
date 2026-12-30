@@ -287,11 +287,11 @@ def _refusal(fact):
     The import refuses a whole batch over one such fact, so each is checked with the import's own
     cleaning and limits first, and the person is told which one to change.
     """
-    cleaned = memory_import._clean_fact(fact)
+    cleaned = memory_import.clean_fact(fact)
     if len(cleaned) > memory_import.MAX_ITEM_CHARS:
         return (f"is too long to save ({len(cleaned)} characters, the limit is "
                 f"{memory_import.MAX_ITEM_CHARS}). Shorten it")
-    if not memory_import._has_content(cleaned):
+    if not memory_import.has_content(cleaned):
         return "has nothing Jarvis can remember (passwords and keys are never saved). Change it"
     return None
 

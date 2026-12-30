@@ -21,6 +21,8 @@ Launch opens the wizard at most once, whatever later checks find. Leaving it (Ex
 - While first-time setup is pending and everything required is in place (checked again, including that the server answers), the flag is cleared and Jarvis starts.
 - While something required is missing, the app exits and the flag stays.
 
+Opened from Help > Setup Wizard, the wizard stops Jarvis while it is open. Finishing starts Jarvis; leaving starts it again if it was running before.
+
 A wizard that cannot be opened leaves the flag set, and a flag that cannot be saved is logged and never blocks start-up.
 
 ## Design Principles

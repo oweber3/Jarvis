@@ -62,11 +62,11 @@ class ImportFailed(RuntimeError):
     """A save failure with a user-facing message free of fact text."""
 
 
-def _clean_fact(text: str) -> str:
+def clean_fact(text: str) -> str:
     return " ".join(scrub_secrets(_UNUSABLE_CHARS.sub("", text)).split())
 
 
-def _has_content(text: str) -> bool:
+def has_content(text: str) -> bool:
     return any(char.isalnum() for char in _REDACTION.sub("", text))
 
 
@@ -94,7 +94,7 @@ def parse_import(text: str) -> ParsedImport:
         elif index + 1 < len(lines) and _UNDERLINE.fullmatch(lines[index + 1].strip()):
             continue
 
-        item = _clean_fact(line)
+        item = clean_fact(line)
         if len(item) > MAX_ITEM_CHARS:
             # Keep redaction placeholders intact if the cutoff lands inside one.
             end = MAX_ITEM_CHARS
@@ -105,7 +105,7 @@ def parse_import(text: str) -> ParsedImport:
             item = item[:end].rstrip()
             truncated = True
         key = normalise_fact(item)
-        if not _has_content(item) or key in seen:
+        if not has_content(item) or key in seen:
             continue
         if len(items) == MAX_ITEMS:
             truncated = True
@@ -189,8 +189,8 @@ def store_facts(db_path: str, facts: Sequence[str]) -> ImportResult:
     try:
         if not db_path or db_path == ":memory:" or isinstance(facts, str) or len(facts) > MAX_ITEMS:
             raise ValueError
-        cleaned = [_clean_fact(fact) for fact in facts]
-        if any(len(fact) > MAX_ITEM_CHARS or not _has_content(fact) for fact in cleaned):
+        cleaned = [clean_fact(fact) for fact in facts]
+        if any(len(fact) > MAX_ITEM_CHARS or not has_content(fact) for fact in cleaned):
             raise ValueError
 
         path = Path(db_path).resolve()
