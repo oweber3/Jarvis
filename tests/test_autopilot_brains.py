@@ -142,19 +142,28 @@ def test_claude_gets_the_chosen_model_and_effort_and_no_tool(tmp_path):
     brain.close()
 
 
-def test_an_answer_is_taken_before_its_turn_has_ended_and_the_next_message_waits_for_the_end():
-    ended = threading.Event()
-
+def claude_turn_that_fails_late():
     def script(turn):
         stream(turn.session, ANSWER)
-        ended.wait(3)
-        turn.result(text=ANSWER)
-    factory = Claude(script)
-    brain = claude(factory)
-    assert brain.ask("s", "one") == ANSWER
-    threading.Timer(0.05, ended.set).start()
-    assert brain.ask("s", "two") == ANSWER
-    assert factory.sessions[0].user_texts == ["one", "two"]
+        turn.result(text="limit", subtype="error", is_error=True, api_status=429)
+    return claude(Claude(script))
+
+
+def codex_turn_that_fails_late():
+    def script(model):
+        model.server.notify("item/agentMessage/delta",
+                            {"threadId": model.thread_id, "turnId": model.turn_id, "delta": ANSWER})
+        model.say(ANSWER)
+        model.finish("failed")
+    return codex(script)[0]
+
+
+@pytest.mark.parametrize("make", [claude_turn_that_fails_late, codex_turn_that_fails_late])
+def test_an_answer_whose_turn_then_fails_is_not_used(make):
+    brain = make()
+    for _ in range(2):  # and what is left of the failed turn never answers the next message
+        with pytest.raises(BrainError):
+            brain.ask("s", "one")
     brain.close()
 
 
@@ -242,7 +251,7 @@ def test_codex_gets_the_chosen_model_effort_and_speed(fast, tier):
     brain.close()
 
 
-def test_codex_answers_are_taken_early_and_never_mixed_up():
+def test_codex_answers_are_never_mixed_up():
     def script(model):
         reply = json.dumps({"kind": "say", "say": model.text})
         model.server.notify("item/agentMessage/delta",

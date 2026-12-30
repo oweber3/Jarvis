@@ -76,7 +76,7 @@ In Control, a request that is finished with its first actions is answered with t
 
 If a user command, hotkey or tray request cannot start a session, also send the desktop a `refused` event with the reason. This requires no active overlay and changes no permissions or providers.
 
-Codex and Claude need their provider switched on. Every brain that is not on this PC needs `autopilot_share_with_cloud` to be exactly `true`; the refusal names the setting. A session opens while the overlay appears, so it is warm before the first request, and is replaced after ten messages by one opened in advance: each message is complete on its own, and old screens only make answers slow. The first complete JSON object is the answer, taken without waiting for the end of the turn. A cancelled request interrupts its turn.
+Codex and Claude need their provider switched on. Every brain that is not on this PC needs `autopilot_share_with_cloud` to be exactly `true`; the refusal names the setting. A session opens while the overlay appears, so it is warm before the first request, and is replaced after ten messages by one opened in advance: each message is complete on its own, and old screens only make answers slow. The first complete JSON object is the answer, used only once the provider reports that its turn succeeded. A turn that fails after it gives none. A cancelled request interrupts its turn.
 
 Model and effort defaults come from the original `evals/test_autopilot_control.py` comparison. The [evaluation report](../../../docs/AUTOPILOT_ROADMAP.md) records which models and settings were exercised on the harder `evals/test_autopilot_workflows.py` cases. These synthetic decisions cannot establish accuracy on a real desktop.
 
