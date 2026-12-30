@@ -354,6 +354,23 @@ def test_missing_mic_is_retried_with_growing_gaps_and_announced_once(audio, cloc
     assert run_for(obj, clock, 6) > 0
 
 
+def test_desktop_hears_each_loss_once_and_only_recovers_on_audio(audio, clock, monkeypatch):
+    events = []
+    monkeypatch.setattr(listener_module, 'emit_desktop_event', events.append)
+    obj = make_listener(audio)
+    run_for(obj, clock, 6)
+    event = listener_module.DesktopEvent
+    for outage in (1, 2):
+        audio.present.clear()
+        run_for(obj, clock, 180)
+        audio.plug('Microphone (USB Mic)')
+        run_for(obj, clock, 45, delivering=False)
+        assert events == [event.MICROPHONE_UNAVAILABLE, event.LISTENER_READY] * (outage - 1) + [
+            event.MICROPHONE_UNAVAILABLE]
+        run_for(obj, clock, 60)
+        assert events == [event.MICROPHONE_UNAVAILABLE, event.LISTENER_READY] * outage
+
+
 def test_capture_keeps_retrying_after_a_long_outage(audio, clock):
     obj = make_listener(audio)
     audio.present.clear()

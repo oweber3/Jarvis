@@ -2674,6 +2674,7 @@ class VoiceListener(threading.Thread):
         self._capture_retry_at = now + min(
             self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** doublings)
         if attempt == 1:
+            emit_desktop_event(DesktopEvent.MICROPHONE_UNAVAILABLE)
             print("  🔄 Reconnecting to the microphone...", flush=True)
         self._close_capture()
         if attempt > 1:
@@ -2752,13 +2753,15 @@ class VoiceListener(threading.Thread):
         elif not warning and self._audio_health_warning:
             print("  ✅ Microphone audio is arriving again.", flush=True)
         self._audio_health_warning = warning
-        if warning is None:
+        if warning is None and self._audio_peak > 1e-7:
+            if self._capture_attempts and not self._should_stop:
+                emit_desktop_event(DesktopEvent.LISTENER_READY)
             self._capture_attempts = 0
             self._capture_retry_at = 0.0
             self._silence_reopened = False
         elif warning == self._NO_CALLBACKS_WARNING:
             self._capture_lost = True
-        elif not self._silence_reopened:
+        elif warning and not self._silence_reopened:
             # Silence may be a stream that lost its device; a muted mic stays silent after one reopen.
             self._silence_reopened = True
             self._capture_lost = True
