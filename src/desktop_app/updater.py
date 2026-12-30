@@ -110,6 +110,27 @@ def _get_update_state_path() -> Path:
     return config_dir / "update_state.json"
 
 
+def get_update_result_path() -> Path:
+    """Path where the detached update script writes the installer exit code."""
+    return _get_update_state_path().parent / "update_result.txt"
+
+
+def _read_update_state() -> dict:
+    state_path = _get_update_state_path()
+    if state_path.exists():
+        with state_path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    return {}
+
+
+def _write_update_state(data: dict) -> None:
+    state_path = _get_update_state_path()
+    with state_path.open("w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+
 def get_last_installed_asset_id() -> Optional[int]:
     """Get the asset ID of the last installed update.
 
@@ -118,30 +139,155 @@ def get_last_installed_asset_id() -> Optional[int]:
     uploaded asset gets a new unique ID.
     """
     try:
-        state_path = _get_update_state_path()
-        if state_path.exists():
-            with state_path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-                return data.get("last_installed_asset_id")
+        return _read_update_state().get("last_installed_asset_id")
     except Exception as e:
         debug_log(f"Failed to read update state: {e}", "updater")
     return None
 
 
 def save_installed_asset_id(asset_id: int) -> None:
-    """Save the asset ID after a successful update."""
+    """Save the asset ID after a verified update."""
     try:
-        state_path = _get_update_state_path()
-        data = {}
-        if state_path.exists():
-            with state_path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
+        data = _read_update_state()
         data["last_installed_asset_id"] = asset_id
-        with state_path.open("w", encoding="utf-8") as f:
-            json.dump(data, f)
+        _write_update_state(data)
         debug_log(f"Saved installed asset ID: {asset_id}", "updater")
     except Exception as e:
         debug_log(f"Failed to save update state: {e}", "updater")
+
+
+def save_pending_update(
+    asset_id: int,
+    version: str,
+    result_path: Optional[Path] = None,
+) -> None:
+    """Record an update attempt before the detached installer runs."""
+    target_result = result_path if result_path is not None else get_update_result_path()
+    try:
+        target_result.unlink(missing_ok=True)
+    except OSError as e:
+        debug_log(f"Could not clear stale update result file: {e}", "updater")
+    try:
+        current_version, current_channel = get_version()
+        data = _read_update_state()
+        data["pending_update"] = {
+            "asset_id": asset_id,
+            "version": version,
+            "previous_version": current_version,
+            "channel": current_channel,
+            "result_file": str(target_result),
+        }
+        _write_update_state(data)
+        debug_log(f"Saved pending update: asset={asset_id} version={version}", "updater")
+    except Exception as e:
+        debug_log(f"Failed to save pending update: {e}", "updater")
+
+
+def clear_pending_update() -> None:
+    """Remove any pending update record without marking it installed."""
+    try:
+        data = _read_update_state()
+        if data.pop("pending_update", None) is not None:
+            _write_update_state(data)
+            debug_log("Cleared pending update", "updater")
+    except Exception as e:
+        debug_log(f"Failed to clear pending update: {e}", "updater")
+
+
+def _was_target_version_installed(
+    pending: dict,
+    current_version: str,
+    current_channel: str,
+) -> bool:
+    """True when the running build matches or supersedes the pending update."""
+    target_version = str(pending.get("version") or "")
+    previous_version = str(pending.get("previous_version") or "")
+    if current_channel == "stable":
+        target_tuple = parse_version(target_version)
+        return target_tuple != (0, 0, 0) and parse_version(current_version) >= target_tuple
+    return bool(previous_version) and current_version != previous_version and current_version != "dev-local"
+
+
+def _read_installer_exit_code(result_file_str: str) -> Optional[int]:
+    if not result_file_str:
+        return None
+    result_file = Path(result_file_str)
+    if not result_file.exists():
+        return None
+    try:
+        raw = result_file.read_text(encoding="utf-8", errors="replace").strip()
+        return int(raw)
+    except (OSError, ValueError):
+        return None
+    finally:
+        try:
+            result_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def reconcile_pending_update() -> Optional[str]:
+    """Verify the last update attempt on launch.
+
+    Saves ``last_installed_asset_id`` only when the installer reported exit
+    code 0 or the running version matches the attempted update. Otherwise clears
+    the pending record without marking it installed so the update is offered
+    again, and returns a plain-word message for the user.
+    """
+    try:
+        data = _read_update_state()
+    except Exception as e:
+        debug_log(f"Failed to read update state for reconciliation: {e}", "updater")
+        return None
+
+    pending = data.pop("pending_update", None)
+    if not isinstance(pending, dict):
+        return None
+
+    exit_code = _read_installer_exit_code(str(pending.get("result_file") or ""))
+    current_version, current_channel = get_version()
+    installed = exit_code == 0 or _was_target_version_installed(
+        pending, current_version, current_channel
+    )
+
+    if installed:
+        asset_id = pending.get("asset_id")
+        if asset_id is not None:
+            data["last_installed_asset_id"] = asset_id
+        debug_log(
+            f"Pending update verified as installed (exit_code={exit_code}, version={current_version})",
+            "updater",
+        )
+        try:
+            _write_update_state(data)
+        except Exception as e:
+            debug_log(f"Failed to persist verified update state: {e}", "updater")
+        return None
+
+    try:
+        _write_update_state(data)
+    except Exception as e:
+        debug_log(f"Failed to clear failed pending update state: {e}", "updater")
+
+    target_label = str(pending.get("version") or "the latest version")
+    debug_log(
+        f"Pending update did not install (exit_code={exit_code}, stayed on {current_version})",
+        "updater",
+    )
+    if exit_code in (2, 5, 1223):
+        return (
+            f"The update to {target_label} was cancelled, so Jarvis stayed on {current_version}. "
+            "You can try again from Help > Check for Updates."
+        )
+    if exit_code is not None:
+        return (
+            f"The update to {target_label} could not be installed (error code {exit_code}), "
+            f"so Jarvis stayed on {current_version}. You can try again from Help > Check for Updates."
+        )
+    return (
+        f"The update to {target_label} did not finish, so Jarvis stayed on {current_version}. "
+        "You can try again from Help > Check for Updates."
+    )
 
 
 class UpdateChannel(Enum):
@@ -526,6 +672,12 @@ def install_update_macos(download_path: Path) -> bool:
         escaped_binary = _escape_shell_path(app_path / "Contents" / "MacOS" / binary_name)
         log_path = get_log_dir() / UPDATER_LOG_NAME
         escaped_log = _escape_shell_path(log_path)
+        result_file = get_update_result_path()
+        try:
+            result_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        escaped_result = _escape_shell_path(result_file)
         log_max = UPDATER_LOG_MAX_BYTES
 
         # The quarantine strip is essential for unsigned builds: without it,
@@ -556,6 +708,7 @@ rm -rf {escaped_backup}
 if [ -e {escaped_app} ]; then
     if ! mv {escaped_app} {escaped_backup}; then
         echo "Update failed: could not move the current app aside; reopening it"
+        printf '1\n' > {escaped_result} 2>/dev/null || true
         open -n {escaped_app}
         rm -rf {escaped_temp}
         exit 1
@@ -563,12 +716,14 @@ if [ -e {escaped_app} ]; then
 fi
 if ! mv {escaped_new_app} {escaped_app}; then
     echo "Update failed: could not move the new app into place; restoring the previous version"
+    printf '1\n' > {escaped_result} 2>/dev/null || true
     rm -rf {escaped_app}
     mv {escaped_backup} {escaped_app}
     open -n {escaped_app}
     rm -rf {escaped_temp}
     exit 1
 fi
+printf '0\n' > {escaped_result} 2>/dev/null || true
 xattr -dr com.apple.quarantine {escaped_app} 2>/dev/null || true
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 if [ -x "$LSREGISTER" ]; then
@@ -596,7 +751,7 @@ rm -rf {escaped_temp}
         return False
 
 
-def install_update_windows(download_path: Path) -> bool:
+def install_update_windows(download_path: Path, result_path: Optional[Path] = None) -> bool:
     """Install update on Windows.
 
     Strategy:
@@ -604,7 +759,8 @@ def install_update_windows(download_path: Path) -> bool:
     2. Create batch script to:
        - Wait for current process to actually exit (by PID)
        - Run the installer silently (upgrades in place to Program Files)
-       - Clean up temp directory
+       - Record the installer exit code for verification on next launch
+       - Relaunch the executable and clean up temp directory
     3. Execute batch script and exit
     """
     import zipfile
@@ -612,10 +768,21 @@ def install_update_windows(download_path: Path) -> bool:
     temp_dir = Path(tempfile.mkdtemp())
     current_pid = os.getpid()
     installed_exe_path = get_app_path()
+    result_file = result_path if result_path is not None else get_update_result_path()
 
     try:
         escaped_temp = _escape_batch_path(temp_dir)
         escaped_installed_exe = _escape_batch_path(installed_exe_path)
+        try:
+            result_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            escaped_result = _escape_batch_path(result_file)
+            result_line = f'> "{escaped_result}" echo %INSTALL_RC%\n'
+        except ValueError:
+            debug_log("update result path contains unsafe batch characters; relying on version check", "updater")
+            result_line = ""
 
         with zipfile.ZipFile(download_path, "r") as zf:
             zf.extractall(temp_dir)
@@ -631,11 +798,9 @@ def install_update_windows(download_path: Path) -> bool:
         # Wait for the current process to exit by checking if PID still exists.
         # tasklist returns errorlevel 0 if process found, 1 if not found.
         # We use /SILENT (not /VERYSILENT) so Inno Setup shows its own progress
-        # window during install — otherwise the user sees nothing between the
-        # download dialog closing and the new app launching, which can take
-        # long enough to feel like a hang. The installer's own [Run] launch
-        # step is still skipped under /SILENT (skipifsilent), so we relaunch
-        # the upgraded exe ourselves.
+        # window during install. The installer's own [Run] launch step is
+        # skipped under /SILENT (skipifsilent), so we capture the exit code
+        # and relaunch the exe ourselves.
         batch_content = f'''@echo off
 echo Updating Jarvis...
 echo Waiting for process {current_pid} to exit...
@@ -646,8 +811,9 @@ if not errorlevel 1 (
     goto wait_loop
 )
 echo Process exited, running installer...
-"{escaped_new_exe}" /SILENT /SUPPRESSMSGBOXES /NORESTART
-echo Launching updated Jarvis...
+start "" /wait "{escaped_new_exe}" /SILENT /SUPPRESSMSGBOXES /NORESTART
+set "INSTALL_RC=%errorlevel%"
+{result_line}echo Launching updated Jarvis...
 start "" "{escaped_installed_exe}"
 rmdir /s /q "{escaped_temp}"
 '''
@@ -700,6 +866,12 @@ def install_update_linux(download_path: Path) -> bool:
         escaped_new_app = _escape_shell_path(new_app_dir)
         escaped_temp = _escape_shell_path(temp_dir)
         escaped_jarvis = _escape_shell_path(app_dir / "Jarvis")
+        result_file = get_update_result_path()
+        try:
+            result_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        escaped_result = _escape_shell_path(result_file)
 
         script_path = temp_dir / "update.sh"
         # Keeping the previous directory as .backup gives the user a one-step
@@ -713,9 +885,22 @@ done
 echo "Process exited, applying update..."
 rm -rf {escaped_backup}
 if [ -e {escaped_app_dir} ]; then
-    mv {escaped_app_dir} {escaped_backup}
+    if ! mv {escaped_app_dir} {escaped_backup}; then
+        printf '1\n' > {escaped_result} 2>/dev/null || true
+        {escaped_jarvis} &
+        rm -rf {escaped_temp}
+        exit 1
+    fi
 fi
-mv {escaped_new_app} {escaped_app_dir}
+if ! mv {escaped_new_app} {escaped_app_dir}; then
+    printf '1\n' > {escaped_result} 2>/dev/null || true
+    rm -rf {escaped_app_dir}
+    mv {escaped_backup} {escaped_app_dir}
+    {escaped_jarvis} &
+    rm -rf {escaped_temp}
+    exit 1
+fi
+printf '0\n' > {escaped_result} 2>/dev/null || true
 {escaped_jarvis} &
 rm -rf {escaped_temp}
 '''

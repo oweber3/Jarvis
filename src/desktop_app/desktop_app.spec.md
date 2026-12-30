@@ -333,9 +333,9 @@ Windows Setup leaves the original download alone, including when cancelled. The 
 
 | Platform | Strategy |
 |----------|----------|
-| **macOS** | Extracts the update zip with `ditto -x -k` (Python's `zipfile` drops the symlinks Qt/Qt WebEngine frameworks rely on, producing a bundle macOS refuses to launch with "Jarvis.app can't be opened"; the release workflow creates the zip with the matching `ditto -c -k --keepParent`). Falls back to `zipfile.extractall` only when `/usr/bin/ditto` is missing — i.e. unit tests on Linux CI; production macOS always ships ditto, so the fallback never runs in the field. Then creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old `.app` aside to `Jarvis.app.backup` (one-generation rollback), moves the new bundle in (if either move fails, it logs `Update failed`, puts the previous bundle back where it was, reopens it and stops, so a failed swap never leaves the user without an app), strips `com.apple.quarantine` so Gatekeeper doesn't re-prompt on unsigned builds, re-registers the swapped bundle with `lsregister -f` (LaunchServices caches the old inode across the `mv` and a bare `open` silently no-ops otherwise), relaunches with `open -n`, and falls back to execing the bundle's inner binary via `nohup` if `open` fails. Script output is captured to `~/Library/Logs/Jarvis/updater.log` (size-capped) so detached failures leave a diagnostic trail. The executable name is read from the new bundle's `CFBundleExecutable`, not hardcoded. No Finder/AppleScript automation. Pattern mirrors Squirrel.Mac's `ShipIt` helper. |
-| **Windows** | Creates a batch script that waits for the current process (by PID via `tasklist`) to exit, then runs the Inno Setup installer with `/SILENT` so the installer's own progress window provides visual feedback during install, then relaunches the upgraded exe. Rollback is handled by Inno Setup's own in-session rollback + retained uninstaller data. |
-| **Linux** | Creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old directory to `Jarvis.backup` for rollback, moves the new directory in, and relaunches |
+| **macOS** | Extracts the update zip with `ditto -x -k` (Python's `zipfile` drops the symlinks Qt/Qt WebEngine frameworks rely on, producing a bundle macOS refuses to launch with "Jarvis.app can't be opened"; the release workflow creates the zip with the matching `ditto -c -k --keepParent`). Falls back to `zipfile.extractall` only when `/usr/bin/ditto` is missing — i.e. unit tests on Linux CI; production macOS always ships ditto, so the fallback never runs in the field. Then creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old `.app` aside to `Jarvis.app.backup` (one-generation rollback), moves the new bundle in (if either move fails, it logs `Update failed`, puts the previous bundle back where it was, reopens it and stops, so a failed swap never leaves the user without an app), writes `0` or `1` to `update_result.txt`, strips `com.apple.quarantine` so Gatekeeper doesn't re-prompt on unsigned builds, re-registers the swapped bundle with `lsregister -f` (LaunchServices caches the old inode across the `mv` and a bare `open` silently no-ops otherwise), relaunches with `open -n`, and falls back to execing the bundle's inner binary via `nohup` if `open` fails. Script output is captured to `~/Library/Logs/Jarvis/updater.log` (size-capped) so detached failures leave a diagnostic trail. The executable name is read from the new bundle's `CFBundleExecutable`, not hardcoded. No Finder/AppleScript automation. Pattern mirrors Squirrel.Mac's `ShipIt` helper. |
+| **Windows** | Creates a batch script that waits for the current process (by PID via `tasklist` with `ping -n 2 127.0.0.1 >nul` so it never spins without console input) to exit, runs the Inno Setup installer with `start "" /wait` and `/SILENT` so the installer's own progress window provides visual feedback during install, writes the installer's exit code to `update_result.txt` beside `update_state.json`, then relaunches the executable. Rollback is handled by Inno Setup's own in-session rollback and retained uninstaller data. |
+| **Linux** | Creates a shell script that waits for the current process (by PID via `kill -0`) to exit, moves the old directory to `Jarvis.backup` for rollback, moves the new directory in (restoring the backup on failure), writes `0` or `1` to `update_result.txt`, and relaunches |
 
 ### Update Flow (Windows/Linux)
 
@@ -348,18 +348,21 @@ sequenceDiagram
     App->>App: Download update zip
     App->>App: Save diary (pre-install callback)
     App->>App: Extract to temp dir
+    App->>App: Save pending update record
     App->>App: Create batch script (with current PID)
-    App->>App: Save asset ID to track update
     App->>Batch: Launch batch script
     App->>App: Exit quickly (diary already saved)
-    Batch->>Batch: Wait for PID to exit (tasklist loop)
-    Batch->>Batch: Delete old executable
-    Batch->>Batch: Move new executable in place
-    Batch->>New: Launch new app
+    Batch->>Batch: Wait for PID to exit (tasklist and ping loop)
+    Batch->>Batch: Run installer and record exit code
+    Batch->>New: Launch executable
     Batch->>Batch: Clean up temp directory
+    New->>New: Verify exit code or version and record asset ID
 ```
 
 ### Important Notes
+
+- **Verified update completion**: A pending update record is saved before the detached installer starts, and `last_installed_asset_id` is saved on the next launch only when the installer exits `0` or the running version matches or supersedes the target. A cancelled, failed or unfinished update clears the pending record without saving the asset ID, shows a plain-word warning and offers the update again.
+- **Cancel during download only**: Pressing Escape cancels an active download and cleans up its temporary folder. Once installation starts, Escape and closing the progress window do nothing until an error occurs or the app exits for the installer. `DownloadWorker` inherits `KeepAliveWorker`.
 
 - **Diary is saved before update installation**: The `pre_install_callback` mechanism ensures the diary is saved before the update process begins, so no data is lost
 - **Commit-based detection (develop)**: For develop channel updates (where the release version stays "latest"), the installed build's commit — stamped as `dev-<sha>` in `_version.py` by CI (`dev-<full sha>`) or `scripts/build_installer.*` (`dev-<7-hex sha>`) — is compared against the commit the latest release was built from (`**Commit**: <sha>` in the release body, added by `release.yml`). Only a mismatched commit shows the update prompt, so a fresh install from the release page or a CI re-upload of the same commit no longer triggers it. When either side can't be determined (e.g. a `dev-local` source run, or a release published without the commit stamp), the updater falls back to tracking the GitHub asset ID

@@ -4092,6 +4092,13 @@ def main() -> int:
             print("⚠️ Previous session crashed, showing crash report dialog...", flush=True)
             show_crash_report_dialog(previous_crash)
 
+        from desktop_app.updater import reconcile_pending_update
+        pending_update_error = reconcile_pending_update()
+        if pending_update_error:
+            print(f"⚠️ Last update did not finish: {pending_update_error}", flush=True)
+            from desktop_app.update_dialog import show_update_failed_dialog
+            show_update_failed_dialog(pending_update_error)
+
         # Show splash screen during startup
         from desktop_app.splash_screen import SplashScreen
         splash = SplashScreen()

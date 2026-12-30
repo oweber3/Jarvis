@@ -34,8 +34,9 @@ from .updater import (
     DownloadWorker,
     ReleaseInfo,
     UpdateStatus,
+    clear_pending_update,
     install_update,
-    save_installed_asset_id,
+    save_pending_update,
 )
 
 # ---------------------------------------------------------------------------
@@ -537,17 +538,17 @@ class UpdateProgressDialog(QDialog):
         QTimer.singleShot(500, lambda: self._install(Path(path)))
 
     def _install(self, download_path: Path):
+        save_pending_update(self.release.asset_id, self.release.version)
         if install_update(download_path):
-            save_installed_asset_id(self.release.asset_id)
-
-            self.title_label.setText("Update Complete")
-            self.status_label.setText("Update installed! Restarting...")
+            self.title_label.setText("Starting Installer")
+            self.status_label.setText("Restarting to finish the update...")
             set_role(self.status_label, "status-success")
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
 
             QTimer.singleShot(1500, lambda: self.done(QDialog.DialogCode.Accepted))
         else:
+            clear_pending_update()
             self._on_error("Installation failed. Please try again or update manually.")
 
     def _on_error(self, error: str):
@@ -613,5 +614,16 @@ def show_update_blocked_dialog(reason: str, parent=None) -> None:
     msg.setWindowTitle("Update Not Possible Here")
     msg.setText("Jarvis can't update itself from where it is running")
     msg.setInformativeText(reason)
+    apply_theme(msg)
+    msg.exec()
+
+
+def show_update_failed_dialog(message: str, parent=None) -> None:
+    """Report a cancelled or failed update attempt in plain words."""
+    msg = QMessageBox(parent)
+    msg.setIcon(QMessageBox.Icon.Warning)
+    msg.setWindowTitle("Update Not Installed")
+    msg.setText("The last update was not installed")
+    msg.setInformativeText(message)
     apply_theme(msg)
     msg.exec()
