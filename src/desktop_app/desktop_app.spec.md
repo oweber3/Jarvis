@@ -237,7 +237,8 @@ The desktop app runs the Jarvis daemon in a **QThread** (bundled mode) or **subp
 
 All long-lived worker QThreads in the desktop app inherit `KeepAliveWorker`
 (`src/desktop_app/qt_worker.py`): `DaemonThread`, `SetupCheckWorker`,
-`_LLMReachWorker`, `ServerCheckWorker`, `OllamaWaitWorker`, `ModelCheckWorker`
+`_LLMReachWorker`, `ServerCheckWorker`, `OllamaWaitWorker`, `ModelCheckWorker`,
+`_MemoryServerWorker`
 (app.py), `DownloadWorker` (updater.py), `_InputDevicesWorker`
 (settings_window.py) and every setup-wizard worker. The class keeps each started worker referenced in a class-level
 registry until its OS thread has fully finished (released via the built-in
@@ -378,6 +379,8 @@ sequenceDiagram
 A Flask-based web interface for browsing conversation history:
 
 - Runs on `localhost:5050`
+- **Opening**: the window appears at once and says it is starting while a `KeepAliveWorker` (`_MemoryServerWorker`) starts the server and waits for it (up to 10 s), in both modes. The page loads only when the server answers. A failure shows why in the window, and opening it again tries again. A second open while loading joins the same start, closing the window while loading opens nothing, and quitting ends the start and its server process
+- **Jarvis's own server**: the server answers `/api/identity` with an HMAC of a fresh nonce (`jarvis.webchat.identity`), using a secret kept in `memory_viewer.key` in the log directory and given to the server by the app. Anything else listening on the port is reported as another program and never opened
 - **Bundled mode**: Flask runs in a daemon thread
 - **Development mode**: Flask runs as subprocess (`python -m desktop_app.memory_viewer <port>`). Its stdout and stderr go to `memory_viewer.log` in the log directory (`get_log_dir()`, replaced on each start), never to a pipe, so however much it prints it keeps answering; when it fails to start, the tail of that file is printed to the console
 - **Request log off**: Werkzeug logs errors only (`quiet_request_log`, both modes), so request lines, which carry memory search terms, are never written anywhere

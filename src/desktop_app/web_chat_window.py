@@ -69,7 +69,8 @@ def is_chat_url(url: QUrl, port: int) -> bool:
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def verify_web_chat(port: int, token: str, timeout: float = VERIFY_TIMEOUT_SEC) -> str:
+def verify_web_chat(port: int, token: str, timeout: float = VERIFY_TIMEOUT_SEC,
+                    what: str = "web chat") -> str:
     """Ask the server on ``port`` to prove it holds ``token``: ``JARVIS``, ``FOREIGN`` or ``UNREACHABLE``."""
     nonce = web_chat_identity.new_nonce()
     request = urllib.request.Request(f"http://{LOOPBACK}:{port}/api/identity?nonce={nonce}")
@@ -84,7 +85,7 @@ def verify_web_chat(port: int, token: str, timeout: float = VERIFY_TIMEOUT_SEC) 
         verdict = FOREIGN
     else:
         verdict = JARVIS if web_chat_identity.is_valid_proof(token, nonce, answer) else FOREIGN
-    debug_log(f"web chat: the server on the chat port is {verdict}", "desktop")
+    debug_log(f"{what}: the server on its port is {verdict}", "desktop")
     return verdict
 
 
