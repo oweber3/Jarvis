@@ -92,6 +92,7 @@ class Glance:
     texts: Tuple[str, ...] = ()
     thumb: Any = field(default=None, compare=False)                # a small grey picture
     dialogs: tuple[tuple[str, Rect], ...] = ()
+    items: tuple = field(default=(), repr=False, compare=False)    # every named element, for ``destination``
 
     def state_of(self, target: Target) -> Optional[str]:
         """The state at this exact place, or None when the target is missing or ambiguous."""
@@ -161,7 +162,8 @@ class WindowsScreen:
 
     def controls(self, hwnd: int, rect: Rect) -> Any:
         from ..platform.windows import visible_controls
-        return visible_controls.read(hwnd, rect)
+        from ..tools.builtin.windows.ui_control import destination_label
+        return visible_controls.read(hwnd, rect, lambda name: bool(destination_label(name, True)[0]))
 
     def windows_above(self, hwnd: int) -> List[Tuple[int, str]]:
         """``(hwnd, process)`` of everything visible in front of ``hwnd``, untitled and owned windows included."""
@@ -361,7 +363,7 @@ class Observer:
             hwnd, rect,
             frozenset((c.kind, c.name, place, _state(c)) for c in controls
                       if (place := overlaps(c.rect, rect))), found.texts if found else (), thumb,
-            found.dialogs if found else ())
+            found.dialogs if found else (), found.items if found else ())
 
     def locked(self) -> bool:
         try:

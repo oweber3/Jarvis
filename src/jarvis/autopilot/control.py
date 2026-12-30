@@ -86,6 +86,7 @@ class Judgement:
     hit: Any = None
     destination: Any = None
     proposed: Optional[Act] = None
+    effect: str = ""             # send, buy or delete, when that is why it asks
     contextual: bool = False     # a general acceptance depends on what the dialog offers
     rule: str = field(default="", compare=False)  # diagnostics only, never part of an approval
 
@@ -404,11 +405,18 @@ class Executor:
                 if risk == effect:
                     return Judgement(tier, f'{verb} "{_clip(receiver.name or name)}"{where}'
                                      + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""),
-                                     contextual=generic, rule="dialog_consequence" if generic else "control_effect")
+                                     effect=Executor._effect(name, installing, effect), contextual=generic, rule="dialog_consequence" if generic else "control_effect")
         program = _runs_program(labels, _stem(hit.process))
         if program:
             return Judgement(CONFIRM, f'{verb} "{_clip(program)}"{where}', rule="program_launch")
         return Judgement(SAFE)
+
+    @staticmethod
+    def _effect(name: str, installing: Any = (), risk: str = "confirm") -> str:
+        from ..tools.builtin.windows.ui_control import buys
+        if risk != "confirm":
+            return risk
+        return "" if name in installing else "buy" if buys(name) else "send"
 
     def _judge_key(self, act: Act, observation: Observation, hit: Any, where: str) -> Judgement:
         from ..platform.windows import input_control
@@ -425,11 +433,11 @@ class Executor:
             if risk.tier != SAFE:
                 return risk
         if pressed := _pressed_by(keys, hit, observation):
-            return Judgement(CONFIRM, f'{verb} for "{_clip(pressed)}"{where}', rule="control_effect")
+            return Judgement(CONFIRM, f'{verb} for "{_clip(pressed)}"{where}', effect=self._effect(pressed), rule="control_effect")
         # Closing a window is routine, and in a field these keys only edit its text.
         if ("delete" in keys and hit.chain[0].kind not in _FIELDS
                 or keys == {"ctrl", "d"} and _stem(hit.process) == "explorer"):
-            return Judgement(CONFIRM, verb + where, rule="destructive_chord")
+            return Judgement(CONFIRM, verb + where, effect="delete", rule="destructive_chord")
         return Judgement(SAFE)
 
     # -- acting ---------------------------------------------------------------------------------------------------
@@ -439,7 +447,8 @@ class Executor:
             raise CannotAct("That needs the real mouse and keyboard, which are off. You can allow them in Settings, "
                             "under Autopilot.")
 
-    def perform(self, act: Act, observation: Observation, judged: Judgement, stop: Any) -> str:
+    def perform(self, act: Act, observation: Observation, judged: Judgement, stop: Any,
+                approved: Any = None) -> str:
         """Check the immutable judgement again, including at every physical dispatch boundary."""
         if act.kind == WINDOW:
             if judged.tier != SAFE or judged != self.judge(act, observation):
@@ -449,6 +458,8 @@ class Executor:
         def verify():
             if judged.tier == DENY or recheck(stop, self._judge_now(act, observation)) != judged:
                 raise Changed()
+            if approved is not None:
+                approved()
 
         _check(stop)
         verify()

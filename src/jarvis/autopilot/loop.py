@@ -17,6 +17,7 @@ from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
 from ..tools.types import OUTCOME_UNKNOWN_REPLY
+from . import destination
 from .brains import BrainError
 from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, WINDOW, Act, CannotAct, Changed, Judgement, unidentified
 from .observer import CannotLook, Glance, Observation, changed_share
@@ -35,6 +36,7 @@ _SETTLE_SEC = 2.5
 _WINDOW_SEC = 6.0            # how long an application or website may take to come to the front
 _WAIT_SEC = 1.0
 _GAP_SEC = 0.04
+_RECHECK_SEC = 0.25          # how old the last reading of a destination may be at dispatch
 _VISIBLE_SHARE = 0.001       # of a small picture: more than a blinking caret
 
 LOST = "I could not work out how to go on. Tell me what to do next."
@@ -66,6 +68,7 @@ class _Pending:
     batch_hits: dict = field(default_factory=dict)
     judgement: Optional[Judgement] = None
     focus: Any = None           # before asking, never the approval dialog
+    destination: Any = None     # whom or what the question named
     problem: Optional[Exception] = None
     done: Optional[str] = None
     running: bool = False
@@ -579,6 +582,7 @@ class ControlLoop:
             pending.task.trace.safety(judgement)
             if judgement.tier in (CONFIRM, DIALOG) and act.kind not in (APP, SITE, WINDOW):
                 pending.focus = self._executor.hands.focused()
+                pending.destination = self._destination(pending, judgement)
         except (Changed, CannotAct) as exc:
             pending.problem = exc
             return Judgement(DENY, reason="I could not verify the target.")
@@ -599,6 +603,28 @@ class ControlLoop:
                 self._service._show(pending.session, {"type": "cursor", "x": point[0], "y": point[1],
                                                      "action": act.cursor}, pending.task)
         return judgement
+
+    def _destination(self, pending: _Pending, judged: Judgement) -> Any:
+        """Read now, not from the look: an earlier action of the batch may have filled the recipient in."""
+        if judged.effect not in destination.EFFECTS:
+            return None
+        view = self._observer.glance(cancel=self._checker(pending.session, pending.task)[0])
+        if view is None:
+            raise Changed()
+        return destination.read(view, judged.effect,
+                                read_lines=[t for t in pending.seen.targets if t.id.startswith("t")])
+
+    def question(self, token: str) -> str:
+        """What the action behind ``token`` does, with its destination, or ``""`` when nothing is known of one."""
+        pending = self._found(token)
+        named = pending.destination.spoken if pending and pending.destination else ""
+        return f"{pending.judgement.action}, {named}" if named else ""
+
+    def _same_destination(self, pending: _Pending, view: Any) -> bool:
+        if pending.destination is None:
+            return True
+        now = destination.read(view, pending.judgement.effect)
+        return now.evidence == pending.destination.evidence
 
     def _launch_request(self, act: Act, task: Any) -> Any:
         from ..tools.confirmation import evaluate_safety
@@ -653,9 +679,13 @@ class ControlLoop:
         judged = pending.judgement
         points = [point for point, hit in ((pending.act.point, judged.hit), (pending.act.end, judged.destination))
                   if point and hit and unidentified(hit)]
+        points += pending.destination.places if pending.destination else ()
         current = self._observer.glance(picture=bool(points), cancel=signal)
         if (current is None or not pending.before.same_place(current)
                 or pending.focus is None or pending.focus != self._executor.hands.focused()):
+            raise Changed()
+        if not self._same_destination(pending, current):
+            debug_log("the destination changed since the question; looking again", "autopilot")
             raise Changed()
         if any(not pending.before.same_picture_at(current, point) for point in points):
             raise Changed()
@@ -667,6 +697,24 @@ class ControlLoop:
                 return {label for label in labels if autopilot_risk(label)}
             if effects(pending.before) != effects(current):
                 raise Changed()
+
+    def _still_there(self, pending: _Pending, signal: Any) -> Optional[Callable[[], None]]:
+        """Read the destination again at dispatch, which Windows can hold up after the approval was checked."""
+        named = pending.destination
+        if pending.judgement.tier == SAFE or named is None or not (named.evidence or named.places):
+            return None
+        checked = time.monotonic()
+
+        def verify() -> None:
+            nonlocal checked
+            if time.monotonic() - checked < _RECHECK_SEC:
+                return
+            view = self._observer.glance(picture=bool(named.places), cancel=signal)
+            if (view is None or not self._same_destination(pending, view)
+                    or any(not pending.before.same_picture_at(view, place) for place in named.places)):
+                raise Changed()
+            checked = time.monotonic()
+        return verify
 
     def perform(self, token: str) -> Tuple[bool, str]:
         """Do the action behind ``token`` once. One the user was asked about then carries the request on by itself."""
@@ -696,7 +744,8 @@ class ControlLoop:
                     if act.kind in (APP, SITE):
                         pending.done = self._launch(pending, stop)
                     else:
-                        pending.done = self._executor.perform(act, pending.seen, pending.judgement, stop)
+                        pending.done = self._executor.perform(act, pending.seen, pending.judgement, stop,
+                                                              self._still_there(pending, signal))
                 except (Changed, CannotAct, RequestCancelled, ActionOutcomeUnknown):
                     raise
                 except Exception as exc:

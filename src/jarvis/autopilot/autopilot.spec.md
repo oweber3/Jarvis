@@ -18,6 +18,7 @@ Off by default (`autopilot_enabled`) and Windows only. The model that decides is
 | `windows.py` | Window listing, matching and verified operations by handle |
 | `answers.py` | Live answers to the current Control question |
 | `control.py` | How safe an action is, and doing it (`Executor`); everything it needs from Windows (`Hands`) |
+| `destination.py` | Whom or what a question names, read again before acting |
 | `brains.py` | The model: local, Codex, Claude or an API connection |
 | `observer.py` | One look at the window in front, and cheap glances that tell whether it changed |
 | `planner.py` | The instructions, one model call per look, and the check of its answer |
@@ -145,6 +146,7 @@ Judge the receiver, its pressable ancestors (including buttons, links, menu item
 - Keys that press a visible button are judged as that button: Ctrl+Enter in a field beside Send, Submit or Buy, Alt with the first letter of such a label, and Enter in a message box beside Send. Enter in a field of a form that pays counts too. Enter elsewhere is routine: in search boxes, address bars, the body of a letter and ordinary forms.
 - Closing a window or tab by keyboard is routine; the application asks about unsaved work itself. Delete asks outside a text field, and Ctrl+D only in File Explorer.
 - A program file is recognised by its extension at the end of a name, or anywhere in the label of a button. `.js` and `.com` count only for items in a folder, since elsewhere they are product names and addresses. A button installs when its label starts or ends with a phrase from the catalogue. Links do not, since a page can only download. File Explorer hides extensions by default, so a program whose visible name has none is not recognised there.
+- The question for sending, buying or deleting names its destination when the window says so (`destination.py`): the recipient from a labelled field, the text beside its label or a message box that names a person or channel; the amount for a payment; the selected items for a deletion. It is read when the question is asked, compared when the answer arrives and, once that reading is 250 ms old, again right before dispatch. The selected conversation is compared too, but not spoken. A changed or missing destination cancels the approval, and the next look asks again with the new one. A destination known only from text recognition is compared by its thumbnail region. A window that names none asks without one.
 - Uncertainty alone requires no approval. Check both ends of a drag. Control uses its own risk phrases in the existing locale catalogues.
 - Typing requires a directly identified text field and a complete ancestry. A document containing a button or terminal does not make that target editable. A final newline becomes a separate Enter. Internal line breaks and tabs require either a recognised native text document or an explicit full replacement through the field value pattern.
 - Mark a proposed point before asking. Each approval covers exactly one action once, even for consecutive actions in the same window. A PC voice question takes live speech told apart from the question's own sound (`../listening/listening.spec.md`, Answering a question). A question cut off by a lost speaker is withdrawn. A PC chat question takes the user's own typed answer in that channel. A phone, shared speaker, model interpretation, queued voice request or attachment cannot answer either. Desktop dialogs are answered on the PC only.
@@ -156,6 +158,8 @@ Judge the receiver, its pressable ancestors (including buttons, links, menu item
 ## Privacy
 
 With a brain on this PC nothing leaves it. With any other, the permitted Control window list, the redacted controls and texts of the window in front, its picture when one was taken, the request and what was done go to that provider while the session is on: only with `autopilot_share_with_cloud`, and never from an excluded application. The overlay and the start message name the provider. `autopilotControl` is never offered to a cloud model. Labels travel to the desktop app over the private pipe and are kept out of its log window.
+
+The value of a field is read only when its label names a recipient or an amount and it is not a password field. It is used in the question on this PC and is never sent to a provider or logged.
 
 Every screen-derived turn, including an approval result or announcement, carries the private source `autopilot`. It stays out of console output, the diary, later model contexts and the speech intent judge, including delayed playback. The desktop may display the live text from memory. The chat database and phone receive only a placeholder.
 

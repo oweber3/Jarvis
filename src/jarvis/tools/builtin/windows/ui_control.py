@@ -31,7 +31,7 @@ _WORD_RE = re.compile(r'\w+', re.UNICODE)
 _TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields',
                 'autopilot_dialog', 'autopilot_console', 'autopilot_delete', 'autopilot_confirm',
                 'autopilot_system', 'autopilot_accept', 'autopilot_buy', 'autopilot_install',
-                'message_fields', 'letter_fields')
+                'message_fields', 'letter_fields', 'message_to', 'destination_labels', 'amount_labels')
 _TABLE_LOCK = threading.Lock()
 _TABLES: Optional[Dict[str, List[Tuple[str, ...]]]] = None
 
@@ -113,6 +113,29 @@ def sends_on_enter(field: str, button: bool) -> bool:
         return not _words(field) or _contains_phrase(field, tables['message_fields'])
     words = tuple(_words(field))
     return any(len(words) > len(phrase) and words[:len(phrase)] == phrase for phrase in tables['message_fields'])
+
+
+def destination_label(text: str, amounts: bool = False) -> Tuple[str, str]:
+    """The label of a recipient or amount and what follows it: ``("to", "Alex")`` for "To: Alex", ``("to", "")`` for
+    a field called "To", ``("", "")`` for anything else, such as "To do"."""
+    label, colon, rest = str(text or '').partition(':')
+    tables = _control_words()
+    if tuple(_words(label)) not in tables['destination_labels'] + (tables['amount_labels'] if amounts else []):
+        return '', ''
+    return ' '.join(_words(label)), rest.strip() if colon else ''
+
+
+def message_recipient(field: str) -> str:
+    """The person or channel a message box names, as in "Type a message to Alex"."""
+    if is_search_field(field) or _contains_phrase(field, _control_words()['letter_fields']):
+        return ''
+    words = tuple(_words(field))
+    lead = max((p for p in _control_words()['message_to'] if len(words) > len(p) and words[:len(p)] == p),
+               key=len, default=())
+    if not lead:
+        return ''
+    spans = [match.end() for match in _WORD_RE.finditer(field)]
+    return field[spans[len(lead) - 1]:].strip(' :')
 
 
 def access_key(label: str, letter: str) -> bool:

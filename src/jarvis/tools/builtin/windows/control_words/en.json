@@ -31,6 +31,15 @@
     "message", "reply", "comment", "chat", "tweet", "write something", "say something", "what's on your mind",
     "what is happening", "what's happening"
   ],
+  "message_to": [
+    "message", "message to", "type a message to", "send a message to", "write a message to", "type to", "write to",
+    "reply to", "send to", "chat with"
+  ],
+  "destination_labels": [
+    "to", "cc", "bcc", "to recipients", "cc recipients", "bcc recipients", "recipient", "recipients", "send to",
+    "pay to", "payee", "deliver to", "delivery address", "ship to", "shipping address"
+  ],
+  "amount_labels": ["amount", "total", "order total", "total to pay", "amount due"],
   "letter_fields": ["message body", "email body"],
   "autopilot_delete": [
     "delete", "remove", "erase", "wipe", "discard", "don't save", "dont save", "trash"
