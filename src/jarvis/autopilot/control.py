@@ -213,6 +213,20 @@ class _DispatchGuard:
         return False
 
 
+def _same_field(now: Any, before: Any) -> bool:
+    """Whether the focus is still in the field that was judged. Typing changes captions, names and sizes, such as the
+    unsaved mark of an editor, so only what identifies the control counts."""
+    if now is None or (now.hwnd, now.pid) != (before.hwnd, before.pid):
+        return False
+    field, was = now.chain[0], before.chain[0]
+    if (field.kind, field.password, field.automation_id) != (was.kind, was.password, was.automation_id):
+        return False
+    if field.runtime_id and was.runtime_id:
+        return field.runtime_id == was.runtime_id
+    return (field.name == was.name and [(e.kind, e.automation_id, e.class_name) for e in now.chain]
+            == [(e.kind, e.automation_id, e.class_name) for e in before.chain])
+
+
 def _receivers(hit: Any) -> tuple:
     """The target and containers that may themselves be pressed, excluding captions and titles."""
     return (hit.chain[0], *(e for e in hit.chain[1:] if e.kind in _ACTIVATORS))
@@ -500,8 +514,7 @@ class Executor:
     def _check_focus(self, hit: Any, stop: Any) -> None:
         """Both a click and Select All can cause the application to redirect subsequent keys."""
         _check(stop)
-        focus = self.hands.focused()
-        if focus != hit:
+        if not _same_field(self.hands.focused(), hit):
             raise Changed()
         _check(stop)
 

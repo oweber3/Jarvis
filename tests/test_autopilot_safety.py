@@ -335,8 +335,8 @@ def test_dispatch_typing(rig, monkeypatch):
     monkeypatch.setattr(p, "_backend", fake)
     rig.hands.type_text = p.type_text
     rig.planner.steps = [act(Act("type", text="x" * 32)), Step("done", "done")]
-    rig.service.instruct("write it")
-    wait(lambda: rig.said)
+    from jarvis.tools.types import OUTCOME_UNKNOWN_REPLY
+    assert rig.service.instruct("write it") == OUTCOME_UNKNOWN_REPLY
     assert sent == ["Notes"]
 
 
@@ -1258,3 +1258,81 @@ def test_an_approved_site_uses_its_own_target_even_when_focus_changes(rig, monke
     rig.screen.hwnd += 1
     assert approve().success
     assert rig.opened == [("openWebsite", "https://example.test/help")]
+
+
+# -- typing cut short -------------------------------------------------------------------------------------------------
+
+def typing(rig, monkeypatch, react):  # noqa: F811
+    """The real text sender over an invented keyboard. ``react(typed)`` runs as each batch arrives."""
+    from jarvis.platform.windows import pointer_input
+    typed = []
+
+    def send(events):
+        typed.extend(chr(e.union.ki.wScan) for e in events if e.union.ki.dwFlags == 4)
+        react("".join(typed))
+        return len(events)
+    monkeypatch.setattr(pointer_input, "_backend", NS(send=send))
+    rig.hands.type_text, rig.hands.pattern = pointer_input.type_text, "unsupported"
+    return typed
+
+
+def titled(caption, field="Title", ident=(4, 2), rect=(10, 10, 60, 30)):
+    return hit(replace(element("edit", field), runtime_id=ident, rect=rect), element("window", caption))
+
+
+@pytest.mark.parametrize("words", ["Jarvis", "abcdefghijklmnopqrstuvwxyz123"])
+@pytest.mark.parametrize("ident", [(4, 2), ()])
+def test_an_editor_that_marks_itself_unsaved_while_typing_changes_nothing(rig, monkeypatch, words, ident):  # noqa: F811
+    rig.hands.at = rig.hands.focus = titled("Untitled", ident=ident)
+    typed = typing(rig, monkeypatch, lambda _: setattr(rig.hands, "focus", titled("*Untitled", ident=ident)))
+    rig.planner.steps = [act(Act("type", text=words)), Step("done", "Typed.")]
+    rig.service.instruct("type these characters")
+    wait(lambda: rig.said)
+    assert "".join(typed) == words and rig.said == ["Typed."]
+    done = rig.planner.asked[-1].history
+    assert done[0].endswith(": typed") and not any("not done" in line for line in done)
+
+
+def test_a_field_that_grows_and_renames_itself_is_still_the_same_field(rig, monkeypatch):  # noqa: F811
+    rig.hands.at = rig.hands.focus = titled("Mail")
+    typed = typing(rig, monkeypatch, lambda now: setattr(rig.hands, "focus", titled("Mail", now, rect=(10, 10, 60, 90))))
+    rig.planner.steps = [act(Act("type", text="a" * 60)), Step("done", "Typed.")]
+    rig.service.instruct("type that")
+    wait(lambda: rig.said)
+    assert len(typed) == 60 and rig.said == ["Typed."]
+
+
+@pytest.mark.parametrize("why", ["other field", "other window", "stop", "user"])
+def test_typing_cut_short_is_uncertain_and_never_tried_again(rig, monkeypatch, why):  # noqa: F811
+    from jarvis.llm.errors import RequestCancelled
+    from jarvis.tools.types import OUTCOME_UNKNOWN_REPLY
+
+    def cut(_):
+        if why == "other field":
+            rig.hands.focus = titled("Untitled", "Recipient", (4, 3))
+        elif why == "other window":
+            rig.hands.focus = replace(titled("Untitled"), hwnd=99)
+        elif why == "stop":
+            rig.service.handle_request({"type": "stop"})
+        else:
+            rig.hands.on_user()
+    rig.hands.at = rig.hands.focus = titled("Untitled")
+    typed = typing(rig, monkeypatch, cut)
+    rig.planner.steps = [act(Act("type", text="a" * 60))] * 3
+    try:
+        words = rig.service.instruct("type that")
+    except RequestCancelled:
+        words = None
+    if why != "stop":
+        wait(lambda: rig.said or words)
+        assert OUTCOME_UNKNOWN_REPLY in [words, *rig.said]
+    assert len(typed) == 24 and len(rig.planner.asked) == 1
+
+
+def test_a_field_that_moves_on_after_the_last_character_was_filled_in(rig, monkeypatch):  # noqa: F811
+    rig.hands.at = rig.hands.focus = titled("Code")
+    typed = typing(rig, monkeypatch, lambda _: setattr(rig.hands, "focus", titled("Code", "Next", (4, 9))))
+    rig.planner.steps = [act(Act("type", text="4")), Step("done", "Typed.")]
+    rig.service.instruct("type four")
+    wait(lambda: rig.said)
+    assert typed == ["4"] and rig.said == ["Typed."]

@@ -16,6 +16,7 @@ import unicodedata
 
 from ...debug import debug_log
 from . import displays, input_control
+from ._bounded import ActionOutcomeUnknown
 from .input_control import _Input, _InputUnion, _KeyboardInput, _MouseInput
 
 INPUT_MARK = 0x4A525653
@@ -196,14 +197,13 @@ def scroll(x, y, notches_down=0, notches_right=0, *, stop=None):
 
 
 def type_text(text, stop=None, chunk=24) -> int:
+    """Type in batches, asking ``stop`` before each. Returns how many characters went. Once some have, whatever
+    ``stop`` or Windows raises is an ``ActionOutcomeUnknown``."""
     if chunk < 1:
         raise ValueError('Chunk size must be positive.')
     chars = (ch for ch in text if ch in '\n\t' or unicodedata.category(ch) not in ('Cc', 'Cs'))
     sent = 0
-    while stop is None or not stop.is_set():
-        part = list(islice(chars, chunk))
-        if not part:
-            break
+    while part := list(islice(chars, chunk)):
         events = []
         for ch in part:
             if ch in '\n\t':
@@ -214,8 +214,13 @@ def type_text(text, stop=None, chunk=24) -> int:
                 for index in range(0, len(data), 2):
                     unit = int.from_bytes(data[index:index + 2], 'little')
                     events.extend((_key(0, unit, 4), _key(0, unit, 6)))
-        if not _balanced(events, stop):
-            break
+        try:
+            if stop is not None and stop.is_set() or not _balanced(events, stop):
+                break
+        except Exception as exc:
+            if sent:
+                raise ActionOutcomeUnknown('Typing was interrupted.') from exc
+            raise
         sent += len(part)
     return sent
 
