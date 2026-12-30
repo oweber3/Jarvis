@@ -564,7 +564,8 @@ class PersonalityPage(_OptionalPage):
         return values
 
     def _sample_line(self):
-        name = self.wizard().name_page.saved_name if self.wizard() is not None else ""
+        name_page = getattr(self.wizard(), "name_page", None)
+        name = name_page.saved_name if name_page is not None else ""
         plain, named = self._SAMPLES[self._selected_style()]
         return named.format(name=name) if name else plain
 
