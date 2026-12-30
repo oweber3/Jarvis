@@ -167,7 +167,7 @@ def test_live_move_never_replays_when_ids_change(desktop):
     voice = d.rig.service.speech()
     voice.submit("move Mistral to the other monitor", "en")
     assert voice.idle.wait(2)
-    assert d.actions == [("place", 8, "display2", None)]
+    assert not d.actions
     d.windows.insert(1, wm.Window(9, "monitor", "other", 91))
     voice.submit("move Mistral to the other monitor please", "en", final=True)
     assert voice.idle.wait(2)

@@ -43,6 +43,8 @@ def answer(listener, live, query, onset, echo_possible, speaker_accepted):
     status = match_voice_response(query, language, autopilot=True)
     if status == VoiceResponseStatus.UNRELATED:
         return False
+    if live is not None:
+        live.settled.set()  # an answer takes nothing back, so what it allows need not wait for it
     pending = loop.asking(question) if question else None
     if pending is None:
         if not echo_possible:

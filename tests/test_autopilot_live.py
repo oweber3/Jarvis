@@ -58,7 +58,133 @@ def test_new_words_arriving_during_a_decision_keep_progress_and_prevent_replay(r
     release.set()
     wait(lambda: rig.said)
     assert len(rig.hands.done) == 1
-    assert rig.planner.asked[-1].history and "happened" in rig.planner.asked[-1].instruction
+    assert "happened" in rig.planner.asked[-1].instruction
+
+
+@pytest.mark.parametrize("decided", ["before", "after"])
+def test_a_correction_in_the_same_breath_never_clicks(rig, decided):
+    """Whether the decision on "click save" comes back before or after the words that take it back."""
+    started, release = threading.Event(), threading.Event()
+
+    def first():
+        started.set()
+        assert release.wait(2)
+        return act(last=True, say="Saved.")
+
+    rig.planner.steps = [first, Step("say", "OK, I left it.")]
+    voice = rig.service.speech()
+    voice.submit("click save", "en")
+    assert started.wait(1)
+    if decided == "before":
+        release.set()
+        assert voice.idle.wait(2)
+    voice.submit("click save, no wait, don't", "en", final=True)
+    release.set()
+    wait(lambda: rig.said)
+    assert voice.idle.wait(2)
+    assert not rig.hands.done and rig.said == ["OK, I left it."]
+
+
+def test_a_correction_as_a_new_sentence_holds_an_action_that_is_about_to_happen(rig):
+    started, release = threading.Event(), threading.Event()
+
+    def first():
+        started.set()
+        assert release.wait(2)
+        return act(last=True, say="Saved.")
+
+    rig.planner.steps = [first, Step("say", "OK, I left it.")]
+    voice = rig.service.speech()
+    voice.submit("click save", "en", final=True)
+    assert started.wait(1)
+    correction = rig.service.speech()  # the user has started to speak, nothing is transcribed yet
+    release.set()
+    time.sleep(.1)
+    assert not rig.hands.done
+    correction.submit("no wait, don't", "en", final=True)
+    wait(lambda: rig.said)
+    assert not rig.hands.done and rig.said == ["OK, I left it."]
+
+
+def test_noise_without_words_delays_an_action_only_briefly(rig, monkeypatch):
+    from jarvis.autopilot import session
+
+    monkeypatch.setattr(session, "HEAR_OUT_SEC", .05)
+    rig.service.speech()
+    rig.planner.steps = [act(last=True, say="Saved.")]
+    rig.service.instruct("save it")
+    assert rig.hands.done == [("click", "Save")]
+
+
+def test_growing_sentences_launch_nothing_twice(rig):
+    from jarvis.autopilot.control import Act
+
+    rig.planner.steps = [act(Act("app", text="Notepad")), act(Act("app", text="Notepad")), Step("done", "Open.")]
+    voice = rig.service.speech()
+    voice.submit("open Notepad", "en")
+    assert voice.idle.wait(2)
+    voice.submit("open Notepad and Calculator", "en")
+    assert voice.idle.wait(2)
+    assert not rig.opened
+    voice.submit("open Notepad and Calculator", "en", final=True)
+    wait(lambda: rig.said)
+    assert rig.opened == [("appControl", "Notepad")]
+
+
+def test_the_decision_made_while_speaking_is_used_when_the_words_did_not_change(rig):
+    rig.planner.steps = [act(last=True, say="Saved.")]
+    voice = rig.service.speech()
+    voice.submit("Click save", "en")
+    assert voice.idle.wait(2) and not rig.hands.done
+    voice.submit("Click save.", "en", final=True)
+    wait(lambda: rig.said)
+    assert rig.hands.done == [("click", "Save")] and len(rig.planner.asked) == 1
+
+
+@pytest.mark.parametrize("final", ["empty", "error", "repetitive", "backlog", "short"])
+def test_nothing_happens_when_the_full_reading_fails(microphone, rig, final):
+    import queue
+
+    started, release = threading.Event(), threading.Event()
+
+    def first():
+        started.set()
+        assert release.wait(3)
+        return act(last=True, say="Saved.")
+
+    rig.planner.steps = [first]
+    reading(microphone, "click save")
+    feed(microphone, 49)
+    assert started.wait(2)
+    voice = microphone._rolling.voice
+    if final == "backlog":
+        microphone._transcription_jobs_q = queue.Queue(maxsize=1)
+        microphone._transcription_jobs_q.put(None)
+    if final == "short":
+        microphone.cfg.whisper_min_audio_duration = 60
+    microphone._finalize_utterance()
+    if final in ("empty", "repetitive"):
+        deliver(microphone, "" if final == "empty" else "save " * 40)
+    if final == "error":
+        def broken(*_args, **_kwargs):
+            raise RuntimeError
+        microphone._transcribe_audio = broken
+        microphone._transcribe_job(microphone._transcription_jobs_q.get(timeout=1))
+        microphone._transcription_jobs_q.task_done()
+        microphone._handle_transcription_result(microphone._transcription_results_q.get(timeout=1))
+    release.set()
+    assert voice.idle.wait(2)
+    assert not rig.hands.done and voice.is_set()
+
+
+def test_a_mark_from_words_that_never_became_a_sentence_goes_away(guide):
+    guide.service.start()
+    guide.planner.steps = [show()]
+    voice = guide.service.speech()
+    voice.submit("show save", "en")
+    assert voice.idle.wait(2) and guide.overlay.marks
+    voice.close()
+    assert not guide.overlay.marks and not guide.said
 
 
 @pytest.mark.parametrize("name", ["Send", "Uninstall"])
@@ -74,21 +200,6 @@ def test_only_the_full_sentence_can_ask_about_an_action(rig, name):
         voice.submit("Click Send", "en", final=True)
         wait(lambda: get_confirmation_store().has_pending_voice())
         assert not rig.hands.done
-
-
-def test_a_safe_catalogue_launch_can_start_while_the_sentence_grows(rig):
-    from jarvis.autopilot.control import Act
-
-    launch = act(Act("app", text="Notepad"))
-    rig.planner.steps = [launch, Step("done", "Open.")]
-    voice = rig.service.speech()
-    voice.submit("Open the editor", "en")
-    assert voice.idle.wait(2)
-    assert rig.opened and not get_confirmation_store().has_pending()
-    voice.submit("Open Notepad and start a shopping list", "en", final=True)
-    wait(lambda: rig.said)
-    assert rig.opened == [("appControl", "Notepad")]
-    assert "shopping list" in rig.planner.asked[-1].instruction
 
 
 def test_new_speech_interrupts_a_decision_and_old_audio_cannot_cross_sessions(rig):
@@ -149,11 +260,11 @@ def deliver(listener, text):
 
 
 def test_continuous_noise_and_no_wake_word(microphone, rig, capsys):
-    rig.planner.steps = [act(last=True, say="Saved."), Step("done", "Saved.")]
+    rig.planner.steps = [act(last=True, say="Saved.")]
     reading(microphone, "Click save privately")
     feed(microphone, 52)
-    wait(lambda: rig.hands.done)
-    assert microphone.is_speech_active
+    wait(lambda: rig.planner.asked)
+    assert microphone.is_speech_active and not rig.hands.done
     assert any("privately" in e.get("detail", "") for e in rig.overlay.events)
     feed(microphone, 40)
     deliver(microphone, "Click save privately")
@@ -375,14 +486,11 @@ def test_a_cut_off_answer_never_confirms(microphone, rig):
     assert not rig.hands.done and get_confirmation_store().has_pending_voice()
 
 
-def test_a_changed_state_or_listing_id_does_not_repeat_a_click(rig):
-    from dataclasses import replace
-    action = click()
-    updated = replace(action, target=replace(action.target, id="e3", state="on"))
-    rig.planner.steps = [act(action), act(updated)]
+def test_a_longer_sentence_clicks_once(rig):
+    rig.planner.steps = [act(), act(last=True, say="Saved.")]
     voice = rig.service.speech()
     voice.submit("Click Save", "en")
-    wait(lambda: rig.hands.done)
+    assert voice.idle.wait(2)
     voice.submit("Click Save and check that it worked", "en", final=True)
     wait(lambda: voice.idle.is_set())
     assert len(rig.hands.done) == 1

@@ -98,11 +98,10 @@ def measure(model, source, first, second, delay, noise):
         if not actions:
             print(f"⚠️ No action within five seconds of the last word ({delay:.2f} s planner)")
             return False
-        latency = actions[0] - start - len(prefix) / RATE
-        remaining = start + len(speech) / RATE - actions[0]
-        print(f"⏱️ CPU int8, {delay:.2f} s planner, {latency * 1000:.0f} ms after first instruction,"
-              f" {remaining * 1000:.0f} ms before speech ended, {len(actions)} action(s)")
-        return len(actions) == 1 and remaining > 0 and latency < 2.1
+        latency = actions[0] - start - len(speech) / RATE
+        print(f"⏱️ CPU int8, {delay:.2f} s planner, {latency * 1000:.0f} ms after the last word,"
+              f" {len(actions)} action(s)")
+        return len(actions) == 1 and 0 < latency < 3.5
     finally:
         listener.stop()
         listener._finish_transcription_worker()

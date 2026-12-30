@@ -2840,6 +2840,8 @@ class VoiceListener(threading.Thread):
             except Exception as exc:
                 # One bad job costs that utterance, never the worker: later speech is still transcribed.
                 debug_log(f"transcription job failed ({type(exc).__name__}); worker continues", "voice")
+                if job.live is not None:
+                    job.live.close()
             finally:
                 # A job stays pending until its result is queued for the listener.
                 self._transcription_jobs_q.task_done()
@@ -3049,6 +3051,8 @@ class VoiceListener(threading.Thread):
         except Exception as exc:
             self._transcript_failed(exc)
         finally:
+            if getattr(result, "live", None) is not None:
+                result.live.close()
             if self._judging is None:
                 self._resolve_barge_in()
 
@@ -4305,12 +4309,14 @@ class VoiceListener(threading.Thread):
         return True
 
     def _finalize_utterance(self, end_time: Optional[float] = None) -> None:
-        """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
         rolling, self._rolling = self._rolling, None
+        if not self._queue_utterance(rolling, end_time) and rolling:
+            rolling.voice.close()
+
+    def _queue_utterance(self, rolling, end_time: Optional[float]) -> Optional[bool]:
+        """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
         playback, self._playback = self._playback, None
         if self._mixed_playback or self._capture_owner is not self._current_owner():
-            if rolling:
-                rolling.voice.cancel.set()
             self._clear_audio_buffers(drain=False)
             return
         self._stability = None
@@ -4400,6 +4406,7 @@ class VoiceListener(threading.Thread):
         )
         try:
             self._transcription_jobs_q.put_nowait(job)
+            return True
         except queue.Full:
             debug_log("transcription backlog full; utterance discarded", "voice")
             print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)

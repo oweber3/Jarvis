@@ -8,20 +8,23 @@ from jarvis.autopilot.session import _Task
 
 
 @pytest.mark.eval
-def test_wait_for_missing_words_and_start_a_complete_instruction():
+def test_wait_for_missing_words_and_decide_for_the_whole_instruction():
     planner = Planner()
     with timed_brain(planner.system("control")) as brain:
         def decide(words):
-            task = _Task(words, "en", partial=True)
+            task = _Task(words, "en", partial=True, control=True)
             return planner.act(brain, task.request(), SETTINGS)
 
         incomplete = decide("Open the")
-        complete = decide("Open Notepad and")
+        complete = decide("Open Notepad")
         correction = decide("Open Notepad, no, wait")
+        # The decision stands in for the finished sentence, so it cannot stop at the first instruction.
+        both = decide("Open Bluetooth and then open Notepad")
         assert incomplete and incomplete.kind == "say"
         assert complete and complete.kind == "act" and complete.actions[0].kind == "app"
         assert complete.actions[0].text.casefold() == "notepad"
         assert correction and correction.kind == "say"
+        assert both and both.kind == "act" and (len(both.actions) == 2 or not both.last)
 
 
 @pytest.mark.eval

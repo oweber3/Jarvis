@@ -237,6 +237,8 @@ class ControlLoop:
             try:
                 step, seen, looked = self._decide(session, task, work, signal, check)
                 aside = step is not None and step.kind == "other" and not task.partial
+                if task.partial and step is not None and step.kind == "act":
+                    task.voice.prepared = task.instruction, step, seen, looked
             finally:
                 if not aside:
                     self._drop_pending()  # a side question leaves an open question open
@@ -244,17 +246,16 @@ class ControlLoop:
                 with self._lock:
                     self._work.pop(id(task), None)
                 return None
-            words = self._advance(session, task, work, step, seen, looked, signal, check)
+            # Words that may still go on or be taken back are decided, never acted on.
+            words = "" if task.partial else self._advance(session, task, work, step, seen, looked, signal, check)
         except CannotAct as exc:
             words = str(exc)
         with self._lock:
             for key in before:
                 self._work.pop(key, None)  # a side question keeps the request before it; a new request does not
         if task.partial:
-            if words == OUTCOME_UNKNOWN_REPLY:
-                task.voice.uncertain = task.voice.failed = True
             self._rest(session, work)
-            return words or ""
+            return ""
         if words is None:
             self._spawn(session, task, work)
             return ON_IT if task.typed else ""
@@ -313,6 +314,10 @@ class ControlLoop:
                 ) -> Tuple[Optional[Step], Optional[Observation], float]:
         """Look and ask the brain, once more with a picture when it wants one."""
         brain = session.brain
+        ready = task.voice.take(task.instruction) if task.voice and not task.partial else None
+        if ready:
+            debug_log("using the decision made while the user was speaking", "autopilot")
+            return ready
         while True:
             check()
             if task.steps >= int(getattr(self._service._cfg, "autopilot_max_steps", 25)):
@@ -361,19 +366,9 @@ class ControlLoop:
         if step is None:
             return LOST
         if step.kind != "act" or seen is None:
-            if step.kind == "say" and task.voice and not task.partial:
+            if step.kind == "say" and task.voice:
                 work.history.append(f"Jarvis said (context only, never approval): {step.say}")
             return step.say or LOST
-        if task.voice:
-            actions = list(step.actions)
-            actions = [act for act in actions if _spoken_action(act) not in task.voice.done]
-            if not actions:
-                return "" if task.partial else "I have already done that step. What would you like next?"
-            if task.partial:
-                if actions[0].kind == WAIT:
-                    return ""
-                actions = actions[:1]
-            step = replace(step, actions=tuple(actions), last=step.last and len(actions) == len(step.actions))
         before = self._observer.glance(picture=True, cancel=signal)
         if before is None or before.hwnd != seen.hwnd or before.rect != seen.rect:
             task.trace.event("outcome", outcome="changed", reason="window changed")
@@ -461,8 +456,6 @@ class ControlLoop:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
                 if _verified(step, before, after):
-                    if task.partial:
-                        task.voice.shown = task.instruction, step.say
                     return step.say
                 debug_log("checking the outcome of the last action", "autopilot")
             return None
@@ -584,10 +577,6 @@ class ControlLoop:
                     if point in pending.batch_hits and pending.batch_hits[point] != hit:
                         raise Changed()
             pending.task.trace.safety(judgement)
-            if pending.task.partial and judgement.tier != SAFE:
-                debug_log("waiting for the full instruction before asking", "autopilot")
-                judgement = Judgement(DENY, reason="Waiting for the full instruction.", rule="partial")
-                pending.task.trace.safety(judgement)
             if judgement.tier in (CONFIRM, DIALOG) and act.kind not in (APP, SITE, WINDOW):
                 pending.focus = self._executor.hands.focused()
         except (Changed, CannotAct) as exc:
@@ -692,6 +681,7 @@ class ControlLoop:
         if pending.problem is None:
             try:
                 self._wait_for_the_user(session, check)
+                self._service.hear_out(session, task, check)
                 if stop.is_set():
                     raise RequestCancelled()
                 self._service._phase(session, "acting")
@@ -713,14 +703,9 @@ class ControlLoop:
                     # A failed acknowledgement (including partial SendInput) cannot prove no effect.
                     raise ActionOutcomeUnknown() from exc
                 task.trace.event("outcome", outcome="done", method=pending.done)
-                # A revision may cancel the tool return even after Windows accepted the action.
-                if task.partial:
-                    task.voice.done.append(_spoken_action(act))
             except ActionOutcomeUnknown as exc:
                 task.trace.exception(exc.__cause__ or exc)
                 task.trace.unknown()
-                if task.partial:
-                    task.voice.uncertain = task.voice.failed = True
                 # Windows might still act. Never send this back to the planner as a failed attempt.
                 self._forget(pending)
                 with self._lock:

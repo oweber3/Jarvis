@@ -30,6 +30,7 @@ SHOWN_TIMEOUT_SEC = 5.0
 WATCH_SEC = 1.0
 MIN_ADVANCE_SEC = 3.0
 HISTORY_STEPS = 8
+HEAR_OUT_SEC = 1.2           # the longest an action waits for words that have just begun
 BRAIN_TIMEOUT_SEC = 20.0
 
 NO_PLAN = "I could not work out what to show you there. Try asking in another way."
@@ -81,6 +82,7 @@ class _Task:
     typed: bool = False                     # asked in the text chat, which also gets any question
     voice: Any = None
     partial: bool = False
+    control: bool = False
     progress: Progress = field(default_factory=Progress)
     trace: Trace = field(default_factory=Trace)
 
@@ -89,6 +91,11 @@ class _Task:
         if self.voice and self.voice.previous:
             request = ("Previous spoken request for context only: " + self.voice.previous +
                        "\nCurrent instruction (a correction takes precedence): " + request)
+        if self.partial and self.control:
+            return (request + "\n\nLive speech, perhaps not finished. Your answer counts only if no more words follow, "
+                    "so decide for all of these words. If they are incomplete, ambiguous, paused or corrected, answer "
+                    "with kind say and say 'Waiting' to wait. Never guess missing words or type unfinished text. "
+                    "Respect the latest correction.")
         if self.partial:
             return (request + "\n\nLive speech, still speaking. Take only the first clear, complete "
                     "instruction. If incomplete, ambiguous, paused or corrected, answer with kind say and "
@@ -116,6 +123,7 @@ class _Session:
     detail: str = ""
     slow: bool = False
     speech: Any = None
+    hearing: Any = None                     # the newest utterance, from its first sound
     trouble: str = ""                       # the failure last said to live speech, until something works
     generation: int = 0
     utterances: int = 0
@@ -259,7 +267,30 @@ class AutopilotService:
                 return None
             generation = session.generation
             session.utterances += 1
-            return Speech(self, session, lambda: session.generation == generation and valid())
+            session.hearing = Speech(self, session, lambda: session.generation == generation and valid())
+            return session.hearing
+
+    def hear_out(self, session: _Session, task: _Task, check: Callable[[], None]) -> None:
+        """Someone has started to speak since this request. Give their words a moment to take it back before acting."""
+        voice = session.hearing
+        while (voice is not None and voice is not task.voice and not voice.is_set()
+               and time.monotonic() - voice.began < HEAR_OUT_SEC and not voice.settled.wait(0.02)):
+            check()
+        check()
+
+    def retire_speech(self, voice: Any) -> None:
+        """An utterance ended without a finished instruction: its mark goes, and nothing decided for it counts."""
+        session = voice.session
+        with self._lock:
+            task = session.task
+            mine = session is self._session and task is not None and task.voice is voice
+        if mine and voice.shown:
+            self._set_marks(session, task, ())
+        voice.cancel.set()
+        voice.progress.stop()
+        if mine:
+            debug_log("speech ended without a finished instruction", "autopilot")
+            self._phase(session, "listening", "")
 
     def claim_speech(self, voice):
         with self._lock:
@@ -571,7 +602,7 @@ class AutopilotService:
                 if voice is None or before.voice is not voice:
                     before.progress.stop()
             task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel,
-                         own_words=own_words, voice=voice, partial=partial)
+                         own_words=own_words, voice=voice, partial=partial, control=session.loop is not None)
             task.trace = voice.trace if voice is not None else Trace(session.log)
             if voice is None:
                 task.trace.request(text, typed=typed, control=session.loop is not None)
