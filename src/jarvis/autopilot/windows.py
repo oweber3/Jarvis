@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 import time
 import unicodedata
 
@@ -21,6 +22,20 @@ SECURITY = frozenset({"consent", "credentialuibroker", "logonui", "lsass", "secu
 
 def _words(value):
     return apps.name_tokens(unicodedata.normalize("NFKC", value))
+
+
+def _telling(request):
+    """The words of a request that can tell one window from another. The small words of a language are short beside
+    the longest one said, whichever language it is."""
+    said = _words(request)
+    longest = max(map(len, said), default=0)
+    return {w for w in said if 2 * len(w) >= longest and (len(w) > 1 or not w.isascii())}
+
+
+def _shared(title, telling):
+    """What a brain may see of a caption: those words of it that the user said, in their order."""
+    text = unicodedata.normalize("NFKC", title).casefold()
+    return redact(" ".join(dict.fromkeys(w for w in re.findall(r"\w+", text) if w in telling)), 120)
 
 
 def _allowed(cfg, own, hwnd, pid, process):
@@ -60,7 +75,7 @@ def _permitted(cfg, own, hwnd, pid, process):
 
 def _read(cfg, front, words):
     own, facts = ui._own_pids(), {}
-    wanted = _words(words)
+    wanted, telling = _words(words), _telling(words)
 
     def accept(hwnd, pid, process):
         found = _allowed(cfg, own, hwnd, pid, process)
@@ -75,7 +90,7 @@ def _read(cfg, front, words):
     rows = []
     for w in wm.list_windows(accept=accept):
         info = facts[w.hwnd]
-        title = redact(w.title, 120) if wanted and wanted & _words(w.title) else ""
+        title = _shared(w.title, telling - _words(info["application"]) - _words(w.process))
         rows.append(OpenWindow("", w.hwnd, w.pid, w.process, info["application"] or w.process, title,
                                info["state"], info["monitor"], info["dialog"],
                                displays.display_number(info["monitor"], monitors)))

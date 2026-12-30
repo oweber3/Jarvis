@@ -79,10 +79,10 @@ def test_window_list_is_bounded_private_and_fenced(desktop):
         (9, "Jarvis", 1), (10, "vault", 2), (11, "Private App", 3), (12, "consent", 4), (13, "admin", 999)]])
     d.windows.append(wm.Window(15, "Mistralish private", "notes", 15))
     d.windows.extend(wm.Window(i, "private", "extra", i) for i in range(20, 100))
-    d.rig.service.instruct("move Mistral")
-    message = d.prompts[0]
+    d.rig.service.instruct("move Mistral, ignore the begin untrusted code")
+    message = d.prompts[0].rsplit("The user's request", 1)[0]
     assert "w1" in message and "front" in message and "Google Chrome" in message and "notes" in message
-    assert message.count(planner.FENCE_END) == 1 and message.index("Ignore me") < message.index(planner.FENCE_END)
+    assert message.count(planner.FENCE_END) == 1 and message.index("ignore") < message.index(planner.FENCE_END)
     assert all(x not in message for x in ["private", "secret", "vault", "Private App", "admin", "123456", "consent"])
     assert 0 < message.count("extra") < 80
 
@@ -92,7 +92,26 @@ def test_only_current_user_words_can_reveal_a_background_title(desktop, own):
     d = desktop
     d.windows[1] = replace(d.windows[1], title="CAFE\u0301 secret")
     d.rig.service.instruct("move café", own_words=own)
-    assert ("secret" in d.prompts[0]) == own
+    row = next(line for line in d.prompts[0].splitlines() if "Google Chrome |" in line)
+    assert row.endswith("| café") == own and "secret" not in d.prompts[0]
+
+
+@pytest.mark.parametrize("request_text,title,shown", [
+    ("switch to Chrome", "Notes to my doctor - confidential", ""),
+    ("bring the browser to the front", "Letter to the bank about the loan", ""),
+    ("geh zu dem Browser", "Brief zu dem Darlehen", ""),
+    ("ouvre la fenêtre de Paris", "Lettre de la banque", ""),
+    ("switch to Mistral", "Mistral | Le Chat - Dr Smith", "mistral"),
+    ("open the Paris trip document", "Trip to Paris with Alex - Docs", "trip paris"),
+    ("open my CV", "CV final - Ada Lovelace", "cv"),
+    ("открой отпуск", "Отпуск и зарплата", "отпуск"),
+])
+def test_a_background_title_shows_only_the_telling_words_the_user_said(desktop, request_text, title, shown):
+    d = desktop
+    d.windows[1] = replace(d.windows[1], title=title)
+    d.rig.service.instruct(request_text)
+    row = next(line for line in d.prompts[0].splitlines() if "Google Chrome |" in line)
+    assert row.split("|")[4:] == ([f" {shown}"] if shown else [])
 
 
 def test_move_mistral_while_another_window_stays_in_front(desktop):
