@@ -19,10 +19,11 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QLabel, QLineEdit, QSpinBox, QDoubleSpinBox, QCheckBox,
     QComboBox, QScrollArea, QGroupBox, QFormLayout, QGridLayout, QPushButton,
-    QMessageBox, QSizePolicy, QListWidget, QListWidgetItem,
+    QMessageBox, QSizePolicy, QListView, QListWidget, QListWidgetItem,
     QStackedWidget, QInputDialog, QFrame, QPlainTextEdit,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
-from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QRectF
+from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QRect, QRectF
 from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
 
 from jarvis import api_connection, credentials
@@ -1299,6 +1300,39 @@ def needs_restart(key):
     return True
 
 
+class _WrappedItemDelegate(QStyledItemDelegate):
+    """Wrap list item text inside the stylesheet-padded text rectangle."""
+
+    def sizeHint(self, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = self.parent()
+        if widget is None:
+            return super().sizeHint(option, index)
+        style = widget.style()
+        view_w = widget.viewport().width() if widget.viewport().width() > 0 else opt.rect.width()
+        if view_w <= 0:
+            return super().sizeHint(option, index)
+        probe = QStyleOptionViewItem(opt)
+        probe.rect = QRect(0, 0, view_w, 1000)
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, probe, widget)
+        inset_w = max(0, probe.rect.width() - text_rect.width())
+        inset_h = max(0, probe.rect.height() - text_rect.height())
+        h_margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, probe, widget) + 1
+        avail_text_w = max(1, view_w - inset_w - 2 * h_margin)
+        wrapped = opt.fontMetrics.boundingRect(
+            0, 0, avail_text_w, 10000, Qt.TextFlag.TextWordWrap, opt.text
+        )
+        content_w = wrapped.width() + 2 * h_margin
+        content_h = max(opt.fontMetrics.height(), wrapped.height())
+        base_h = style.sizeFromContents(
+            QStyle.ContentsType.CT_ItemViewItem, opt, QSize(content_w, content_h), widget
+        ).height()
+        # QStyleSheetStyle sizes CT_ItemViewItem from a single line, so keep height for wrapped lines.
+        line_gap = max(0, base_h - opt.fontMetrics.height() - inset_h)
+        return QSize(view_w, max(base_h, content_h + inset_h + line_gap))
+
+
 class SettingsWindow(QDialog):
     """One scroll area per page. Each edit commits only its own values."""
     setting_changed = pyqtSignal(dict)
@@ -1386,6 +1420,8 @@ class SettingsWindow(QDialog):
         self.results.setObjectName("searchResults")
         self.results.setAccessibleName("Matching settings")
         self.results.setWordWrap(True)
+        self.results.setResizeMode(QListView.ResizeMode.Adjust)
+        self.results.setItemDelegate(_WrappedItemDelegate(self.results))
         self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.results.hide()
         nav.addWidget(self.results)
@@ -1394,6 +1430,9 @@ class SettingsWindow(QDialog):
         self.results.itemClicked.connect(self._open_result)
         self.results.itemActivated.connect(self._open_result)
         layout.addWidget(sidebar)
+        # Polish both lists before adding or selecting items so cached row positions match the stylesheet.
+        self._sidebar.ensurePolished()
+        self.results.ensurePolished()
         main = QVBoxLayout()
         main.setSpacing(0)
         self._pages = QStackedWidget()
@@ -1409,8 +1448,9 @@ class SettingsWindow(QDialog):
         self._sidebar.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._sidebar.setCurrentRow(0)
         main.addWidget(self._pages, 1)
+        main.addWidget(divider())
         bar = QHBoxLayout()
-        bar.setContentsMargins(24, 8, 24, 12)
+        bar.setContentsMargins(26, 10, 26, 12)
         self.save_status = self._hint("")
         bar.addWidget(self.save_status, 1)
         self.restart = QPushButton("Restart Jarvis")
@@ -1468,14 +1508,19 @@ class SettingsWindow(QDialog):
                 line.addWidget(self.use_provider)
                 layout.addWidget(box)
             if extra:
+                more_wrap = QWidget()
+                more_layout = QVBoxLayout(more_wrap)
+                more_layout.setContentsMargins(0, 0, 0, 10)
+                more_layout.setSpacing(0)
                 more = QPushButton("More options")
                 more.setAccessibleName(f"More options for {section}")
                 more.setObjectName("disclosure")
                 more.setCheckable(True)
                 more.toggled.connect(lambda on, b=more: b.setText("Fewer options" if on else "More options"))
                 more.toggled.connect(self._refresh_visibility)
-                layout.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
-                self._groups.append((more, extra))
+                more_layout.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
+                layout.addWidget(more_wrap)
+                self._groups.append((more_wrap, extra))
                 for fm in extra:
                     self._more[fm.key] = more
                     layout.addWidget(self._row(fm))
@@ -2054,6 +2099,27 @@ class SettingsWindow(QDialog):
                 return True
         return super().eventFilter(widget, event)
 
+    def _relayout_lists(self) -> None:
+        for view in self.findChildren(QListWidget):
+            view.ensurePolished()
+            view.doItemsLayout()
+
+    def refresh_appearance(self, _previous=None) -> None:
+        self._relayout_lists()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._relayout_lists()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+            QEvent.Type.DevicePixelRatioChange,
+        ) and hasattr(self, "_sidebar"):
+            self._relayout_lists()
+
     def _search(self, text):
         terms = text.casefold().split()
         self._sidebar.setVisible(not terms)
@@ -2082,6 +2148,8 @@ class SettingsWindow(QDialog):
             item = QListWidgetItem("No matching settings")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             self.results.addItem(item)
+        self.results.ensurePolished()
+        self.results.doItemsLayout()
 
     def _open_result(self, item):
         if not item:

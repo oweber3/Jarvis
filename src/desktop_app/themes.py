@@ -909,11 +909,28 @@ _THEME_TEMPLATE = Template("""
         border-color: $accent_primary;
     }
 
-    QSpinBox::up-button, QDoubleSpinBox::up-button,
-    QSpinBox::down-button, QDoubleSpinBox::down-button {
+    QSpinBox::up-button, QDoubleSpinBox::up-button {
+        subcontrol-origin: border;
+        subcontrol-position: top right;
         background-color: $bg_tertiary;
         border: none;
-        width: 20px;
+        border-left: 1px solid $hairline;
+        border-top-right-radius: 5px;
+        width: 22px;
+        margin-top: 1px;
+        margin-right: 1px;
+    }
+
+    QSpinBox::down-button, QDoubleSpinBox::down-button {
+        subcontrol-origin: border;
+        subcontrol-position: bottom right;
+        background-color: $bg_tertiary;
+        border: none;
+        border-left: 1px solid $hairline;
+        border-bottom-right-radius: 5px;
+        width: 22px;
+        margin-bottom: 1px;
+        margin-right: 1px;
     }
 
     QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
@@ -953,19 +970,28 @@ _THEME_TEMPLATE = Template("""
         border: none;
         padding: 0;
     }
+    QListWidget#nav::item, QListWidget#searchResults::item {
+        padding: 9px 12px;
+        margin: 1px 0;
+        border: 1px solid transparent;
+        border-radius: 6px;
+    }
+    QListWidget#searchResults::item {
+        padding: 8px 12px;
+    }
     QListWidget#nav::item:selected, QListWidget#searchResults::item:selected {
         background: $bg_hover;
         color: $text_primary;
-        border-radius: 6px;
-        border: none;
+        border-color: transparent;
     }
     QLabel#settingName { color: $text_primary; font-weight: 500; }
     QLabel#settingError { color: $error; }
     QPushButton#disclosure {
         color: $text_muted;
-        padding: 3px;
+        padding: 3px 4px 3px 0;
         text-align: left;
         border: 1px solid transparent;
+        border-radius: 4px;
         background: transparent;
         font-weight: 400;
     }
@@ -975,13 +1001,14 @@ _THEME_TEMPLATE = Template("""
     QWidget#settingsPage QSpinBox, QWidget#settingsPage QDoubleSpinBox { min-width: 68px; }
     QWidget#settingsPage QSpinBox#sharingLimit { min-width: 32px; padding: 5px 6px; }
     QComboBox:focus, QPushButton:focus, QPushButton#disclosure:focus, QCheckBox:focus,
-    QRadioButton:focus, QLineEdit:focus, QListWidget:focus::item:selected {
+    QRadioButton:focus, QLineEdit:focus, QListWidget:focus {
         border: 1px solid $focus;
     }
-
-    QListWidget#nav::item {
-        padding: 9px 12px;
-        margin: 1px 0;
+    QListWidget#nav:focus, QListWidget#searchResults:focus {
+        border: none;
+    }
+    QListWidget#nav::item:selected:focus, QListWidget#searchResults::item:selected:focus {
+        border-color: $focus;
     }
 
     /* ---- Dialogs, tooltips and menus ----------------------------------- */
