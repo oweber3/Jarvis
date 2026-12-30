@@ -313,5 +313,9 @@ class FaceWindow(OrbWindow):
         self.orb.set_state_override(state)
 
     def daemon_status(self, status: str):
-        self.set_state_override({"crashed": OrbState.ERROR, "starting": OrbState.STARTING,
-                                 "stopped": OrbState.MUTED}.get(status))
+        if status == "ready":
+            self.orb.listener_ready()
+        else:
+            self.set_state_override({"crashed": OrbState.ERROR, "unavailable": OrbState.ERROR,
+                                     "starting": OrbState.STARTING, "stopping": OrbState.MUTED,
+                                     "stopped": OrbState.MUTED}.get(status))

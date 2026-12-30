@@ -10,6 +10,8 @@ Most users won't need to change anything. Open **Settings…** from the tray men
 
 **Open Logs at Start-up** (`open_logs_on_startup`, **Settings > General**) is off by default. Jarvis keeps the start-up log either way. Open it from **Help > Logs** in the tray or click a Jarvis notification.
 
+**Ready Sound** (`ready_sound_enabled`, **Settings > General**) is on by default. On Windows, Jarvis plays a quiet two-note chime when the microphone and speech recognition are ready, even if the orb is hidden. The switch takes effect immediately and leaves the orb's visual cue unchanged.
+
 <details>
 <summary><strong>LLM Provider (Ollama or OpenAI-compatible)</strong></summary>
 

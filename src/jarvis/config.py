@@ -1555,6 +1555,7 @@ def get_default_config() -> Dict[str, Any]:
         "wake_overlay_enabled": True,
         # Desktop app: open the Logs window when the app launches.
         "open_logs_on_startup": False,
+        "ready_sound_enabled": True,
         "orb_colour": ORB_COLOURS[0],
         # Desktop app: ask GitHub for a newer release at start-up (read by desktop_app.updater). Off: offline first.
         "update_check_on_startup": False,

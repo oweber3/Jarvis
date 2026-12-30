@@ -51,6 +51,8 @@ Click the floating orb to wake Jarvis. Click again to deactivate him, or click d
 
 Choose **Blue** (default), **Grey**, **Violet** or **Emerald** under **Settings > General > Orb colour** (`orb_colour`). The wake screen effect, pointer ring and paired phone follow your choice. The orb respects reduced motion.
 
+The orb pulses while Jarvis starts and brightens once when you can speak. On Windows, a quiet chime also lets you know when Jarvis is ready, even if you hide the orb. Turn it off under **Settings > General > Ready Sound**.
+
 When you wake him, the edges of every screen fill with soft holographic light that breathes with what he is doing (a slow breath while listening, a quicker pulse while thinking, following his voice while speaking) and fades once the conversation ends. It never takes focus, clicks pass straight through it, and screens showing a full-screen game or video are left alone. Turn it off in **Settings → General → Wake Screen Effect**.
 
 <details>

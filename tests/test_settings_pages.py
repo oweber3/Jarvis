@@ -53,7 +53,7 @@ tts_piper_noise_scale tts_piper_noise_w tts_piper_sentence_silence tts_piper_spe
 tts_rate update_check_on_startup vad_aggressiveness vad_enabled voice_collect_seconds voice_device
 voice_link_enabled voice_link_host voice_link_location voice_link_port voice_link_voice
 voice_max_collect_seconds voice_min_energy voice_wake_wait_seconds wake_fuzzy_ratio wake_overlay_enabled
-wake_sound_enabled wake_sound_threshold wake_word open_logs_on_startup orb_colour speak_replies_early web_chat_enabled web_chat_port web_search_enabled
+wake_sound_enabled wake_sound_threshold wake_word open_logs_on_startup ready_sound_enabled orb_colour speak_replies_early web_chat_enabled web_chat_port web_search_enabled
 whisper_backend whisper_compute_type whisper_device whisper_hint_words whisper_hints_enabled
 whisper_language whisper_min_confidence whisper_model whisper_no_speech_threshold
 wikipedia_fallback_enabled windows_fancyzones_enabled windows_tools_enabled
@@ -89,6 +89,16 @@ def test_all_settings_have_one_home_and_the_seven_pages_are_reachable(window):
     for key in ["appearance", "wake_word", "reply_mode", "api_key", "codex_share_email"]:
         assert window._widgets[key].accessibleName()
     assert not any(b.text() == "Save" and b.isVisible() for b in window.findChildren(QPushButton))
+
+
+def test_ready_sound_is_on_by_default_and_saves_without_a_restart(window):
+    window.set_daemon_state("listening")
+    option = window._widgets["ready_sound_enabled"]
+    assert option.isVisible() and option.isChecked()
+    assert "Ready Sound" in option.accessibleName()
+    option.click()
+    assert config.read_config_file()["ready_sound_enabled"] is False
+    assert "No restart" in window.save_status.text()
 
 
 def test_search_opens_collapsed_field_and_focuses_it(window, qapp):

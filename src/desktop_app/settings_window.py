@@ -312,6 +312,9 @@ def _build_field_metadata() -> List[FieldMeta]:
       "Open the Logs window when you launch the desktop app. Off by default. "
       "Jarvis collects start-up logs either way, and Help > Logs opens the window.",
       "general", "bool")
+    f("ready_sound_enabled", "Ready Sound",
+      "Play a quiet chime when Jarvis is ready to listen, even when the orb is hidden.",
+      "general", "bool")
 
     # --- Listening ---
     heading("Microphone")
@@ -1293,7 +1296,7 @@ def _summary(fm):
 def needs_restart(key):
     """The daemon holds startup settings except for the desktop and live controls."""
     if key in LIVE_ASSISTANT_KEYS or key in {"orb_colour", "open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
-               "gesture_snap_pointer_ring", "activity_log_paused", "api_key"}:
+               "ready_sound_enabled", "gesture_snap_pointer_ring", "activity_log_paused", "api_key"}:
         return False
     if key.partition("_")[0] in PROVIDERS and ("_share_" in key or key.endswith("_recent_dialogue_messages")):
         return False

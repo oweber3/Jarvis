@@ -21,10 +21,12 @@ The Qt-free `OrbModel` in `orb_light.py` starts with idle parameters and eases e
 | Speaking | The fastest and brightest response, following the reply |
 | Dictating | Listening with a shallow pulse |
 | Muted | Dim and desaturated, still, on Stop Listening |
-| Error | The connecting pulse in red on a failed start or unexpected daemon exit |
-| Starting up | The connecting pulse in the selected colour |
+| Error | The connecting pulse in red on a failed start, unavailable listener or unexpected exit |
+| Starting up | The connecting pulse in the selected colour until the listener reports readiness |
 
 Entering listening, thinking, speaking or dictating from a resting state gives one soft lift in brightness and glow that clears within 650 ms. It does not repeat between active states. The state and audio channel carry no visual settings.
+
+On the first listener-ready event of a start, the visible face gives one second of extra brightness and glow over idle at the active frame rate. It peaks after about 200 ms and settles to the idle drift. Until the first live state arrives, the ready face treats the start-up asleep value as idle. An active state takes precedence. Reduced motion goes straight to the still state. Hiding cancels the bloom, and showing a hidden face never replays it.
 
 ## Rendering and power
 

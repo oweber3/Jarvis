@@ -171,7 +171,7 @@ class TestFloatingOrb:
         tray.chat_window = None
         tray.face_window = FaceWindow()
         tray.face_window.show()
-        for status, expected in (("crashed", "error"), ("starting", "starting up"), ("running", "offline"),
+        for status, expected in (("crashed", "error"), ("starting", "starting up"), ("running", "starting up"),
                                  ("stopped", "muted")):
             tray._set_chat_daemon_status(status)
             assert expected in tray.face_window.accessibleName().lower()
