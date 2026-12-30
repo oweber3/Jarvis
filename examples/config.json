@@ -344,7 +344,6 @@
   "dictation_filler_removal": false,
   "dictation_thinking_enabled": false,
   "dictation_custom_dictionary": [],
-  "wake_overlay_enabled": true,
   "open_logs_on_startup": false,
   "orb_colour": "blue",
   "update_check_on_startup": false,

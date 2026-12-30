@@ -24,7 +24,7 @@ from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QConicalGradient, QCursor, QGuiApplication, QPainter, QPen, QRadialGradient
 from PyQt6.QtWidgets import QWidget
 
-from desktop_app.orb_widget import (  # the orb's colours keep the ring, the orb and the wake effect one look
+from desktop_app.orb_widget import (  # the orb's colours keep the ring and the orb one look
     OrbState,
     _clamp01,
     _with_alpha,

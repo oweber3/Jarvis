@@ -59,7 +59,7 @@ whisper_backend whisper_compute_type whisper_device whisper_hint_words whisper_h
 whisper_language whisper_min_confidence whisper_model whisper_no_speech_threshold
 wikipedia_fallback_enabled windows_fancyzones_enabled windows_tools_enabled
 """.split()
-RETIRED = {"web_chat_enabled", "calendar_share_with_cloud", "email_share_with_cloud",
+RETIRED = {"wake_overlay_enabled", "web_chat_enabled", "calendar_share_with_cloud", "email_share_with_cloud",
            "document_search_share_with_cloud", "activity_log_share_with_cloud", "smarthome_share_with_cloud"}
 
 
@@ -244,7 +244,7 @@ def test_general_and_orb_menu_share_size_colour_and_pin_without_restart(window, 
         size.setValue(180)
         pin.click()
         colour.setCurrentIndex(colour.findData("emerald"))
-        assert face.width() == 180
+        assert face.orb_size == 180
         assert not face.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
         menu = face.options_menu()
         item = lambda menu, name: next(a for a in menu.actions() if a.text() == name)

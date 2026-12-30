@@ -1,18 +1,19 @@
-"""Translucent, context-independent voice orb and the level source shared by the wake effect."""
+"""Translucent, context-independent voice orb and the level source it follows."""
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 import threading
 import time as _time
 from typing import Optional
 
-from PyQt6.QtCore import QObject, QPoint, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QConicalGradient, QPainter, QPen, QRadialGradient
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from desktop_app.orb_light import (
-    OrbModel, OrbState, PALETTES, _clamp01, palette_for,
+    MAX_SCALE, OrbModel, OrbState, PALETTES, _clamp01, palette_for,
 )
 from desktop_app.orb_renderer import Renderer
 from jarvis import voice_levels
@@ -72,7 +73,7 @@ class SharedVoiceLevel:
 
 
 def shared_voice_level() -> SharedVoiceLevel:
-    """The level source the orb and the wake screen effect read by default."""
+    """The level source the orb reads by default."""
     return SharedVoiceLevel()
 
 
@@ -110,7 +111,7 @@ def orb_colour() -> OrbColour:
 
 
 def state_colours(state: OrbState, colour: str | None = None) -> tuple[str, str]:
-    """Two tones from the same variant for the wake effect and pointer ring."""
+    """Two tones from the same variant for the pointer ring."""
     tones = PALETTES[palette_for(state, colour or orb_colour().name)]
     base, light, shade = (QColor.fromRgbF(*rgb).name() for rgb in tones)
     if state == OrbState.THINKING:
@@ -118,6 +119,16 @@ def state_colours(state: OrbState, colour: str | None = None) -> tuple[str, str]
     if state == OrbState.SPEAKING:
         return light, base
     return base, light
+
+
+# The floating orb's own light, as shares of the resting box's side.
+_LIGHT_RADIUS = 0.455      # the circle and the glow that shows: what must stay inside the widget
+_CIRCLE_RADIUS = 0.41      # where the wake ring leaves the light
+_RING_REACH = 0.74         # as far as the ring travels when there is room
+_ARC_RADIUS = 0.465        # the thinking arc, just clear of the circle
+_ARC_WIDTH = 0.036
+_ARC_SPAN_DEG = 250
+_ARC_TURN_S = 1.3
 
 
 def prefers_reduced_motion() -> bool:
@@ -147,6 +158,7 @@ class OrbWidget(QWidget):
     dropped = pyqtSignal()
     state_changed = pyqtSignal(str)
     ACTIVE_INTERVAL_MS = 33
+    POP_INTERVAL_MS = 16      # the wake swell and ring are quick, so they get twice the frames
     RESTING_INTERVAL_MS = 125
     STATE_POLL_S = 0.1
 
@@ -168,6 +180,12 @@ class OrbWidget(QWidget):
         self._still = bool(reduced_motion)
         self._press = None
         self._dragging = False
+        # A host that leaves room round the light turns this on: it then grows while listening, sends out
+        # one ring on a wake and shows an arc while thinking.
+        self.swells = False
+        self._box: Optional[QRect] = None
+        self._ring_drawn = False
+        self.drag_origin = lambda: self.window().pos()
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._on_timer)
@@ -194,6 +212,28 @@ class OrbWidget(QWidget):
         self._awaiting_idle = True
         self.model.listener_ready(still=self._still or not self.isVisible())
         self._state_event()
+
+    def set_box(self, box: Optional[QRect]) -> None:
+        """Where in the widget the resting light sits; ``None`` centres it and fills the widget."""
+        self._box = box
+        self.update()
+
+    def box_rect(self) -> QRectF:
+        if self._box is not None:
+            return QRectF(self._box)
+        side = min(self.width(), self.height())
+        return QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side)
+
+    def _room(self) -> float:
+        """How far light can reach from its centre in every direction before the widget ends."""
+        centre = self.box_rect().center()
+        return min(centre.x(), centre.y(), self.width() - centre.x(), self.height() - centre.y())
+
+    def _light_scale(self) -> float:
+        side = self.box_rect().width()
+        if not self.swells or side < 1:
+            return 1.0
+        return min(self.model.scale, max(1.0, self._room() / (_LIGHT_RADIUS * side)))
 
     def is_animating(self) -> bool:
         return self._timer.isActive()
@@ -241,12 +281,28 @@ class OrbWidget(QWidget):
         if self._still or state in (OrbState.OFFLINE, OrbState.MUTED):
             self._timer.stop()
         elif self.isVisible():
-            resting = state == OrbState.IDLE and not self.model.blooming
-            interval = self.RESTING_INTERVAL_MS if resting else self.ACTIVE_INTERVAL_MS
+            model = self.model
+            if self.swells and model.popping:
+                interval = self.POP_INTERVAL_MS
+            elif state == OrbState.IDLE and not model.blooming and not (self.swells and model.settling):
+                interval = self.RESTING_INTERVAL_MS
+            else:
+                interval = self.ACTIVE_INTERVAL_MS
             if not self._timer.isActive() or interval != self._timer.interval():
                 self._last_tick = _time.monotonic()
                 self._timer.start(interval)
-        self.update()
+        self._repaint()
+
+    def _repaint(self) -> None:
+        """Only the light's surroundings, unless a ring is on screen or has just left it."""
+        ring = self.swells and self.model.ring is not None
+        if ring or self._ring_drawn:
+            self.update()
+        else:
+            box = self.box_rect()
+            margin = box.width() * 0.1
+            self.update(box.adjusted(-margin, -margin, margin, margin).toAlignedRect())
+        self._ring_drawn = ring
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -257,6 +313,7 @@ class OrbWidget(QWidget):
         self._timer.stop()
         if self.model.blooming:
             self.model.step(0, OrbState.IDLE, None, still=True)
+        self.model.end_pop()        # a wake is never replayed to someone who did not see it happen
         self._press = None
         self.renderer.close()
         super().hideEvent(event)
@@ -268,14 +325,15 @@ class OrbWidget(QWidget):
         self.tick(dt)
 
     def _hit(self, event):
-        delta = event.position() - QRectF(self.rect()).center()
-        radius = 0.465 * min(self.width(), self.height())
+        box = self.box_rect()
+        delta = event.position() - box.center()
+        radius = 0.465 * box.width() * self._light_scale()
         return delta.x()**2 + delta.y()**2 <= radius**2
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._hit(event):
             self._press = event.globalPosition().toPoint()
-            self._origin = self.window().pos()
+            self._origin = self.drag_origin()
             self._dragging = False
             event.accept()
         else:
@@ -301,13 +359,63 @@ class OrbWidget(QWidget):
                 self.clicked.emit()
 
     def paintEvent(self, event):
-        side = min(self.width(), self.height())
+        box = self.box_rect()
+        side = box.width()
         if side < 1:
             return
-        size = max(1, round(side * self.devicePixelRatioF()))
+        scale = self._light_scale()
+        # A grown light is rendered at one larger size and scaled down, not reallocated every frame.
+        detail = 1.0 if scale == 1.0 else MAX_SCALE
+        size = max(1, round(side * detail * self.devicePixelRatioF()))
         colour = palette_for(self.orb_state, orb_colour().name)
         image = self.renderer.draw(self.model.frame(), size, colour)
+        target = QRectF(0, 0, side * scale, side * scale)
+        target.moveCenter(box.center())
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawImage(QRectF((self.width()-side)/2, (self.height()-side)/2, side, side), image)
+        painter.drawImage(target, image)
+        if self.swells:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            tone = QColor.fromRgbF(*PALETTES[colour][0])
+            self._paint_arc(painter, side, scale, tone)
+            self._paint_ring(painter, side, scale, tone)
         painter.end()
+
+    def _paint_arc(self, painter: QPainter, side: float, scale: float, tone: QColor) -> None:
+        """A turning, fading arc: thinking is plain even in a still picture."""
+        strength = self.model.arc
+        if strength <= 0.0:
+            return
+        width = max(2.0, side * _ARC_WIDTH)
+        radius = min(side * _ARC_RADIUS * scale, self._room() - width / 2)
+        centre = self.box_rect().center()
+        head = 90 - 360 * (self.model.time / _ARC_TURN_S % 1)      # clockwise from the top
+        lead = 360 * width / (2 * math.pi * radius)                # the round cap ahead of the head
+        fade = QConicalGradient(centre, head - lead)
+        for at, alpha in ((0.0, 1.0), (lead / 360, 1.0), ((lead + _ARC_SPAN_DEG) / 360, 0.0), (1.0, 0.0)):
+            fade.setColorAt(at, _with_alpha(tone, alpha * strength))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(fade, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        rect = QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius)
+        painter.drawArc(rect, round(head * 16), _ARC_SPAN_DEG * 16)
+
+    def _paint_ring(self, painter: QPainter, side: float, scale: float, tone: QColor) -> None:
+        """The wake's one ring of light, leaving the orb and fading. It never reaches the widget's edge."""
+        progress = self.model.ring
+        if progress is None:
+            return
+        half = side * (0.065 - 0.025 * progress)
+        start = side * _CIRCLE_RADIUS * scale
+        end = min(side * _RING_REACH, self._room() - half - 1)
+        if end - start < side * 0.02:
+            return
+        radius = start + (end - start) * (1 - (1 - progress) ** 2.2)
+        alpha = (1 - progress) ** 0.9
+        outer = radius + half
+        light = QRadialGradient(self.box_rect().center(), outer)
+        for at, share in ((0.0, 0.0), ((radius - half) / outer, 0.0), ((radius - half / 4) / outer, 1.0),
+                          ((radius + half / 4) / outer, 1.0), (1.0, 0.0)):
+            light.setColorAt(at, _with_alpha(tone, alpha * share))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(light)
+        painter.drawEllipse(self.box_rect().center(), outer, outer)

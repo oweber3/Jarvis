@@ -60,7 +60,6 @@ from desktop_app.orb_widget import (
     state_colours,
 )
 from desktop_app.themes import ORB_PALETTE, PALETTES
-from desktop_app.wake_overlay import edge_strips
 from jarvis.autopilot import protocol
 from jarvis.debug import debug_log
 
@@ -936,6 +935,17 @@ def edge_glow(screen_w: int, screen_h: int, strip: Rect, colour: str, scale: flo
     image = QImage(pixels.data, width, height, 4 * width, QImage.Format.Format_RGBA8888).copy()
     image.setDevicePixelRatio(scale)
     return image
+
+
+def edge_strips(width: int, height: int, thickness: int) -> List[Rect]:
+    """The four non-overlapping edge bands ``(x, y, w, h)``: top and bottom full width, sides between."""
+    t = thickness
+    return [
+        (0, 0, width, t),
+        (0, height - t, width, t),
+        (0, t, t, height - 2 * t),
+        (width - t, t, t, height - 2 * t),
+    ]
 
 
 class _BorderWindow(QWidget):

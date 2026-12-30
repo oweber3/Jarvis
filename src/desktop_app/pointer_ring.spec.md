@@ -1,6 +1,6 @@
 # Pointer Ring Specification
 
-While gesture snapping is on (`jarvis/gestures/gestures.spec.md`, Gesture snapping), a small glowing ring surrounds the mouse pointer in the orb's holographic colours, so the pointer is easy to follow while the hand drives it. It is a companion of the orb (`orb_widget.spec.md`) and the wake screen effect (`wake_overlay.spec.md`) and shares their look.
+While gesture snapping is on (`jarvis/gestures/gestures.spec.md`, Gesture snapping), a small glowing ring surrounds the mouse pointer in the orb's holographic colours, so the pointer is easy to follow while the hand drives it. It is a companion of the orb (`orb_widget.spec.md`) and shares its look.
 
 ## Layers
 
@@ -39,7 +39,7 @@ While gesture snapping is on (`jarvis/gestures/gestures.spec.md`, Gesture snappi
 
 ## Wiring
 
-`JarvisSystemTray` creates one `PointerRing` next to the `WakeOverlay`, starts it with the app, applies `gesture_snap_pointer_ring` after Settings are saved, and shuts it down on quit.
+`JarvisSystemTray` creates one `PointerRing`, starts it with the app, applies `gesture_snap_pointer_ring` after Settings are saved, and shuts it down on quit.
 
 ## Tests
 

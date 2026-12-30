@@ -895,6 +895,10 @@ def _string_list(value: Any, default: list) -> list:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
+# Switches that no longer do anything. They are dropped from config.json wherever they are found.
+_RETIRED_KEYS = frozenset({"web_chat_enabled", "wake_overlay_enabled"})
+
+
 def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
     """
     Apply config migrations for version upgrades.
@@ -905,8 +909,8 @@ def _migrate_config(cfg_path: Path, cfg_json: Dict[str, Any]) -> Dict[str, Any]:
 
     # Get current migration version (0 if not set = pre-migration config)
     migration_version = cfg_json.get("_config_version", 0)
-    if "web_chat_enabled" in cfg_json:
-        cfg_json.pop("web_chat_enabled")
+    for key in _RETIRED_KEYS & cfg_json.keys():
+        cfg_json.pop(key)
         modified = True
 
     # Migration v1: tts_engine "system" -> "piper"
@@ -1076,7 +1080,7 @@ def read_migrated_config(path: Path) -> Dict[str, Any]:
     """Read and upgrade the same revision under the writer lock."""
     from .credentials import SECRET_KEYS
     data = _load_json(path)
-    if not data or (data.get("_config_version", 0) >= 7 and "web_chat_enabled" not in data
+    if not data or (data.get("_config_version", 0) >= 7 and not data.keys() & _RETIRED_KEYS
                     and not data.keys() & set(SECRET_KEYS)):
         return data
     try:
@@ -1555,8 +1559,6 @@ def get_default_config() -> Dict[str, Any]:
         "dictation_thinking_enabled": False,  # Enable thinking for dictation filler removal (adds latency)
         "dictation_custom_dictionary": [],
 
-        # Desktop app: light the screen edges while Jarvis is awake (read by desktop_app.wake_overlay)
-        "wake_overlay_enabled": True,
         # Desktop app: open the Logs window when the app launches.
         "open_logs_on_startup": False,
         "ready_sound_enabled": True,

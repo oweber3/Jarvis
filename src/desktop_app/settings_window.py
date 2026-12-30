@@ -362,14 +362,8 @@ def _build_field_metadata() -> List[FieldMeta]:
       "voice", "float", min_val=1.0, max_val=30.0, step=0.5, suffix="s",
       shown_when=_on("hot_window_enabled"))
     heading("Floating orb")
-    f("orb_colour", "Orb colour", "Colour of the orb, wake effect, pointer ring and phone orb.",
+    f("orb_colour", "Orb colour", "Colour of the orb, pointer ring and phone orb.",
       "general", "choice", choices=[(name, name.title()) for name in ORB_COLOURS])
-    heading("Wake screen effect")
-    f("wake_overlay_enabled", "Wake Screen Effect",
-      "Fill the edges of every screen with soft light that breathes and pulses while Jarvis is awake, "
-      "from the wake word until the conversation ends. Click-through and never takes focus; screens showing a "
-      "full-screen app are left alone.",
-      "general", "bool")
     heading("Voice recognition")
     f("speaker_verification", "Speaker Verification",
       "Only respond to your own voice. Soft ignores voices that are confidently someone else; "
@@ -1064,7 +1058,7 @@ def _build_field_metadata() -> List[FieldMeta]:
         "How many characters of each remembered tool result are kept.",
         "int", min_val=200, max_val=8000, step=100)
 
-    order = ["Appearance", "Start-up", "Updates", "Web chat", "Wake screen effect", "Performance",
+    order = ["Appearance", "Start-up", "Updates", "Web chat", "Performance",
              "Replies", "Local", *PROVIDERS.values(), "Personality", "Cloud requests",
              "What each provider can see", "Memory", "Activity log", "Document search", "Location",
              "Calendar and email", "Smart home", "Home Assistant", "MQTT", "TV", "Apple Music",
@@ -1301,7 +1295,6 @@ _SUMMARIES = {
     "llm_provider": "The selected server receives local model requests, including background work.",
     "embedding_provider": "The embedding server receives text for memory searches.",
     "fast_commands_enabled": "Run clear, simple commands without waiting for a model.",
-    "wake_overlay_enabled": "Light the edges of the screen while Jarvis listens and replies.",
     "tts_enabled": "Read voice replies aloud. Typed replies stay silent.",
     "personality": "Choose the tone of replies in every mode.",
     "file_delete_enabled": "Allow file deletion inside your home folder, subject to confirmation.",
@@ -1323,7 +1316,7 @@ def _summary(fm):
 
 def needs_restart(key):
     """The daemon holds startup settings except for the desktop and live controls."""
-    if key in LIVE_ASSISTANT_KEYS or key in {"orb_colour", "open_logs_on_startup", "appearance", "update_check_on_startup", "wake_overlay_enabled",
+    if key in LIVE_ASSISTANT_KEYS or key in {"orb_colour", "open_logs_on_startup", "appearance", "update_check_on_startup",
                "ready_sound_enabled", "gesture_snap_pointer_ring", "activity_log_paused", "api_key"}:
         return False
     if key.partition("_")[0] in PROVIDERS and ("_share_" in key or key.endswith("_recent_dialogue_messages")):
@@ -1408,7 +1401,7 @@ class SettingsWindow(QDialog):
                 FieldMeta("orb_on_top", "Always on Top", "Keep the orb above other windows.",
                           "general", "bool", section="Floating orb"),
             ]
-            self._merged.update(orb_size=self._face.width(), orb_on_top=self._face.on_top)
+            self._merged.update(orb_size=self._face.orb_size, orb_on_top=self._face.on_top)
         self._categories = CATEGORIES + extension_pages
         self._field_by_key = {f.key: f for f in self._fields}
         apply_theme(self)
@@ -2372,7 +2365,7 @@ class SettingsWindow(QDialog):
 
     def _sync_orb(self):
         from desktop_app.orb_widget import orb_colour
-        for key, value in (("orb_size", self._face.width()), ("orb_on_top", self._face.on_top),
+        for key, value in (("orb_size", self._face.orb_size), ("orb_on_top", self._face.on_top),
                            ("orb_colour", orb_colour().name)):
             if self._merged.get(key) != value:
                 self._merged[key] = value
