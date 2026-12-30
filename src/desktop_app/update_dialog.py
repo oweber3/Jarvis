@@ -28,16 +28,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from jarvis.debug import debug_log
+
 from .themes import apply_theme, divider, section_label, window_heading, set_role
 from .updater import (
     DownloadSignals,
     DownloadWorker,
+    InstallWorker,
     ReleaseInfo,
     UpdateStatus,
-    clear_pending_update,
-    extract_commit_from_release_notes,
-    install_update,
-    save_pending_update,
 )
 
 # ---------------------------------------------------------------------------
@@ -434,10 +433,12 @@ class UpdateProgressDialog(QDialog):
         self.release = release
         self._pre_install_callback = pre_install_callback
         self.download_worker: Optional[DownloadWorker] = None
+        self.install_worker: Optional[InstallWorker] = None
         self.download_signals = DownloadSignals()
         self.download_path: Optional[Path] = None
         self._temp_dir: Optional[Path] = None
         self._installing = False
+        self._cancelled = False
         self._setup_ui()
         self._connect_signals()
 
@@ -464,6 +465,8 @@ class UpdateProgressDialog(QDialog):
         self.status_label = QLabel("Preparing download...")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setObjectName("subtitle")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
         self.progress_bar = QProgressBar()
@@ -477,7 +480,15 @@ class UpdateProgressDialog(QDialog):
 
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.clicked.connect(self._cancel_download)
-        layout.addWidget(self.cancel_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.release_page_btn = QPushButton("View Release on GitHub")
+        self.release_page_btn.clicked.connect(lambda: webbrowser.open(self.release.html_url))
+        self.release_page_btn.hide()
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(self.release_page_btn)
+        buttons.addWidget(self.cancel_btn)
+        buttons.addStretch()
+        layout.addLayout(buttons)
 
     def _connect_signals(self):
         self.download_signals.progress.connect(self._on_progress)
@@ -486,26 +497,32 @@ class UpdateProgressDialog(QDialog):
 
     def start_download(self):
         """Start the download process."""
-        self._temp_dir = Path(tempfile.mkdtemp())
-        self.download_path = self._temp_dir / self.release.asset_name
+        if message := self.release.verification_error():
+            debug_log("Update refused: invalid verification metadata", "updater")
+            self._on_error(message)
+            return
+        try:
+            self._temp_dir = Path(tempfile.mkdtemp())
+        except OSError:
+            debug_log("Update download folder could not be created", "updater")
+            self._on_error("Jarvis couldn't make a temporary folder for the update.")
+            return
+        self.download_path = self._temp_dir / "update.download"
 
         self.download_worker = DownloadWorker(
-            self.release.download_url,
+            self.release,
             self.download_path,
             self.download_signals,
         )
         self.download_worker.start()
 
     def _cleanup_temp_dir(self):
-        if self._temp_dir and self._temp_dir.exists():
-            try:
-                shutil.rmtree(self._temp_dir, ignore_errors=True)
-            except Exception:
-                pass
-            self._temp_dir = None
+        folder, self._temp_dir = self._temp_dir, None
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def _on_progress(self, downloaded: int, total: int):
-        if total > 0:
+        if not self._cancelled and total > 0:
             percent = int((downloaded / total) * 100)
             self.progress_bar.setValue(percent)
             downloaded_mb = downloaded / (1024 * 1024)
@@ -515,6 +532,8 @@ class UpdateProgressDialog(QDialog):
             )
 
     def _on_completed(self, path: str):
+        if self._cancelled:
+            return
         self._installing = True
         self.cancel_btn.setEnabled(False)
 
@@ -528,36 +547,30 @@ class UpdateProgressDialog(QDialog):
 
             try:
                 self._pre_install_callback()
-            except Exception as e:
-                from jarvis.debug import debug_log
-                debug_log(f"Pre-install callback failed: {e}", "updater")
+            except Exception:
+                debug_log("Pre-install callback failed", "updater")
 
-        self.title_label.setText("Installing Update")
-        self.status_label.setText("Installing update...")
+        self.title_label.setText("Preparing Installer")
+        self.status_label.setText("Verifying the saved download and preparing the installer...")
         self.progress_bar.setRange(0, 0)
 
-        QTimer.singleShot(500, lambda: self._install(Path(path)))
+        self.install_worker = InstallWorker(Path(path), self.release)
+        self.install_worker.prepared.connect(self._on_installer_prepared)
+        self.install_worker.failed.connect(self._on_error)
+        self.install_worker.start()
 
-    def _install(self, download_path: Path):
-        save_pending_update(
-            self.release.asset_id,
-            self.release.version,
-            extract_commit_from_release_notes(self.release.release_notes or ""),
-        )
-        if install_update(download_path):
-            self._cleanup_temp_dir()  # The installer runs from its own extracted copy
-            self.title_label.setText("Starting Installer")
-            self.status_label.setText("Restarting to finish the update...")
-            set_role(self.status_label, "status-success")
-            self.progress_bar.setRange(0, 100)
-            self.progress_bar.setValue(100)
-
-            QTimer.singleShot(1500, lambda: self.done(QDialog.DialogCode.Accepted))
-        else:
-            clear_pending_update()
-            self._on_error("Installation failed. Please try again or update manually.")
+    def _on_installer_prepared(self):
+        self._cleanup_temp_dir()  # The installer runs from its own extracted copy.
+        self.title_label.setText("Starting Installer")
+        self.status_label.setText("Restarting to finish the update...")
+        set_role(self.status_label, "status-success")
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
+        QTimer.singleShot(1500, self.accept)
 
     def _on_error(self, error: str):
+        if self._cancelled:
+            return
         self._installing = False
         self.title_label.setText("Update Failed")
         self.status_label.setText(f"Error: {error}")
@@ -566,14 +579,16 @@ class UpdateProgressDialog(QDialog):
         self.progress_bar.setValue(0)
         self.cancel_btn.setText("Close")
         self.cancel_btn.setEnabled(True)
+        self.release_page_btn.show()
         self._cleanup_temp_dir()
 
     def _cancel_download(self):
         if self._installing:
             return
+        self._cancelled = True
         if self.download_worker and self.download_worker.isRunning():
             self.download_worker.cancel()
-            if not self.download_worker.wait(2000):
+            if self.download_worker.isRunning():
                 # Windows cannot delete the file while a stalled download holds it open.
                 folder, self._temp_dir = self._temp_dir, None
                 if folder:

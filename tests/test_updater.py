@@ -1,24 +1,29 @@
 """Tests for auto-update functionality."""
 
+import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import pytest
 from unittest.mock import patch, MagicMock
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # The macOS update-script tests execute generated POSIX bash. On Windows
 # that requires a real bash (WSL or Git Bash); the wsl.exe shim in PATH is
 # not one and reports "WSL is not supported" on machines without WSL.
-def _bash_available() -> bool:
+def _find_bash() -> str | None:
+    bash = shutil.which("bash")
+    if not bash:
+        return None
     try:
         result = subprocess.run(
-            ["bash", "-c", "exit 0"], capture_output=True, timeout=15
+            [bash, "-c", "exit 0"], capture_output=True, timeout=15
         )
-        return result.returncode == 0
-    except Exception:
-        return False
+        return bash if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 from desktop_app.updater import (
@@ -35,17 +40,22 @@ from desktop_app.updater import (
 )
 
 
-def _zipfile_extract_for_tests(zip_path: Path, dest_dir: Path) -> None:
-    """Stand-in for ``_extract_macos_bundle`` used by existing unit tests.
+@pytest.fixture(autouse=True)
+def _isolate_update_paths(_test_sandbox, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(_test_sandbox))
+    monkeypatch.setattr("desktop_app.updater.get_log_dir", lambda: _test_sandbox)
 
-    Production code uses ``ditto`` (a subprocess call), but tests mock
-    ``subprocess.Popen`` which also breaks ``subprocess.run``. Swapping in a
-    direct zipfile extraction lets the existing tests run their assertions
-    on the generated shell script without the ditto invocation.
-    """
-    import zipfile
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(dest_dir)
+
+@pytest.fixture
+def macos_test_shell(monkeypatch):
+    from desktop_app import updater
+
+    bash = _find_bash()
+    if bash is None:
+        pytest.skip("A POSIX bash is required to run the macOS update script")
+    escape = updater._escape_shell_path
+    monkeypatch.setattr(updater, "_escape_shell_path", lambda path: escape(PurePosixPath(path.as_posix())))
+    return bash
 
 
 class TestParseVersion:
@@ -802,9 +812,9 @@ def _prepare_windows_update(tmp_path, monkeypatch, folder="Program Files", setup
     monkeypatch.setattr(updater, "_get_update_state_path", lambda: home / "update_state.json")
     monkeypatch.setattr(updater, "get_app_path", lambda: home / "Jarvis.exe")
     monkeypatch.setattr(updater.tempfile, "mkdtemp", lambda: str(home / "extracted"))
-    with patch("desktop_app.updater.subprocess.Popen",
+    with zip_path.open("rb") as archive, patch("desktop_app.updater.subprocess.Popen",
                side_effect=lambda args, **kwargs: launches.append((args, kwargs)) or MagicMock()):
-        assert updater.install_update_windows(zip_path) is True
+        assert updater.install_update_windows(archive) is True
     (args, kwargs), = launches
     return home, Path(kwargs["cwd"]) / args[-1], args, kwargs
 
@@ -931,10 +941,10 @@ class TestInstallUpdateMacos:
                     script_content_captured.append(script_path.read_text())
             return MagicMock()
 
-        with patch("desktop_app.updater._extract_macos_bundle", side_effect=_zipfile_extract_for_tests):
+        with zip_path.open("rb") as archive:
             with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
                 with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                    result = install_update_macos(zip_path)
+                    result = install_update_macos(archive)
 
         assert result is True
         assert len(script_content_captured) == 1
@@ -977,8 +987,7 @@ class TestInstallUpdateMacos:
         # bare `open` silently no-ops. Re-register the bundle and force a new
         # instance, and fall back to execing the inner binary if `open` fails
         # — otherwise the update "installs" but never relaunches.
-        from desktop_app.updater import UPDATER_LOG_NAME
-        from desktop_app.paths import get_log_dir
+        from desktop_app.updater import UPDATER_LOG_NAME, get_log_dir
         assert "lsregister" in script_content
         assert "open -n" in script_content
         binary_path = str(mock_app_path / "Contents" / "MacOS" / "Jarvis")
@@ -1024,10 +1033,10 @@ class TestInstallUpdateMacos:
                 script_content_captured.append(Path(args[0]).read_text())
             return MagicMock()
 
-        with patch("desktop_app.updater._extract_macos_bundle", side_effect=_zipfile_extract_for_tests):
+        with zip_path.open("rb") as archive:
             with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
                 with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                    assert install_update_macos(zip_path) is True
+                    assert install_update_macos(archive) is True
 
         script_content = script_content_captured[0]
         expected_binary = str(mock_app_path / "Contents" / "MacOS" / custom_binary_name)
@@ -1042,7 +1051,7 @@ class TestInstallUpdateMacos:
         )
 
     @pytest.mark.unit
-    def test_shell_script_fallback_execs_binary_when_open_fails(self, tmp_path):
+    def test_shell_script_fallback_execs_binary_when_open_fails(self, tmp_path, macos_test_shell):
         """When `open -n` fails (the real-world failure mode we're fixing),
         the generated script must actually exec the bundle's inner binary.
         Structural assertions that the text is present are not enough —
@@ -1051,11 +1060,6 @@ class TestInstallUpdateMacos:
         This test executes the generated script in a sandbox where `open` is
         stubbed to exit non-zero, and asserts the fallback binary runs.
         """
-        # The script is POSIX bash; on Windows this only works when a real
-        # bash (WSL / Git Bash) is on PATH — the wsl.exe shim prints "WSL is
-        # not supported" and exits non-zero on machines without WSL.
-        if sys.platform == "win32" and not _bash_available():
-            pytest.skip("a POSIX bash (WSL or Git Bash) is required on Windows")
         import plistlib
         import re
         import time
@@ -1072,7 +1076,7 @@ class TestInstallUpdateMacos:
         # shell script that writes a marker file we can check for.
         marker_path = tmp_path / "fallback_fired.marker"
         stub_binary = app_source / "Contents" / "MacOS" / "Jarvis"
-        stub_binary.write_text(f'#!/bin/bash\necho fired > {marker_path}\n')
+        stub_binary.write_text(f"#!/bin/bash\necho fired > '{marker_path.as_posix()}'\n", newline="\n")
         stub_binary.chmod(0o755)
 
         with zipfile.ZipFile(zip_path, "w") as zf:
@@ -1088,9 +1092,9 @@ class TestInstallUpdateMacos:
         # `if [ -x "$LSREGISTER" ]` guard skips it cleanly.
         stub_dir = tmp_path / "path_stubs"
         stub_dir.mkdir()
-        (stub_dir / "open").write_text("#!/bin/bash\nexit 1\n")
+        (stub_dir / "open").write_text("#!/bin/bash\nexit 1\n", newline="\n")
         (stub_dir / "open").chmod(0o755)
-        (stub_dir / "xattr").write_text("#!/bin/bash\nexit 0\n")
+        (stub_dir / "xattr").write_text("#!/bin/bash\nexit 0\n", newline="\n")
         (stub_dir / "xattr").chmod(0o755)
 
         from desktop_app.updater import install_update_macos
@@ -1103,10 +1107,10 @@ class TestInstallUpdateMacos:
                 captured["text"] = captured["script"].read_text()
             return MagicMock()
 
-        with patch("desktop_app.updater._extract_macos_bundle", side_effect=_zipfile_extract_for_tests):
+        with zip_path.open("rb") as archive:
             with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
                 with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                    assert install_update_macos(zip_path) is True
+                    assert install_update_macos(archive) is True
 
         # Python's zipfile.extractall doesn't restore the Unix exec bit, so
         # the stub binary inside the extracted new bundle comes out without
@@ -1114,7 +1118,7 @@ class TestInstallUpdateMacos:
         # hide real exec failures behind a test-infrastructure bug. Walk the
         # new bundle (located from the `mv <new>` line in the script) and
         # restore the exec bit before running.
-        new_app_match = re.search(r"mv '([^']+\.app)' '" + re.escape(str(mock_app_path)) + "'",
+        new_app_match = re.search(r"mv '([^']+\.app)' '" + re.escape(mock_app_path.as_posix()) + "'",
                                   captured["text"])
         assert new_app_match, "could not find extracted new_app path in script"
         new_binary = Path(new_app_match.group(1)) / "Contents" / "MacOS" / "Jarvis"
@@ -1142,13 +1146,13 @@ class TestInstallUpdateMacos:
         # Fallback nohup also redirects to $LOG_FILE; neutralise it.
         script_text = script_text.replace('>> "$LOG_FILE" 2>&1', '>/dev/null 2>&1')
         runnable = tmp_path / "run.sh"
-        runnable.write_text(script_text)
+        runnable.write_text(script_text, newline="\n")
         runnable.chmod(0o755)
 
         env = os.environ.copy()
         env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
         result = subprocess.run(
-            ["bash", str(runnable)],
+            [macos_test_shell, runnable.as_posix()],
             env=env,
             capture_output=True,
             text=True,
@@ -1171,131 +1175,75 @@ class TestInstallUpdateMacos:
 
 
     @pytest.mark.unit
-    def test_uses_ditto_to_preserve_bundle_symlinks(self, tmp_path):
-        """PyInstaller's Qt bundle contains symlinks (framework
-        Versions/Current, etc.) that Python's zipfile silently flattens into
-        regular files — the extracted bundle then fails to launch with
-        "Jarvis.app can't be opened". The updater must extract with
-        `/usr/bin/ditto` when it is available, not zipfile."""
-        import plistlib
-        import zipfile
-        from unittest.mock import patch, MagicMock
-
-        zip_path = tmp_path / "update.zip"
-        app_source = tmp_path / "zip_content" / "Jarvis.app"
-        (app_source / "Contents").mkdir(parents=True)
-        (app_source / "Contents" / "Info.plist").write_bytes(
-            plistlib.dumps({"CFBundleExecutable": "Jarvis"})
-        )
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            for f in app_source.rglob("*"):
-                if f.is_file():
-                    zf.write(f, arcname=str(f.relative_to(tmp_path / "zip_content")))
-
-        mock_app_path = tmp_path / "Applications" / "Jarvis.app"
-        mock_app_path.mkdir(parents=True)
-
-        # Stand in for /usr/bin/ditto with a real file that the updater's
-        # existence check will see; subprocess.run is mocked so we never
-        # actually execute it. The fake "runs" the command by extracting
-        # the zip so the rest of the installer sees the expected bundle.
-        fake_ditto = tmp_path / "fake_ditto"
-        fake_ditto.write_text("")
-
-        run_calls = []
-
-        def fake_run(args, **kwargs):
-            run_calls.append(args)
-            if isinstance(args, list) and len(args) >= 4 and args[0] == str(fake_ditto):
-                dest = Path(args[-1])
-                with zipfile.ZipFile(args[-2], "r") as zf:
-                    zf.extractall(dest)
-            return MagicMock(returncode=0)
-
-        from desktop_app.updater import install_update_macos
-
-        with patch("desktop_app.updater.DITTO_PATH", str(fake_ditto)):
-            with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
-                with patch("desktop_app.updater.subprocess.run", side_effect=fake_run):
-                    with patch("desktop_app.updater.subprocess.Popen", return_value=MagicMock()):
-                        assert install_update_macos(zip_path) is True
-
-        ditto_calls = [c for c in run_calls if isinstance(c, list) and c and c[0] == str(fake_ditto)]
-        assert ditto_calls, (
-            "updater must invoke ditto to extract the macOS bundle — "
-            "Python's zipfile drops symlinks and produces an unlaunchable bundle"
-        )
-        assert ditto_calls[0][1:3] == ["-x", "-k"], (
-            f"expected `ditto -x -k <src> <dest>`, got {ditto_calls[0]}"
-        )
-
-    @pytest.mark.unit
-    def test_falls_back_to_zipfile_when_ditto_missing(self, tmp_path):
-        """When ditto is absent (non-macOS CI), extraction must fall back to
-        zipfile rather than raising FileNotFoundError. Non-macOS hosts never
-        hit this path in production, but the safety net keeps the unit suite
-        runnable off-macOS — regressing that would silently break CI."""
+    def test_macos_bundle_preserves_framework_symlinks_and_permissions(self, tmp_path, monkeypatch):
+        import stat
         import zipfile
         from desktop_app.updater import _extract_macos_bundle
 
-        zip_path = tmp_path / "bundle.zip"
-        payload_dir = tmp_path / "payload"
-        payload_dir.mkdir()
-        (payload_dir / "hello.txt").write_text("hi")
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.write(payload_dir / "hello.txt", arcname="hello.txt")
+        archive_path = tmp_path / "bundle.zip"
+        framework = "Jarvis.app/Contents/Frameworks/QtCore.framework"
+        binary = zipfile.ZipInfo(f"{framework}/Versions/A/QtCore")
+        binary.create_system = 3
+        binary.external_attr = (stat.S_IFREG | 0o755) << 16
+        link = zipfile.ZipInfo(f"{framework}/Versions/Current")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr(link, "A")
+            archive.writestr(binary, b"framework executable")
 
-        dest = tmp_path / "dest"
-        dest.mkdir()
+        dest = tmp_path / "extracted"
+        versions = dest / framework / "Versions"
+        if sys.platform == "win32":
+            # Windows needs a separate privilege to create symlinks.
+            links, modes = {}, {}
+            monkeypatch.setattr(Path, "symlink_to", lambda path, target: links.update({path: target}))
+            monkeypatch.setattr(Path, "chmod", lambda path, mode: modes.update({path: mode}))
 
-        missing_ditto = tmp_path / "does_not_exist"
-        assert not missing_ditto.exists()
+        with archive_path.open("rb") as source:
+            _extract_macos_bundle(source, dest)
 
-        with patch("desktop_app.updater.DITTO_PATH", str(missing_ditto)):
-            _extract_macos_bundle(zip_path, dest)
-
-        assert (dest / "hello.txt").read_text() == "hi", (
-            "fallback must still extract the zip when ditto is unavailable"
-        )
+        executable = versions / "A" / "QtCore"
+        assert executable.read_bytes() == b"framework executable"
+        if sys.platform == "win32":
+            assert links == {versions / "Current": "A"}
+            assert modes[executable] == 0o755
+        else:
+            assert (versions / "Current").readlink() == Path("A")
+            assert (versions / "Current" / "QtCore").samefile(executable)
+            assert stat.S_IMODE(executable.stat().st_mode) == 0o755
 
     @pytest.mark.unit
-    def test_ditto_extraction_failure_surfaces_as_install_failure(self, tmp_path):
-        """If ditto exits non-zero, install_update_macos must catch the
-        CalledProcessError and return False so the UI shows the generic
-        update-failed dialog — never crash the app or leave a half-applied
-        bundle behind."""
+    def test_extracts_regular_files_from_bundle(self, tmp_path):
         import zipfile
+        from desktop_app.updater import _extract_macos_bundle
 
-        zip_path = tmp_path / "update.zip"
-        app_source = tmp_path / "zip_content" / "Jarvis.app" / "Contents"
-        app_source.mkdir(parents=True)
-        (app_source / "Info.plist").write_bytes(b"mock")
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            for f in (tmp_path / "zip_content").rglob("*"):
-                if f.is_file():
-                    zf.write(f, arcname=str(f.relative_to(tmp_path / "zip_content")))
+        archive_path = tmp_path / "bundle.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr("Jarvis.app/Contents/hello.txt", "hi")
 
-        mock_app_path = tmp_path / "Applications" / "Jarvis.app"
-        mock_app_path.mkdir(parents=True)
+        dest = tmp_path / "dest"
+        with archive_path.open("rb") as source:
+            _extract_macos_bundle(source, dest)
 
-        fake_ditto = tmp_path / "fake_ditto"
-        fake_ditto.write_text("")
+        assert (dest / "Jarvis.app" / "Contents" / "hello.txt").read_text() == "hi"
 
-        def fake_run(args, **kwargs):
-            raise subprocess.CalledProcessError(returncode=1, cmd=args)
+    @pytest.mark.unit
+    def test_invalid_macos_zip_surfaces_as_install_failure(self, tmp_path, monkeypatch):
+        from desktop_app import updater
 
-        from desktop_app.updater import install_update_macos
+        archive_path = tmp_path / "update.zip"
+        archive_path.write_bytes(b"invalid ZIP")
+        extract_dir = tmp_path / "extracted"
+        extract_dir.mkdir()
+        monkeypatch.setattr(updater.tempfile, "mkdtemp", lambda: str(extract_dir))
+        monkeypatch.setattr(updater, "get_app_path", lambda: tmp_path / "Applications" / "Jarvis.app")
 
-        with patch("desktop_app.updater.DITTO_PATH", str(fake_ditto)):
-            with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
-                with patch("desktop_app.updater.subprocess.run", side_effect=fake_run):
-                    with patch("desktop_app.updater.subprocess.Popen", return_value=MagicMock()) as popen:
-                        result = install_update_macos(zip_path)
+        with archive_path.open("rb") as archive, patch("desktop_app.updater.subprocess.Popen") as popen:
+            assert updater.install_update_macos(archive) is False
 
-        assert result is False, "ditto failure must surface as install-failed"
-        assert not popen.called, (
-            "must not launch the relaunch script after extraction failed"
-        )
+        assert not extract_dir.exists()
+        popen.assert_not_called()
 
 
 TRANSLOCATED_APP = Path(
@@ -1344,7 +1292,7 @@ class TestUpdateInstallBlocker:
         with patch("desktop_app.updater.get_app_path", return_value=TRANSLOCATED_APP):
             with patch("desktop_app.updater._extract_macos_bundle") as extract:
                 with patch("desktop_app.updater.subprocess.Popen") as popen:
-                    assert install_update_macos(tmp_path / "update.zip") is False
+                    assert install_update_macos(None) is False
 
         assert not extract.called
         assert not popen.called
@@ -1355,9 +1303,7 @@ class TestMacosSwapFailure:
     old bundle back (never leave the user with no app) and log the failure."""
 
     @pytest.mark.unit
-    def test_failed_swap_restores_previous_bundle_and_logs_failure(self, tmp_path):
-        if sys.platform == "win32" and not _bash_available():
-            pytest.skip("a POSIX bash (WSL or Git Bash) is required on Windows")
+    def test_failed_swap_restores_previous_bundle_and_logs_failure(self, tmp_path, macos_test_shell):
         import plistlib
         import re
         import shutil
@@ -1381,8 +1327,8 @@ class TestMacosSwapFailure:
         stub_dir = tmp_path / "path_stubs"
         stub_dir.mkdir()
         opened = tmp_path / "opened.txt"
-        (stub_dir / "open").write_text(f'#!/bin/bash\necho "$@" >> \'{opened.as_posix()}\'\nexit 0\n')
-        (stub_dir / "xattr").write_text("#!/bin/bash\nexit 0\n")
+        (stub_dir / "open").write_text(f'#!/bin/bash\necho "$@" >> \'{opened.as_posix()}\'\nexit 0\n', newline="\n")
+        (stub_dir / "xattr").write_text("#!/bin/bash\nexit 0\n", newline="\n")
         for stub in stub_dir.iterdir():
             stub.chmod(0o755)
 
@@ -1395,13 +1341,13 @@ class TestMacosSwapFailure:
                 captured["text"] = Path(args[0]).read_text()
             return MagicMock()
 
-        with patch("desktop_app.updater._extract_macos_bundle", side_effect=_zipfile_extract_for_tests):
+        with zip_path.open("rb") as archive:
             with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
                 with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                    assert install_update_macos(zip_path) is True
+                    assert install_update_macos(archive) is True
 
         # Make the swap fail: the extracted bundle disappears before the move.
-        new_app = re.search(r"mv '([^']+\.app)' '" + re.escape(str(mock_app_path)) + "'",
+        new_app = re.search(r"mv '([^']+\.app)' '" + re.escape(mock_app_path.as_posix()) + "'",
                             captured["text"])
         assert new_app, "could not find the extracted bundle in the script"
         shutil.rmtree(new_app.group(1))
@@ -1412,11 +1358,11 @@ class TestMacosSwapFailure:
         script_text = re.sub(r"^LOG_FILE=.*$", f"LOG_FILE='{log_path.as_posix()}'", script_text,
                              count=1, flags=re.MULTILINE)
         runnable = tmp_path / "run.sh"
-        runnable.write_text(script_text)
+        runnable.write_text(script_text, newline="\n")
 
         env = os.environ.copy()
         env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
-        subprocess.run(["bash", str(runnable)], env=env, capture_output=True, text=True, timeout=15)
+        subprocess.run([macos_test_shell, runnable.as_posix()], env=env, capture_output=True, text=True, timeout=15)
 
         assert (mock_app_path / "Contents" / "old_marker").read_text() == "old", (
             "the previous bundle must be back in place after a failed swap"
@@ -1464,8 +1410,8 @@ class TestInstallUpdateLinux:
             return MagicMock()
 
         with patch("desktop_app.updater.get_app_path", return_value=mock_app_dir):
-            with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                result = install_update_linux(tar_path)
+            with tar_path.open("rb") as archive, patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
+                result = install_update_linux(archive)
 
                 assert result is True
                 assert len(script_content_captured) == 1
@@ -1501,9 +1447,8 @@ class TestPathEscaping:
         assert '\\\\' in escaped
 
     @pytest.mark.unit
-    @pytest.mark.skipif(sys.platform == "win32", reason="Unix path test")
     def test_applescript_normal_path_unchanged(self):
-        path = Path('/Applications/Jarvis.app')
+        path = PurePosixPath('/Applications/Jarvis.app')
         escaped = _escape_applescript_path(path)
         assert escaped == '/Applications/Jarvis.app'
 
@@ -1528,9 +1473,8 @@ class TestPathEscaping:
         assert '`whoami`' in escaped
 
     @pytest.mark.unit
-    @pytest.mark.skipif(sys.platform == "win32", reason="Unix path test")
     def test_shell_normal_path_wrapped(self):
-        path = Path('/opt/Jarvis/Jarvis')
+        path = PurePosixPath('/opt/Jarvis/Jarvis')
         escaped = _escape_shell_path(path)
         assert escaped == "'/opt/Jarvis/Jarvis'"
 
@@ -1635,7 +1579,7 @@ class TestUpdateProgressDialogCancel:
         dialog._temp_dir = temp_dir
         dialog.show()
 
-        with patch("desktop_app.update_dialog.QTimer.singleShot"):
+        with patch("desktop_app.update_dialog.InstallWorker.start"):
             dialog._on_completed(str(download_file))
 
         dialog.reject()
@@ -1658,50 +1602,50 @@ class TestPendingUpdateVerification:
     """An update counts as installed only after the installer exits 0 or the new version launches."""
 
     @staticmethod
-    def _release(asset_id=12345, version="1.2.0"):
+    def _release(asset_id=12345, version="1.2.0", content=b"installer archive"):
         return ReleaseInfo(
             asset_id=asset_id, tag_name=f"v{version}", version=version, name=f"v{version}",
             prerelease=False, html_url="https://example.invalid",
             download_url="https://example.invalid/update.zip",
-            asset_name="Jarvis-Windows-x64.zip", asset_size=1024, release_notes="",
+            asset_name="Jarvis-Windows-x64.zip", asset_size=len(content), release_notes="",
+            asset_sha256=hashlib.sha256(content).hexdigest(),
         )
 
     @pytest.mark.unit
-    def test_dialog_does_not_record_installed_asset_before_installer_runs(self, qapp, tmp_path, monkeypatch):
+    def test_does_not_record_installed_asset_before_installer_runs(self, tmp_path, monkeypatch):
         import json
         from desktop_app import updater
-        from desktop_app.update_dialog import UpdateProgressDialog
 
         state_path = tmp_path / "update_state.json"
         monkeypatch.setattr(updater, "_get_update_state_path", lambda: state_path)
         monkeypatch.setattr(updater, "get_version", lambda: ("1.0.0", "stable"))
 
-        dialog = UpdateProgressDialog(self._release(asset_id=99999, version="1.2.0"))
-        with patch("desktop_app.update_dialog.install_update", return_value=True), \
-             patch("desktop_app.update_dialog.QTimer.singleShot"):
-            dialog._install(tmp_path / "Jarvis-Windows-x64.zip")
+        archive = tmp_path / "download.zip"
+        archive.write_bytes(b"installer archive")
+        for system in ("macos", "windows", "linux"):
+            monkeypatch.setattr(updater, f"install_update_{system}", lambda archive: True)
+        assert updater.install_update(archive, self._release(asset_id=99999)) is True
 
         data = json.loads(state_path.read_text(encoding="utf-8"))
         assert "last_installed_asset_id" not in data
         assert data["pending_update"]["asset_id"] == 99999
         assert data["pending_update"]["version"] == "1.2.0"
-        assert "complete" not in dialog.title_label.text().lower()
-        assert "installed" not in dialog.status_label.text().lower()
 
     @pytest.mark.unit
-    def test_dialog_clears_pending_when_installer_fails_to_launch(self, qapp, tmp_path, monkeypatch):
+    def test_clears_pending_when_installer_fails_to_launch(self, tmp_path, monkeypatch):
         import json
         from desktop_app import updater
-        from desktop_app.update_dialog import UpdateProgressDialog
 
         state_path = tmp_path / "update_state.json"
         state_path.write_text(json.dumps({"last_installed_asset_id": 100}), encoding="utf-8")
         monkeypatch.setattr(updater, "_get_update_state_path", lambda: state_path)
         monkeypatch.setattr(updater, "get_version", lambda: ("1.0.0", "stable"))
 
-        dialog = UpdateProgressDialog(self._release(asset_id=200, version="1.2.0"))
-        with patch("desktop_app.update_dialog.install_update", return_value=False):
-            dialog._install(tmp_path / "Jarvis-Windows-x64.zip")
+        archive = tmp_path / "download.zip"
+        archive.write_bytes(b"installer archive")
+        for system in ("macos", "windows", "linux"):
+            monkeypatch.setattr(updater, f"install_update_{system}", lambda archive: False)
+        assert updater.install_update(archive, self._release(asset_id=200)) is False
 
         data = json.loads(state_path.read_text(encoding="utf-8"))
         assert data["last_installed_asset_id"] == 100
@@ -1871,7 +1815,6 @@ class TestPendingUpdateVerification:
         folder.mkdir()
         dialog = UpdateProgressDialog(self._release())
         dialog._temp_dir = folder
-        with patch("desktop_app.update_dialog.install_update", return_value=True), \
-             patch("desktop_app.update_dialog.QTimer.singleShot"):
-            dialog._install(folder / "update.zip")
+        with patch("desktop_app.update_dialog.QTimer.singleShot"):
+            dialog._on_installer_prepared()
         assert not folder.exists()
