@@ -6,18 +6,24 @@ Checks GitHub Releases for new versions and handles the update process.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zipfile
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
-from typing import Optional
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from threading import Event
+from typing import BinaryIO, Optional
 
 import requests
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -29,10 +35,6 @@ from .paths import get_log_dir
 from .qt_worker import KeepAliveWorker
 from .repository import GITHUB_REPO
 
-# Absolute path to macOS's ditto tool. Exposed as a module attribute so
-# tests (which run on non-macOS CI runners without /usr/bin/ditto) can
-# substitute a path that exists.
-DITTO_PATH = "/usr/bin/ditto"
 UPDATER_LOG_NAME = "updater.log"
 # Truncate the updater log above this size before appending a new run. Each
 # run writes ~10 lines, so 1 MiB keeps hundreds of update histories without
@@ -40,26 +42,76 @@ UPDATER_LOG_NAME = "updater.log"
 UPDATER_LOG_MAX_BYTES = 1024 * 1024
 
 
-def _extract_macos_bundle(zip_path: Path, dest_dir: Path) -> None:
-    """Extract a macOS .app zip into ``dest_dir``.
+def _archive_path(name: str, directory: Path) -> Path:
+    relative = PurePosixPath(name)
+    if relative.is_absolute() or ".." in relative.parts or re.search(r"[\\:\x00]", name):
+        raise ValueError("Unsafe update archive path")
+    if os.name == "nt" and any(
+        PureWindowsPath(part).is_reserved() or part.endswith((" ", "."))
+        for part in relative.parts
+    ):
+        raise ValueError("Unsafe update archive path")
+    return directory.joinpath(*relative.parts)
 
-    Uses ``ditto`` when available because PyInstaller's Qt/Qt WebEngine
-    bundle contains symlinks (framework ``Versions/Current`` entries) that
-    Python's ``zipfile`` silently flattens into regular files, producing a
-    bundle macOS refuses to launch with "Jarvis.app can't be opened". Falls
-    back to ``zipfile`` when ditto is absent so unit tests on non-macOS CI
-    runners still exercise the rest of the installer.
-    """
-    if Path(DITTO_PATH).is_file():
-        subprocess.run(
-            [DITTO_PATH, "-x", "-k", str(zip_path), str(dest_dir)],
-            check=True,
-        )
-        return
-    import zipfile
-    debug_log("ditto unavailable, falling back to zipfile (symlinks will not be preserved)", "updater")
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(dest_dir)
+
+def _zip_link_target(member: BinaryIO) -> str:
+    target = os.fsdecode(member.read(4097))
+    if not target or len(target) > 4096 or target.startswith("/") or re.search(r"[\\:\x00]", target):
+        raise ValueError("Unsafe update archive link")
+    return target
+
+
+def _extract_zip(source: BinaryIO, directory: Path, *, preserve_unix: bool = False) -> None:
+    """Extract a ZIP into a fresh directory, preserving bundle links and modes on macOS."""
+    links: list[tuple[Path, str]] = []
+    directories: list[tuple[Path, int]] = []
+    with zipfile.ZipFile(source) as archive:
+        for entry in archive.infolist():
+            dest = _archive_path(entry.orig_filename, directory)
+            mode = entry.external_attr >> 16 if entry.create_system == 3 else 0
+            if entry.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                if preserve_unix and mode:
+                    directories.append((dest, mode & 0o777))
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(entry) as member:
+                if preserve_unix and stat.S_ISLNK(mode):
+                    links.append((dest, _zip_link_target(member)))
+                    continue
+                if stat.S_IFMT(mode) not in (0, stat.S_IFREG):
+                    raise ValueError("Unsupported update archive entry")
+                with dest.open("xb") as output:
+                    shutil.copyfileobj(member, output)
+                if preserve_unix and mode:
+                    dest.chmod(mode & 0o777)
+
+    # No archive member is written through a symlink, including one elsewhere in the ZIP.
+    for dest, target in links:
+        dest.symlink_to(target)
+    for dest, _ in links:
+        if not dest.resolve().is_relative_to(directory):
+            raise ValueError("Unsafe update archive link")
+    for dest, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
+        dest.chmod(mode)
+
+
+def _extract_macos_bundle(source: BinaryIO, dest_dir: Path) -> None:
+    _extract_zip(source, dest_dir, preserve_unix=True)
+
+
+def _extract_linux_bundle(source: BinaryIO, dest_dir: Path) -> None:
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError("Safe TAR extraction is unavailable")
+
+    def filter_member(member, path):
+        _archive_path(member.name, dest_dir)
+        if member.islnk():
+            _archive_path(member.linkname, dest_dir)
+        return tarfile.data_filter(member, path)
+
+    with tarfile.open(fileobj=source, mode="r:gz") as archive:
+        archive.extractall(dest_dir, filter=filter_member)
 
 
 def _escape_applescript_path(path: Path) -> str:
@@ -148,8 +200,8 @@ def get_last_installed_asset_id() -> Optional[int]:
     """
     try:
         return _read_update_state().get("last_installed_asset_id")
-    except Exception as e:
-        debug_log(f"Failed to read update state: {e}", "updater")
+    except Exception:
+        debug_log("Failed to read update state", "updater")
     return None
 
 
@@ -159,9 +211,9 @@ def save_installed_asset_id(asset_id: int) -> None:
         data = _read_update_state()
         data["last_installed_asset_id"] = asset_id
         _write_update_state(data)
-        debug_log(f"Saved installed asset ID: {asset_id}", "updater")
-    except Exception as e:
-        debug_log(f"Failed to save update state: {e}", "updater")
+        debug_log("Saved installed asset ID", "updater")
+    except Exception:
+        debug_log("Failed to save update state", "updater")
 
 
 def save_pending_update(
@@ -172,8 +224,8 @@ def save_pending_update(
     """Record an update attempt before the detached installer runs."""
     try:
         get_update_result_path().unlink(missing_ok=True)
-    except OSError as e:
-        debug_log(f"Could not clear stale update result file: {e}", "updater")
+    except OSError:
+        debug_log("Could not clear stale update result file", "updater")
     try:
         _, current_channel = get_version()
         data = _read_update_state()
@@ -184,9 +236,9 @@ def save_pending_update(
             "channel": current_channel,
         }
         _write_update_state(data)
-        debug_log(f"Saved pending update: asset={asset_id} version={version}", "updater")
-    except Exception as e:
-        debug_log(f"Failed to save pending update: {e}", "updater")
+        debug_log("Saved pending update", "updater")
+    except Exception:
+        debug_log("Failed to save pending update", "updater")
 
 
 def clear_pending_update() -> None:
@@ -196,8 +248,8 @@ def clear_pending_update() -> None:
         if data.pop("pending_update", None) is not None:
             _write_update_state(data)
             debug_log("Cleared pending update", "updater")
-    except Exception as e:
-        debug_log(f"Failed to clear pending update: {e}", "updater")
+    except Exception:
+        debug_log("Failed to clear pending update", "updater")
 
 
 def _was_target_version_installed(
@@ -239,8 +291,8 @@ def reconcile_pending_update() -> Optional[str]:
     """
     try:
         data = _read_update_state()
-    except Exception as e:
-        debug_log(f"Failed to read update state for reconciliation: {e}", "updater")
+    except Exception:
+        debug_log("Failed to read update state for reconciliation", "updater")
         return None
 
     pending = data.pop("pending_update", None)
@@ -257,26 +309,20 @@ def reconcile_pending_update() -> Optional[str]:
         asset_id = pending.get("asset_id")
         if asset_id is not None:
             data["last_installed_asset_id"] = asset_id
-        debug_log(
-            f"Pending update verified as installed (exit_code={exit_code}, version={current_version})",
-            "updater",
-        )
+        debug_log("Pending update verified as installed", "updater")
         try:
             _write_update_state(data)
-        except Exception as e:
-            debug_log(f"Failed to persist verified update state: {e}", "updater")
+        except Exception:
+            debug_log("Failed to persist verified update state", "updater")
         return None
 
     try:
         _write_update_state(data)
-    except Exception as e:
-        debug_log(f"Failed to clear failed pending update state: {e}", "updater")
+    except Exception:
+        debug_log("Failed to clear failed pending update state", "updater")
 
     target_label = str(pending.get("version") or "the latest version")
-    debug_log(
-        f"Pending update did not install (exit_code={exit_code}, stayed on {current_version})",
-        "updater",
-    )
+    debug_log("Pending update did not install", "updater")
     if exit_code in (2, 5, 1223):
         return (
             f"The update to {target_label} was cancelled, so Jarvis stayed on {current_version}. "
@@ -314,6 +360,14 @@ class ReleaseInfo:
     asset_name: str
     asset_size: int
     release_notes: str
+    asset_sha256: Optional[str] = None
+
+    def verification_error(self) -> Optional[str]:
+        if not isinstance(self.asset_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.asset_sha256):
+            return "Jarvis can't verify this update. GitHub hasn't provided a valid checksum."
+        if type(self.asset_size) is not int or self.asset_size <= 0:
+            return "Jarvis can't verify this update. GitHub hasn't provided a valid file size."
+        return None
 
 
 @dataclass
@@ -383,6 +437,9 @@ def extract_commit_from_release_notes(body: str) -> Optional[str]:
 
 
 def _make_release_info(release: dict, asset: dict) -> ReleaseInfo:
+    digest = asset.get("digest")
+    sha256 = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", digest) if isinstance(digest, str) else None
+    size = asset.get("size")
     return ReleaseInfo(
         asset_id=asset["id"],
         tag_name=release["tag_name"],
@@ -392,8 +449,9 @@ def _make_release_info(release: dict, asset: dict) -> ReleaseInfo:
         html_url=release["html_url"],
         download_url=asset["browser_download_url"],
         asset_name=asset["name"],
-        asset_size=asset["size"],
+        asset_size=size if type(size) is int and size > 0 else 0,
         release_notes=release.get("body", ""),
+        asset_sha256=sha256[1].lower() if sha256 else None,
     )
 
 
@@ -516,7 +574,7 @@ def check_for_updates(channel: Optional[UpdateChannel] = None) -> UpdateStatus:
         )
 
     except requests.RequestException as e:
-        debug_log(f"Failed to check for updates: {e}", "updater")
+        debug_log("Failed to check for updates", "updater")
         return UpdateStatus(
             update_available=False,
             current_version=current_version,
@@ -529,47 +587,113 @@ def check_for_updates(channel: Optional[UpdateChannel] = None) -> UpdateStatus:
 class DownloadSignals(QObject):
     """Signals for download progress updates."""
 
-    progress = pyqtSignal(int, int)  # downloaded_bytes, total_bytes
-    completed = pyqtSignal(str)  # path to downloaded file
+    progress = pyqtSignal(object, object)  # Python byte counts can exceed a Qt int
+    completed = pyqtSignal(str)  # path to a verified download
     error = pyqtSignal(str)  # error message
+
+
+class UpdateVerificationError(Exception):
+    """The update archive failed an integrity check."""
+
+
+_UPDATE_CHUNK_BYTES = 256 * 1024
+_WRONG_SIZE = "The update download doesn't match the file size on GitHub."
+_WRONG_DIGEST = "Jarvis couldn't verify the update download. Its checksum doesn't match GitHub."
+
+
+def _write_verified_chunks(
+    chunks: Iterable[bytes], output: BinaryIO, release: ReleaseInfo, cancelled: Optional[Event] = None,
+) -> Iterator[int]:
+    """Copy and hash a stream, yielding the byte count after each write."""
+    digest = hashlib.sha256()
+    size = 0
+    for chunk in chunks:
+        if cancelled is not None and cancelled.is_set():
+            return
+        size += len(chunk)
+        if size > release.asset_size:
+            raise UpdateVerificationError(_WRONG_SIZE)
+        output.write(chunk)
+        digest.update(chunk)
+        yield size
+    if size != release.asset_size:
+        raise UpdateVerificationError(_WRONG_SIZE)
+    if digest.hexdigest() != release.asset_sha256:
+        raise UpdateVerificationError(_WRONG_DIGEST)
 
 
 class DownloadWorker(KeepAliveWorker):
     """Background worker for downloading updates."""
 
-    def __init__(self, url: str, dest_path: Path, signals: DownloadSignals):
+    def __init__(self, release: ReleaseInfo, dest_path: Path, signals: DownloadSignals):
         super().__init__()
-        self.url = url
+        self.release = release
         self.dest_path = dest_path
         self.signals = signals
-        self._cancelled = False
+        self._cancelled = Event()
+
+    def run(self):
+        error = None
+        verified = False
+        created = False
+        try:
+            if message := self.release.verification_error():
+                raise UpdateVerificationError(message)
+            if not self._cancelled.is_set():
+                with requests.get(self.release.download_url, stream=True, timeout=30) as response:
+                    response.raise_for_status()
+                    with self.dest_path.open("xb") as output:
+                        created = True
+                        chunks = response.iter_content(chunk_size=_UPDATE_CHUNK_BYTES)
+                        for size in _write_verified_chunks(chunks, output, self.release, self._cancelled):
+                            self.signals.progress.emit(size, self.release.asset_size)
+                verified = True
+        except UpdateVerificationError as exc:
+            error = str(exc)
+        except Exception:
+            error = "Jarvis couldn't finish downloading the update. Please try again."
+
+        cancelled = self._cancelled.is_set()
+        if created and (cancelled or not verified):
+            try:
+                self.dest_path.unlink(missing_ok=True)
+            except OSError:
+                debug_log("Update download cleanup failed", "updater")
+        if cancelled:
+            debug_log("Update download cancelled", "updater")
+        elif verified:
+            debug_log("Update download verified", "updater")
+            self.signals.completed.emit(str(self.dest_path))
+        else:
+            debug_log("Update download rejected", "updater")
+            self.signals.error.emit(error)
+
+    def cancel(self):
+        self._cancelled.set()
+
+
+class InstallWorker(KeepAliveWorker):
+    """Recheck and prepare the installer off the GUI thread."""
+
+    prepared = pyqtSignal()
+    failed = pyqtSignal(str)
+
+    def __init__(self, download_path: Path, release: ReleaseInfo):
+        super().__init__()
+        self.download_path = download_path
+        self.release = release
 
     def run(self):
         try:
-            response = requests.get(self.url, stream=True, timeout=30)
-            response.raise_for_status()
-
-            total_size = int(response.headers.get("content-length", 0))
-            downloaded = 0
-
-            with open(self.dest_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if self._cancelled:
-                        return
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    self.signals.progress.emit(downloaded, total_size)
-
-            if self._cancelled:
-                return
-            self.signals.completed.emit(str(self.dest_path))
-
-        except Exception as e:
-            if not self._cancelled:
-                self.signals.error.emit(str(e))
-
-    def cancel(self):
-        self._cancelled = True
+            if install_update(self.download_path, self.release):
+                self.prepared.emit()
+            else:
+                self.failed.emit("Installation failed. Please try again or visit the GitHub release page.")
+        except UpdateVerificationError as exc:
+            self.failed.emit(str(exc))
+        except Exception:
+            debug_log("Update preparation failed", "updater")
+            self.failed.emit("Jarvis couldn't prepare the update. Please try again.")
 
 
 def get_app_path() -> Path:
@@ -594,8 +718,8 @@ def startup_check_enabled() -> bool:
     try:
         from jarvis.config import read_config_file
         return read_config_file().get(STARTUP_CHECK_KEY) is True
-    except Exception as exc:
-        debug_log(f"update check: could not read its setting: {type(exc).__name__}", "updater")
+    except Exception:
+        debug_log("Update check could not read its setting", "updater")
         return False
 
 
@@ -629,15 +753,8 @@ def update_install_blocker() -> Optional[str]:
     return None
 
 
-def install_update_macos(download_path: Path) -> bool:
-    """Install update on macOS.
-
-    Strategy mirrors Linux: write a shell script that waits for the current
-    process to exit, replaces the .app bundle with `rm -rf` + `mv`, relaunches
-    via `open`, and cleans up temp. Using plain Unix file operations avoids
-    the Finder/AppleScript automation prompts that were failing mid-install
-    and leaving users with a trashed app and no replacement.
-    """
+def install_update_macos(archive: BinaryIO) -> bool:
+    """Extract the verified bundle and launch the detached macOS installer."""
     import plistlib
 
     app_path = get_app_path()
@@ -648,11 +765,13 @@ def install_update_macos(download_path: Path) -> bool:
     current_pid = os.getpid()
 
     try:
-        _extract_macos_bundle(download_path, temp_dir)
+        payload = (temp_dir / "payload").resolve()
+        payload.mkdir()
+        _extract_macos_bundle(archive, payload)
 
-        new_app_path = temp_dir / "Jarvis.app"
+        new_app_path = payload / "Jarvis.app"
 
-        if not new_app_path.exists():
+        if not new_app_path.is_dir() or new_app_path.is_symlink():
             raise FileNotFoundError("Jarvis.app not found in download")
 
         # Read the executable name from the new bundle's Info.plist rather
@@ -665,8 +784,8 @@ def install_update_macos(download_path: Path) -> bool:
             try:
                 with info_plist.open("rb") as fp:
                     binary_name = plistlib.load(fp).get("CFBundleExecutable", binary_name)
-            except Exception as e:
-                debug_log(f"Could not read CFBundleExecutable, defaulting to {binary_name}: {e}", "updater")
+            except Exception:
+                debug_log("Could not read CFBundleExecutable", "updater")
 
         escaped_app = _escape_shell_path(app_path)
         escaped_backup = _escape_shell_path(app_path.with_suffix(app_path.suffix + ".backup"))
@@ -748,13 +867,13 @@ rm -rf {escaped_temp}
 
         return True
 
-    except Exception as e:
-        debug_log(f"macOS update failed: {e}", "updater")
+    except Exception:
+        debug_log("macOS update preparation failed", "updater")
         shutil.rmtree(temp_dir, ignore_errors=True)
         return False
 
 
-def install_update_windows(download_path: Path) -> bool:
+def install_update_windows(archive: BinaryIO) -> bool:
     """Install update on Windows.
 
     Strategy:
@@ -766,8 +885,6 @@ def install_update_windows(download_path: Path) -> bool:
        - Relaunch the executable and clean up temp directory
     3. Execute batch script and exit
     """
-    import zipfile
-
     temp_dir = Path(tempfile.mkdtemp())
     result_file = get_update_result_path()
 
@@ -777,12 +894,13 @@ def install_update_windows(download_path: Path) -> bool:
         except OSError:
             pass
 
-        with zipfile.ZipFile(download_path, "r") as zf:
-            zf.extractall(temp_dir)
+        payload = temp_dir / "payload"
+        payload.mkdir()
+        _extract_zip(archive, payload)
 
-        new_exe_path = temp_dir / "Jarvis.exe"
+        new_exe_path = payload / "Jarvis.exe"
 
-        if not new_exe_path.exists():
+        if not new_exe_path.is_file():
             raise FileNotFoundError("Jarvis.exe not found in download")
 
         # find.exe is named in full because Git can put a different find first on PATH.
@@ -809,14 +927,14 @@ def install_update_windows(download_path: Path) -> bool:
 
         return True
 
-    except Exception as e:
-        debug_log(f"Windows update failed: {e}", "updater")
+    except Exception:
+        debug_log("Windows update preparation failed", "updater")
         # Clean up temp dir on failure
         shutil.rmtree(temp_dir, ignore_errors=True)
         return False
 
 
-def install_update_linux(download_path: Path) -> bool:
+def install_update_linux(archive: BinaryIO) -> bool:
     """Install update on Linux.
 
     Strategy:
@@ -828,19 +946,18 @@ def install_update_linux(download_path: Path) -> bool:
        - Clean up temp directory
     3. Execute script and exit
     """
-    import tarfile
-
     app_dir = get_app_path()
     temp_dir = Path(tempfile.mkdtemp())
     current_pid = os.getpid()
 
     try:
-        with tarfile.open(download_path, "r:gz") as tf:
-            tf.extractall(temp_dir)
+        payload = temp_dir / "payload"
+        payload.mkdir()
+        _extract_linux_bundle(archive, payload)
 
-        new_app_dir = temp_dir / "Jarvis"
+        new_app_dir = payload / "Jarvis"
 
-        if not new_app_dir.exists():
+        if not new_app_dir.is_dir() or new_app_dir.is_symlink():
             raise FileNotFoundError("Jarvis directory not found in download")
 
         # Escape paths using single quotes to prevent shell injection
@@ -894,16 +1011,48 @@ rm -rf {escaped_temp}
 
         return True
 
-    except Exception as e:
-        debug_log(f"Linux update failed: {e}", "updater")
+    except Exception:
+        debug_log("Linux update preparation failed", "updater")
+        shutil.rmtree(temp_dir, ignore_errors=True)
         return False
 
 
-def install_update(download_path: Path) -> bool:
-    """Install update for current platform."""
-    if sys.platform == "darwin":
-        return install_update_macos(download_path)
-    elif sys.platform == "win32":
-        return install_update_windows(download_path)
-    else:
-        return install_update_linux(download_path)
+def install_update(download_path: Path, release: ReleaseInfo) -> bool:
+    """Verify a private copy of the archive before preparing an installer."""
+    # The extractor reads the verified open copy and never reopens the download by path.
+    with tempfile.TemporaryFile(dir=download_path.parent) as archive:
+        try:
+            if message := release.verification_error():
+                raise UpdateVerificationError(message)
+            with download_path.open("rb") as source:
+                chunks = iter(lambda: source.read(_UPDATE_CHUNK_BYTES), b"")
+                for _ in _write_verified_chunks(chunks, archive, release):
+                    pass
+        except (OSError, UpdateVerificationError) as exc:
+            debug_log("Update archive failed verification before installation", "updater")
+            try:
+                download_path.unlink(missing_ok=True)
+            except OSError:
+                debug_log("Update download cleanup failed", "updater")
+            if isinstance(exc, UpdateVerificationError):
+                raise
+            raise UpdateVerificationError("Jarvis couldn't verify the saved update download.") from exc
+
+        archive.seek(0)
+        debug_log("Update archive verified before installation", "updater")
+        save_pending_update(
+            release.asset_id, release.version, extract_commit_from_release_notes(release.release_notes or ""),
+        )
+        launched = False
+        try:
+            if sys.platform == "darwin":
+                launched = install_update_macos(archive)
+            elif sys.platform == "win32":
+                launched = install_update_windows(archive)
+            else:
+                launched = install_update_linux(archive)
+            return launched
+        finally:
+            if not launched:
+                clear_pending_update()
+            debug_log("Update installer prepared" if launched else "Update installer failed", "updater")

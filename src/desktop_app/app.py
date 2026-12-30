@@ -2841,11 +2841,9 @@ class JarvisSystemTray:
         wizard = SetupWizard()
         result = wizard.exec()
 
-        # Restart daemon only when the wizard was completed.
-        # Cancelling means the user didn't finalise their setup, so
-        # we leave the daemon stopped rather than starting with a
-        # potentially incomplete configuration.
-        if result == QWizard.DialogCode.Accepted:
+        # Each page saves whole settings as it is passed, so leaving part-way is
+        # safe to run with, and Jarvis comes back if it was running before.
+        if was_listening or result == QWizard.DialogCode.Accepted:
             self.start_daemon()
 
     def _settings_status(self, state: str) -> None:
@@ -3918,29 +3916,35 @@ def _check_openai_compat_reachable(cfg, timeout_sec: float = 4.0) -> bool:
         return False
 
 
-def _build_unreachable_message(cfg) -> str:
+def _build_unreachable_message(cfg, offer_wizard: bool = True) -> str:
     """Build the message text for the unreachable server dialog,
     without Qt dependencies so tests can verify it directly."""
     base = (getattr(cfg, "llm_base_url", "") or "").strip() or "your configured server"
+    remedy = (
+        "You can open the Setup Wizard to change your server, or close and adjust Settings later"
+        if offer_wizard else "You can close this and adjust Settings"
+    )
     return (
         f"Jarvis couldn't reach a ready LLM server at {base}.\n\n"
         "Make sure your local server (for example LM Studio, Ollama, llama.cpp, "
         "vLLM) is running with a model loaded, and Jarvis will connect "
         "automatically.\n\n"
-        "You can open the Setup Wizard to change your server, or close and "
-        "adjust Settings later via the tray menu \u2192 Settings \u2192 AI Models."
+        f"{remedy} via the tray menu \u2192 Settings \u2192 AI Models."
     )
 
 
-def _show_openai_unreachable_dialog(cfg, splash: QWidget) -> None:
+def _show_openai_unreachable_dialog(cfg, splash: QWidget, setup: Optional[_LaunchSetup] = None) -> None:
     """Suspend the startup splash while the warning or setup wizard is open."""
     from PyQt6.QtWidgets import QMessageBox
 
+    setup = setup or _LaunchSetup()
+    offer_wizard = not setup.opened
     dialog = QMessageBox()
     dialog.setWindowTitle("Jarvis")
-    dialog.setText(_build_unreachable_message(cfg))
+    dialog.setText(_build_unreachable_message(cfg, offer_wizard))
     dialog.setIcon(QMessageBox.Icon.Warning)
-    open_wizard_btn = dialog.addButton("Open Setup Wizard", QMessageBox.ButtonRole.ActionRole)
+    open_wizard_btn = (dialog.addButton("Open Setup Wizard", QMessageBox.ButtonRole.ActionRole)
+                       if offer_wizard else None)
     dialog.addButton("Close", QMessageBox.ButtonRole.RejectRole)
     splash_was_visible = splash.isVisible()
     splash.hide()
@@ -3948,13 +3952,13 @@ def _show_openai_unreachable_dialog(cfg, splash: QWidget) -> None:
     debug_log("startup splash hidden for server recovery dialog", "startup")
     try:
         dialog.exec()
-        if dialog.clickedButton() == open_wizard_btn:
-            _run_setup_wizard()
+        if open_wizard_btn is not None and dialog.clickedButton() == open_wizard_btn:
+            setup.run()
     finally:
         splash.setVisible(splash_was_visible)
 
 
-def _warn_if_unsupported_model(splash: QWidget) -> bool:
+def _warn_if_unsupported_model(splash: QWidget, setup: Optional[_LaunchSetup] = None) -> bool:
     """Warn about a chat model the app does not offer, then let start-up continue.
 
     The splash is hidden while the warning and any setup wizard opened from it
@@ -3972,7 +3976,7 @@ def _warn_if_unsupported_model(splash: QWidget) -> bool:
     try:
         if show_unsupported_model_dialog(unsupported_model):
             print("🔧 Opening setup wizard to change model...", flush=True)
-            if not _run_setup_wizard():
+            if not (setup or _LaunchSetup()).run():
                 print("   ↩️ Setup wizard cancelled, continuing with the configured model", flush=True)
                 debug_log("unsupported-model wizard cancelled; start-up continues", "startup")
     finally:
@@ -3980,8 +3984,11 @@ def _warn_if_unsupported_model(splash: QWidget) -> bool:
     return True
 
 
-def _run_setup_wizard() -> bool:
-    """Create and show the SetupWizard modally. Returns True if accepted."""
+def _run_setup_wizard() -> Optional[bool]:
+    """Create and show the SetupWizard modally.
+
+    Returns True if accepted, False if the person left it, and None if it could not be opened.
+    """
     try:
         from desktop_app.setup_wizard import SetupWizard
         wizard = SetupWizard()
@@ -3991,7 +3998,72 @@ def _run_setup_wizard() -> bool:
         return wizard.exec() == wizard.DialogCode.Accepted
     except Exception as e:
         print(f"  ❌ Failed to create setup wizard: {e}", flush=True)
-        return False
+        debug_log(f"setup wizard could not be opened ({type(e).__name__})", "startup")
+        return None
+
+
+def _mark_new_install() -> None:
+    """Remember a first launch, so setup is offered even on a computer that is already ready.
+
+    A new install has neither a settings file nor a memory database. Call before anything
+    creates either. A file that cannot be examined counts as existing.
+    """
+    try:
+        from jarvis.config import _config_path, get_default_config, update_config_values
+        for path in (_config_path(), Path(get_default_config()["db_path"]).expanduser()):
+            try:
+                path.stat()
+                return
+            except FileNotFoundError:
+                continue
+        if update_config_values({"first_setup_pending": True}):
+            debug_log("new install: first-time setup is pending", "startup")
+        else:
+            debug_log("new install, but first-time setup could not be recorded as pending", "startup")
+    except Exception as exc:
+        debug_log(f"new install check skipped ({type(exc).__name__})", "startup")
+
+
+def _setup_needed(force_server_check: bool = False) -> bool:
+    """Whether a technical requirement is missing, asked without blocking the GUI thread."""
+    from PyQt6.QtCore import QEventLoop
+    needed = [True]
+    worker = SetupCheckWorker(force_server_check)
+    worker.check_done.connect(lambda result: needed.__setitem__(0, result))
+    # Connect both slots before starting, or a quick answer could be missed and never end the loop.
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return needed[0]
+
+
+class _LaunchSetup:
+    """The setup wizard during one launch, which opens it at most once."""
+
+    def __init__(self):
+        self.opened = False
+
+    def run(self) -> Optional[bool]:
+        """Open the wizard, returning what ``_run_setup_wizard`` does."""
+        self.opened = True
+        return _run_setup_wizard()
+
+    def run_required(self, force_server_check: bool = False) -> bool:
+        """Open the wizard because something Jarvis needs is missing. False means do not start.
+
+        Leaving first-time setup is not leaving Jarvis once everything it needs is there.
+        """
+        result = self.run()
+        if result:
+            return True
+        from desktop_app.setup_wizard import finish_first_setup, first_setup_pending
+        if not first_setup_pending() or _setup_needed(force_server_check):
+            return False
+        if result is False:
+            finish_first_setup()
+        debug_log("first-time setup left with everything needed in place", "startup")
+        return True
 
 
 def _smoke_test_main() -> int:
@@ -4076,12 +4148,17 @@ class SetupCheckWorker(KeepAliveWorker):
 
     check_done = pyqtSignal(bool)  # Emits True if setup wizard needed
 
+    def __init__(self, force_server_check: bool = False):
+        super().__init__()
+        self.force_server_check = force_server_check
+
     def run(self):
         try:
             # Lazy import: app.py keeps setup_wizard loading deferred past
             # crash-logging setup, so resolve it from the worker thread.
             from desktop_app.setup_wizard import should_show_setup_wizard
-            result = should_show_setup_wizard()
+            result = (should_show_setup_wizard(force_server_check=True) if self.force_server_check
+                      else should_show_setup_wizard())
             self.check_done.emit(result)
         except Exception as e:
             print(f"  ❌ Setup check failed: {e}", flush=True)
@@ -4339,6 +4416,9 @@ def main() -> int:
             print("👋 Exiting.", flush=True)
             return 0
 
+    # Before anything can create the settings file or the memory database.
+    _mark_new_install()
+
     # Check for previous crash BEFORE setting up new crash logging
     # This way we can read the old crash log before it's overwritten
     previous_crash = check_previous_crash()
@@ -4425,30 +4505,16 @@ def main() -> int:
             traceback.print_exc()
             raise
 
-        # Run setup check in background thread to keep splash animation alive
         from PyQt6.QtCore import QEventLoop
 
-        setup_check_result = [None]  # Use list to allow modification in closure
+        setup = _LaunchSetup()
 
-        def on_setup_check_done(needs_wizard: bool):
-            setup_check_result[0] = needs_wizard
-
-        worker = SetupCheckWorker()
-        worker.check_done.connect(on_setup_check_done)
-
-        # Use QEventLoop to wait while keeping UI fully responsive
-        # This allows the splash animation to run smoothly. Connect both slots
-        # before starting, or a quick answer could be missed and never end the loop.
-        loop = QEventLoop()
-        worker.check_done.connect(loop.quit)
-        worker.start()
-        loop.exec()
-
-        if setup_check_result[0]:
+        # The check runs off the GUI thread to keep the splash animation alive.
+        if _setup_needed():
             splash.hide()
             app.processEvents()
             print("🔧 Setup required - launching setup wizard...", flush=True)
-            if not _run_setup_wizard():
+            if not setup.run_required(force_server_check=True):
                 print("Setup wizard cancelled - exiting", flush=True)
                 return 0
             print("✅ Setup wizard completed successfully", flush=True)
@@ -4483,7 +4549,7 @@ def main() -> int:
 
             if not _reach[0]:
                 print("⚠️ LLM server not reachable at startup", flush=True)
-                _show_openai_unreachable_dialog(_provider_cfg, splash)
+                _show_openai_unreachable_dialog(_provider_cfg, splash, setup)
                 _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
 
         # Default ownership: not started by us. Re-assigned below if Jarvis
@@ -4586,11 +4652,14 @@ def main() -> int:
                     is_running, version = _wait_for_ollama_async(splash, max_wait=15.0, wait_interval=0.5)
                     if is_running:
                         print(f"✅ Ollama server started (version {version})", flush=True)
+                    elif setup.opened:
+                        print("⚠️ Ollama server failed to start; setup has already run, continuing", flush=True)
+                        debug_log("server still down after setup: not opening it again", "startup")
                     else:
                         print("⚠️ Ollama server failed to start within timeout", flush=True)
                         splash.hide()
                         app.processEvents()
-                        if not _run_setup_wizard():
+                        if not setup.run_required(force_server_check=True):
                             print("Setup wizard cancelled - exiting", flush=True)
                             return 0
                         _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
@@ -4637,12 +4706,16 @@ def main() -> int:
                 if normalize_model(m) not in installed_normalized and m not in installed_models
             ]
 
-            if missing_models and _chat_on_ollama:
+            if missing_models and _chat_on_ollama and setup.opened:
+                print(f"⚠️ Missing required models: {missing_models}", flush=True)
+                print("   ↩️ Setup has already run; install them from Help > Setup Wizard", flush=True)
+                debug_log("models still missing after setup: not opening it again", "startup")
+            elif missing_models and _chat_on_ollama:
                 splash.hide()
                 app.processEvents()
                 print(f"⚠️ Missing required models: {missing_models}", flush=True)
                 print("🔧 Opening setup wizard to install missing models...", flush=True)
-                if not _run_setup_wizard():
+                if not setup.run_required(force_server_check=True):
                     print("Setup wizard cancelled - exiting", flush=True)
                     return 0
                 _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
@@ -4683,14 +4756,27 @@ def main() -> int:
             except Exception as exc:
                 debug_log(f"Startup VRAM check failed: {exc}", "vram")
 
-        if _chat_on_ollama:
+        # A wizard already shown this launch is where the model was just chosen.
+        if _chat_on_ollama and not setup.opened:
             # Check if the user is on an unsupported chat model. Only meaningful
             # on the Ollama path — an OpenAI-compatible model name is not in the
             # Ollama catalogue and must not be flagged here.
             splash.set_status("Checking model compatibility...")
-            if _warn_if_unsupported_model(splash):
+            if _warn_if_unsupported_model(splash, setup):
                 splash.set_status("Model check complete!")
                 app.processEvents()
+
+        from desktop_app.setup_wizard import finish_first_setup, first_setup_pending
+        if not setup.opened and first_setup_pending():
+            # Everything Jarvis needs is here, so leaving this starts Jarvis as usual.
+            splash.hide()
+            app.processEvents()
+            print("👋 Opening first-time setup...", flush=True)
+            if setup.run() is False:
+                finish_first_setup()
+                print("   ↩️ Setup left; it stays available under Help > Setup Wizard", flush=True)
+            splash.show()
+            app.processEvents()
 
         splash.set_status("Loading Jarvis...")
         print("Initializing JarvisSystemTray...", flush=True)

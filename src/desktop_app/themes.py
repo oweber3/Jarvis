@@ -1090,18 +1090,6 @@ _THEME_TEMPLATE = Template("""
     }
 
 
-    QWizard QLabel#setupStage {
-        color: $text_muted;
-        font-size: 12px;
-        padding: 6px 10px;
-        border-bottom: 2px solid $border;
-    }
-
-    QWizard QLabel#setupStage[active="true"] {
-        color: $text_primary;
-        border-color: $accent_primary;
-    }
-
     QWizard QLabel#section_title {
         color: $text_primary;
         font-size: 15px;
@@ -1217,6 +1205,9 @@ LINE_ICONS: dict[str, str] = {
     "orb": '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M3.5 12h3M17.5 12h3"/>',
     "switch": '<path d="M4 8h13.5M14 4.5L17.5 8 14 11.5M20 16H6.5M10 12.5L6.5 16l3.5 3.5"/>',
     "pause": '<path d="M9 6v12M15 6v12"/>',
+    "volume": ('<path d="M4.5 9.5h3L12 5.5v13l-4.5-4h-3z"/>'
+               '<path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>'),
+    "muted": '<path d="M4.5 9.5h3L12 5.5v13l-4.5-4h-3z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
     "trash": ('<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 10.5v6M14 10.5v6"/>'),
     "sliders": ('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/>'
                 '<circle cx="9" cy="17" r="2"/>'),
@@ -1487,6 +1478,260 @@ def themed_stylesheet(extra: str = "") -> str:
     """The shared stylesheet with its SVG indicator icons, followed by ``extra`` rules."""
     icon_css = _ICON_STYLESHEET_TEMPLATE.format(**_ensure_icons())
     return HUD_THEME_STYLESHEET + icon_css + extra
+
+
+# ---- Meeting Jarvis (the setup window) -------------------------------------
+#
+# Rules for the first-time setup window only, applied to it after the shared
+# stylesheet. Every selector starts at ``QWizard#setupWindow``.
+
+FONT_DISPLAY = "'Segoe UI Variable Display', 'Segoe UI', '.AppleSystemUIFont', sans-serif"
+
+
+def _channels(colour: str) -> tuple[float, float, float]:
+    return tuple(int(colour[index:index + 2], 16) / 255 for index in (1, 3, 5))
+
+
+def _luminance(colour: str) -> float:
+    linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+              for value in _channels(colour)]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast_ratio(first: str, second: str) -> float:
+    """The WCAG contrast between two ``#rrggbb`` colours, from 1 to 21."""
+    low, high = sorted((_luminance(first), _luminance(second)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def setup_accent(orb: str, palette: dict[str, str]) -> str:
+    """The chosen orb colour, as near as it can be while staying readable on ``palette``.
+
+    It reads as text on the window (4.5:1) and as a line or dot on the raised surface (3:1).
+    """
+    light = _luminance(palette["bg_primary"]) > 0.5
+    _, bright, shade = ORB_VARIANTS.get(orb, ORB_VARIANTS["blue"])
+    tone = shade if light else bright
+    towards = _channels(palette["text_primary"])
+    for step in range(21):
+        mixed = [own + (other - own) * step / 20 for own, other in zip(tone, towards)]
+        accent = "#" + "".join(f"{round(value * 255):02x}" for value in mixed)
+        if (contrast_ratio(accent, palette["bg_primary"]) >= 4.5
+                and contrast_ratio(accent, palette["bg_tertiary"]) >= 3.0):
+            return accent
+    return palette["text_primary"]
+
+
+def setup_surface(palette: dict[str, str]) -> str:
+    """The soft fill of pills, fields and bubbles: a step off the window in either appearance."""
+    return palette["bg_secondary" if _luminance(palette["bg_primary"]) > 0.5 else "bg_tertiary"]
+
+
+_SETUP_TEMPLATE = Template("""
+    QWizard#setupWindow QLabel, QWizard#setupWindow QAbstractButton {
+        font-family: $font_ui;
+    }
+    QWizard#setupWindow QLabel#title {
+        font-family: $font_display;
+        font-size: 30px;
+        font-weight: 600;
+    }
+    QWizard#setupWindow QLabel#subtitle {
+        color: $text_muted;
+        font-size: 16px;
+    }
+    QWizard#setupWindow QLabel#hint, QWizard#setupWindow QLabel#description {
+        font-size: 13px;
+    }
+    QWizard#setupWindow QLabel#setupTip {
+        color: $text_muted;
+        font-size: 15px;
+    }
+    QWizard#setupWindow QLabel#notice_warning {
+        font-size: 15px;
+    }
+    QWizard#setupWindow QLabel#setupLarge {
+        font-size: 19px;
+    }
+    QWizard#setupWindow QLabel#setupBubble {
+        background: $surface;
+        border-radius: 16px;
+        padding: 14px 20px;
+        font-size: 16px;
+    }
+    QWizard#setupWindow QLabel#heading_large {
+        font-size: 15px;
+        font-weight: 600;
+    }
+
+    /* Content sits on the window itself; only a choice draws a shape around it. */
+    QWizard#setupWindow QFrame#card {
+        background: transparent;
+        border: none;
+    }
+    QWizard#setupWindow QFrame#card[selected="false"] {
+        background: $surface;
+        border: 2px solid transparent;
+        border-radius: 16px;
+    }
+    QWizard#setupWindow QFrame#card[selected="true"] {
+        background: $surface;
+        border: 2px solid $accent;
+        border-radius: 16px;
+    }
+    QWizard#setupWindow QFrame#card[selected] QLabel,
+    QWizard#setupWindow QFrame#card[selected] QRadioButton {
+        background: transparent;
+    }
+    QWizard#setupWindow QFrame#setupRule {
+        background: $hairline;
+        border: none;
+        min-height: 1px;
+        max-height: 1px;
+    }
+
+    /* Buttons: one solid main button, soft secondary ones and quiet links. */
+    QWizard#setupWindow QPushButton {
+        background: $surface;
+        color: $text_primary;
+        border: 2px solid transparent;
+        border-radius: 18px;
+        padding: 6px 16px;
+        min-height: 20px;
+        font-size: 14px;
+    }
+    QWizard#setupWindow QPushButton:hover {
+        background: $bg_hover;
+    }
+    QWizard#setupWindow QPushButton:focus {
+        border-color: $accent;
+    }
+    QWizard#setupWindow QPushButton:disabled {
+        color: $text_muted;
+        background: $surface;
+    }
+    QWizard#setupWindow QPushButton#setupNext {
+        background: $text_primary;
+        color: $bg_primary;
+        border: 2px solid $text_primary;
+        border-radius: 21px;
+        padding: 8px 24px;
+        min-height: 22px;
+        font-weight: 600;
+    }
+    QWizard#setupWindow QPushButton#setupNext:hover {
+        background: $text_secondary;
+        border-color: $text_secondary;
+    }
+    QWizard#setupWindow QPushButton#setupNext:focus {
+        border-color: $accent;
+    }
+    QWizard#setupWindow QPushButton#setupNext:disabled {
+        background: $surface;
+        color: $text_muted;
+        border-color: $surface;
+    }
+    QWizard#setupWindow QPushButton#setupQuiet, QWizard#setupWindow QPushButton#setupIcon {
+        background: transparent;
+        color: $text_muted;
+        min-width: 0;
+        padding: 6px 12px;
+        font-size: 13px;
+    }
+    QWizard#setupWindow QPushButton#setupQuiet:hover, QWizard#setupWindow QPushButton#setupIcon:hover {
+        background: $surface;
+        color: $text_primary;
+    }
+    QWizard#setupWindow QPushButton#setupQuiet:disabled {
+        background: transparent;
+        color: $hairline;
+    }
+    QWizard#setupWindow QPushButton#setupIcon {
+        padding: 6px 8px;
+    }
+
+    QWizard#setupWindow QRadioButton#setupPill {
+        background: $surface;
+        border: 2px solid transparent;
+        border-radius: 20px;
+        padding: 7px 18px;
+        min-height: 22px;
+        spacing: 0;
+        font-size: 14px;
+    }
+    QWizard#setupWindow QRadioButton#setupPill::indicator {
+        width: 0;
+        height: 0;
+        border: none;
+        image: none;
+    }
+    QWizard#setupWindow QRadioButton#setupPill:checked {
+        border-color: $accent;
+    }
+    QWizard#setupWindow QRadioButton#setupPill:focus {
+        background: $bg_hover;
+    }
+
+    /* Fields. */
+    QWizard#setupWindow QLineEdit, QWizard#setupWindow QPlainTextEdit,
+    QWizard#setupWindow QTextEdit, QWizard#setupWindow QComboBox {
+        background: $surface;
+        border: 2px solid transparent;
+        border-radius: 12px;
+        padding: 6px 10px;
+        selection-background-color: $accent;
+        selection-color: $bg_primary;
+    }
+    QWizard#setupWindow QLineEdit:focus, QWizard#setupWindow QPlainTextEdit:focus,
+    QWizard#setupWindow QTextEdit:focus, QWizard#setupWindow QComboBox:focus {
+        border-color: $accent;
+    }
+    QWizard#setupWindow QComboBox QLineEdit {
+        background: transparent;
+        border: none;
+        padding: 0;
+    }
+    QWizard#setupWindow QLineEdit#setupName {
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid $accent;
+        border-radius: 0;
+        padding: 4px 2px 8px 2px;
+        font-size: 24px;
+    }
+
+    QWizard#setupWindow QCheckBox:focus, QWizard#setupWindow QRadioButton#choice:focus {
+        color: $accent;
+    }
+    QWizard#setupWindow QRadioButton#heading_large:focus {
+        color: $accent;
+    }
+    QWizard#setupWindow QCheckBox::indicator:checked, QWizard#setupWindow QRadioButton::indicator:checked {
+        background-color: $accent;
+        border-color: $accent;
+    }
+    QWizard#setupWindow QRadioButton#setupPill::indicator:checked {
+        background: transparent;
+    }
+    QWizard#setupWindow QSlider::sub-page:horizontal {
+        background: $accent;
+    }
+    QWizard#setupWindow QSlider::handle:horizontal:focus {
+        background: $accent;
+    }
+    QWizard#setupWindow QProgressBar::chunk {
+        background: $accent;
+    }
+""")
+
+
+def setup_stylesheet(orb: str, palette: Optional[dict[str, str]] = None) -> str:
+    """The setup window's own rules for the chosen orb colour and the current appearance."""
+    colours = dict(palette or HUD_COLORS)
+    return _SETUP_TEMPLATE.substitute({
+        **colours, "font_ui": FONT_UI, "font_display": FONT_DISPLAY,
+        "accent": setup_accent(orb, colours), "surface": setup_surface(colours),
+    })
 
 
 def resolve_appearance(choice, scheme) -> str:

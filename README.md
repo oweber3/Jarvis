@@ -39,7 +39,7 @@ Your conversation memory stays on your computer by default. Sensitive informatio
 | Windows · x64 | `Jarvis-Windows-x64.zip` | Extract, then run `Jarvis.exe` |
 | Linux · x64 | `Jarvis-Linux-x64.tar.gz` | Extract, then run `./Jarvis/Jarvis` |
 
-**2. Choose your local models.** The setup wizard guides you through speech recognition and a model server. Running it again keeps custom models and saved keys. Remove keys separately in Settings. Use [Ollama](https://ollama.com/download), or connect an OpenAI-compatible server you already run, such as LM Studio, oMLX or llama.cpp. An optional step lets you allow the Claude and Codex reply modes; leave them off to stay fully offline.
+**2. Follow setup.** Jarvis opens it the first time you start. **Get started** asks only for what is missing: [Ollama](https://ollama.com/download) and its models, downloaded when you say so. **I'd rather choose every setting** also offers speech recognition and a model server of your own. Running setup again (tray menu, **Help → Setup Wizard**) keeps your settings and saved keys. Remove keys separately in Settings. The server can be Ollama or an OpenAI-compatible one you already run, such as LM Studio, oMLX or llama.cpp. The longer route also lets you allow the Claude and Codex reply modes; leave them off to stay fully offline.
 
 **3. Make it yours.** Allow microphone access and let the first model downloads finish. When Jarvis reports that it is listening, try:
 
@@ -158,7 +158,15 @@ The supporting desktop interfaces keep setup, activity and settings within reach
 
 ### A guided start
 
-Choose the runtime that fits your machine. Setup walks through local models, speech and optional capabilities without requiring you to edit a configuration file.
+Setup is a short meeting with Jarvis. He asks one question at a time, out loud if you like (there is a mute button on every page), and his orb listens and thinks as you go. **Get started** sorts out only what your computer still needs, then gets to know you. Every personal step can be skipped, and you never have to edit a configuration file:
+
+- **Your name**, and anything else Jarvis should know
+- **How Jarvis talks**: a personality and a voice, with a sample
+- **Your memories**: paste what another assistant knows about you and choose what to keep
+- **What else you use**: Apple Music, and where to set up calendar, email and smart home
+- **Your microphone**: say something and watch Jarvis hear you
+
+If you would rather choose the runtime yourself, pick **I'd rather choose every setting**.
 
 <p align="center">
   <img src="docs/img/setup-provider.png" alt="Current setup wizard with separate cards for Ollama and an OpenAI-compatible local server" width="900">
@@ -260,7 +268,7 @@ Connect MCP servers for browser automation, Home Assistant, GitHub, databases an
 
 ### Switching who answers
 
-Jarvis answers with its local model by default. If you allow them in **Settings → Assistant** (or on the setup wizard's optional **Cloud reply modes** step, which also checks that each one is installed and signed in), it can instead hand requests to **ChatGPT through Codex** or **Claude through Claude Code**, both running hidden in the background. You can also configure one API provider under **Settings → Assistant → Custom API**. Switch between allowed modes at any time.
+Jarvis answers with its local model by default. If you allow them in **Settings → Assistant** (or on the setup wizard's optional **Cloud reply modes** step under **I'd rather choose every setting**, which also checks that each one is installed and signed in), it can instead hand requests to **ChatGPT through Codex** or **Claude through Claude Code**, both running hidden in the background. You can also configure one API provider under **Settings → Assistant → Custom API**. Switch between allowed modes at any time.
 
 - Say "Jarvis, use Claude", "use ChatGPT", "use API mode" or "go local".
 - Pick a mode under **Reply Mode** in the tray menu.

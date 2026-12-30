@@ -644,8 +644,8 @@ class TestProviderChoicePage:
         with patch("desktop_app.setup_wizard.SetupWizard", MagicMock):
             assert page.nextId() == 5
 
-    def test_wizard_starts_on_whisper(self, qapp):
-        """Whisper setup is the first step — it has no LLM dependencies
+    def test_choosing_everything_starts_the_technical_part_on_whisper(self, qapp):
+        """Whisper setup is the first technical step: it has no LLM dependencies
         and informs VRAM calculations on the Models page."""
         import tempfile
         from pathlib import Path
@@ -656,7 +656,9 @@ class TestProviderChoicePage:
         try:
             with patch("jarvis.config.default_config_path", return_value=cfg_path):
                 wiz = SetupWizard()
-            assert wiz.startId() == wiz.mlx_whisper_page_id
+                wiz.start_page.choose(recommended=False)
+                assert wiz.startId() == wiz.start_page_id
+                assert wiz.start_page.nextId() == wiz.mlx_whisper_page_id
         finally:
             cfg_path.unlink(missing_ok=True)
 
@@ -730,6 +732,7 @@ class TestCloudModesPage:
         assert _wait_until(lambda: not page.checking())
 
     def test_both_provider_branches_reach_it_before_dictation(self, wizard):
+        wizard.start_page.choose(recommended=False)
         assert wizard.models_page.nextId() == wizard.cloud_modes_page_id
         assert wizard.openai_compat_page.nextId() == wizard.cloud_modes_page_id
         assert wizard.cloud_modes_page.nextId() == wizard.dictation_page_id
@@ -1361,7 +1364,7 @@ class TestModelsPageUI:
         monkeypatch.setattr(wizard, "detect_total_vram_mb", lambda: None)
         monkeypatch.setattr(wizard.CommandWorker, "start", lambda worker: None)
         page = wizard.ModelsPage()
-        monkeypatch.setattr(page, "_save_model_to_config", lambda: True)
+        monkeypatch.setattr(page, "_save_model_to_config", lambda **_k: True)
         page._install_models()
         controls = (page._chat_combo, page._fast_combo, page._link_cb, page.install_btn, page.skip_btn)
         assert not any(control.isEnabled() for control in controls)

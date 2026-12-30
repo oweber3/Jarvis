@@ -1211,6 +1211,8 @@ def _ensure_dict(value: Any) -> Dict[str, Any]:
 def get_default_config() -> Dict[str, Any]:
     """Returns the default configuration values."""
     return {
+        # True from a new install's first launch until first-time setup is finished or left.
+        "first_setup_pending": False,
         "windows_tools_enabled": True,
         "windows_app_aliases": {},
         "windows_path_aliases": {},

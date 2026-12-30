@@ -3,7 +3,7 @@
 Run with the project's Python environment:
     PYTHONPATH=src python scripts/capture_readme_screenshots.py
 
-No daemon is launched and nothing is shown on the screen: the widgets are built
+No daemon is launched, nothing is spoken and nothing is shown on the screen: the widgets are built
 offscreen from demo data (see ``ui_windows.py``) and rendered at twice the size.
 Configuration, credentials and the orb state file are isolated; network access
 and worker starts are blocked. Images are unretouched widget captures, not
