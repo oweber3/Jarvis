@@ -786,6 +786,7 @@ class BringMemoriesPage(_OptionalPage):
     """Three steps in one page: ask the other assistant, pick what to keep, decide on sharing."""
 
     orb_size = "small"
+    column_width = 580      # keeps the opening question on one line
     dot = "memories"
 
     _ASK = ("Does another assistant already know you?",
@@ -868,9 +869,8 @@ class BringMemoriesPage(_OptionalPage):
     def first_focus(self):
         if self._step == "ask":
             return self._copy
-        if self._step == "found" and self._items:
-            return self._items[0][0]
-        return next((self._sharing[key] for key in _CLOUD_MODES if key in self._enabled_modes), None)
+        # Enter keeps what is ticked, or moves on; the lines and boxes are a Tab away.
+        return super().first_focus()
 
     def _go(self, step):
         changed = step != self._step
@@ -1072,7 +1072,7 @@ class ConnectPage(_OptionalPage):
         )
         self._music = QCheckBox("Enable Apple Music")
         self._music.setObjectName("option")
-        music.addWidget(self._music)
+        music.addWidget(self._music, alignment=Qt.AlignmentFlag.AlignLeft)
         self._body.addWidget(rule())
         home = self._connection_row(
             "Smart home", "home",
@@ -1098,9 +1098,6 @@ class ConnectPage(_OptionalPage):
         row.addLayout(words, 1)
         self._body.addWidget(frame)
         return words
-
-    def first_focus(self):
-        return self._music
 
     def initializePage(self):
         settings = self._read_settings()
@@ -1280,6 +1277,9 @@ class TryItPage(_OptionalPage):
                 self._set_devices(worker.outcome, self._microphone.currentData())
             else:
                 self._show_status("Could not list microphones. You can try the system default.", "warning")
+            wizard = self.wizard()
+            if wizard is not None and wizard.currentPage() is self and not self._microphone.isVisible():
+                self._test.setFocus(Qt.FocusReason.OtherFocusReason)
             return
         self._work_stopped()
         if worker.stop.is_set() or isinstance(worker.error, TimeoutError):

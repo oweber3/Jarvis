@@ -803,8 +803,10 @@ class SetupWizard(QWizard):
             return
         self._place_orb()
         target = page.first_focus()
-        if target is not None and target.isVisible() and target.isEnabled():
-            target.setFocus(Qt.FocusReason.TabFocusReason)
+        if target is None or not target.isVisible() or not target.isEnabled():
+            # Qt would hand the keyboard to Back or Skip, where Enter would press them.
+            target = self
+        target.setFocus(Qt.FocusReason.TabFocusReason)
         self.speak()
         self._refresh_orb()
 
@@ -818,7 +820,8 @@ class SetupWizard(QWizard):
         self._glide.stop()
         self._glide_from = self.stage.geometry() if self.stage.width() > 0 else None
         self._place_buttons(page)
-        for watched in (page.scroll.widget(), page.orb_slot):
+        # The orb's slot moves when anything round it does: the page scrolling or the column re-centring.
+        for watched in (page.scroll.widget(), page.column, page.orb_slot):
             if watched not in self._watched:
                 self._watched.add(watched)
                 watched.installEventFilter(self)
@@ -915,6 +918,10 @@ class SetupWizard(QWizard):
         if body is not None:
             body.setGeometry(0, top, width, height - top - bottom)
             body.layout().activate()
+            # The only childless widget there is the wizard's own rule above its buttons; the footer needs none.
+            for line in body.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+                if not line.children():
+                    line.setFixedHeight(0)
         for widget in (self.top_bar, self.footer, self.stage):
             widget.raise_()
         self._place_orb()
@@ -979,6 +986,19 @@ class SetupWizard(QWizard):
 
     def validateCurrentPage(self):
         return True if self._skipping else super().validateCurrentPage()
+
+    def focusNextPrevChild(self, forwards):
+        focused = self.focusWidget()
+        if focused is not None:
+            if not focused.isEnabled():
+                # A control disabled while focused would hand the keyboard to Back or Skip.
+                self.setFocus(Qt.FocusReason.OtherFocusReason)
+                return True
+            body = getattr(self, "_body_widget", None)
+            if body is not None and body.isHidden() and body.isAncestorOf(focused):
+                # QWizard hides its whole page area for a moment to redraw it; the keyboard stays put.
+                return True
+        return super().focusNextPrevChild(forwards)
 
     # Routes.
 
@@ -1082,10 +1102,6 @@ class StartPage(ScrollableWizardPage):
         self.choose(recommended=False)
         self.wizard().next()
 
-    def first_focus(self):
-        wizard = self.wizard()
-        return wizard.button(QWizard.WizardButton.NextButton) if wizard else None
-
     def orb_activity(self):
         return OrbState.THINKING if self._checking is not None else None
 
@@ -1108,6 +1124,8 @@ class StartPage(ScrollableWizardPage):
         if isinstance(wizard, SetupWizard):
             wizard.ollama_status = status
         self.completeChanged.emit()
+        if isinstance(wizard, SetupWizard) and wizard.currentPage() is self:
+            self.first_focus().setFocus(Qt.FocusReason.OtherFocusReason)
 
     def isComplete(self) -> bool:
         # The recommended route depends on what the check finds.
@@ -3172,12 +3190,12 @@ class WhisperSetupPage(ScrollableWizardPage):
         self._english_btn = QPushButton("English only")
         self._english_btn.setCheckable(True)
         self._english_btn.setChecked(True)
-        self._english_btn.setFixedHeight(36)
+        self._english_btn.setMinimumHeight(36)
         self._english_btn.clicked.connect(lambda: self._on_language_changed(True))
 
         self._multilingual_btn = QPushButton("Multilingual (99 languages)")
         self._multilingual_btn.setCheckable(True)
-        self._multilingual_btn.setFixedHeight(36)
+        self._multilingual_btn.setMinimumHeight(36)
         self._multilingual_btn.clicked.connect(lambda: self._on_language_changed(False))
 
         self._english_btn.setObjectName("toggle")
@@ -3597,6 +3615,9 @@ class WhisperSetupPage(ScrollableWizardPage):
 
 class LocationPage(ScrollableWizardPage):
     """Page for configuring location detection."""
+
+    orb_size = "tiny"
+    column_width = 720
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -4059,6 +4080,9 @@ class CloudModesPage(ScrollableWizardPage):
 class DictationPage(ScrollableWizardPage):
     """Page for configuring dictation (hold-to-dictate) settings."""
 
+    orb_size = "tiny"
+    column_width = 720
+
     @staticmethod
     def _hotkey_options():
         from jarvis.dictation.dictation_engine import format_hotkey_display
@@ -4081,8 +4105,7 @@ class DictationPage(ScrollableWizardPage):
         self.setTitle("")
 
         layout = QVBoxLayout()
-        layout.setSpacing(16)
-        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setSpacing(12)
 
         self.question(
             "Want to type by talking?",
@@ -4636,7 +4659,7 @@ class CompletePage(ScrollableWizardPage):
         self._missing.hide()
         layout.addWidget(self._missing)
         for tip in self._TIPS:
-            layout.addWidget(text_label(tip, "hint", centred=True))
+            layout.addWidget(text_label(tip, "setupTip", centred=True))
         self.setLayout(layout)
 
     def initializePage(self):

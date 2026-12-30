@@ -6,7 +6,8 @@ See ``setup_wizard.spec.md`` (The shared frame).
 from PyQt6.QtCore import QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QRegion
 from PyQt6.QtWidgets import (
-    QBoxLayout, QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QWizardPage,
+    QBoxLayout, QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QWizard,
+    QWizardPage,
 )
 
 from desktop_app.themes import HUD_COLORS, setup_accent
@@ -54,6 +55,7 @@ class ScrollableWizardPage(QWizardPage):
         self._helper = text_label(role="subtitle", centred=True)
         self._helper.hide()
         self.orb_slot = QWidget()
+        self.column = None
         self.scroll = None
 
     def question(self, title, helper=""):
@@ -70,7 +72,9 @@ class ScrollableWizardPage(QWizardPage):
         return None
 
     def first_focus(self):
-        return None
+        """The control that has the keyboard on arrival: the main button unless a page has a field."""
+        wizard = self.wizard()
+        return wizard.button(QWizard.WizardButton.NextButton) if wizard else None
 
     def skip(self) -> bool:
         """True when the page handled Skip itself and setup stays here."""
@@ -85,12 +89,16 @@ class ScrollableWizardPage(QWizardPage):
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)  # never squeeze the content; scroll
         body = QWidget()
         body.setLayout(layout)
-        # A card with wrapped text reports a height for its width that can be less than it needs.
         for card in body.findChildren(QFrame, "card"):
-            if card.layout() is not None:
-                card.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+            if card.layout() is None:
+                continue
+            # A card with wrapped text reports a height for its width that can be less than it needs.
+            card.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+            # A card that is not a choice draws no shape, so padding would only indent and lengthen it.
+            if card.property("selected") is None:
+                card.layout().setContentsMargins(0, 0, 0, 0)
 
-        column = QWidget()
+        column = self.column = QWidget()
         column.setMaximumWidth(self.column_width)
         stack = QVBoxLayout(column)
         stack.setContentsMargins(0, 0, 0, 0)
@@ -267,6 +275,6 @@ class OrbStage(QWidget):
         for share, alpha in ((1.0, 0.10), (0.55, 0.18)):
             colour = QColor(light)
             colour.setAlphaF(min(1.0, alpha + 0.12 * self._shown_level))
-            radius = circle + room * share * (0.55 + 0.45 * self._shown_level)
+            radius = circle + (room - 4) * share * (0.55 + 0.45 * self._shown_level)
             painter.setBrush(colour)
             painter.drawEllipse(self.rect().toRectF().center(), radius, radius)

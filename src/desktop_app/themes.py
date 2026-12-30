@@ -1533,10 +1533,17 @@ _SETUP_TEMPLATE = Template("""
     }
     QWizard#setupWindow QLabel#title {
         font-family: $font_display;
-        font-size: 28px;
+        font-size: 30px;
         font-weight: 600;
     }
     QWizard#setupWindow QLabel#subtitle {
+        color: $text_muted;
+        font-size: 16px;
+    }
+    QWizard#setupWindow QLabel#hint, QWizard#setupWindow QLabel#description {
+        font-size: 13px;
+    }
+    QWizard#setupWindow QLabel#setupTip {
         color: $text_muted;
         font-size: 15px;
     }

@@ -614,3 +614,60 @@ def test_the_finish_page_has_nothing_to_warn_about_when_all_is_well(speaker, ope
     page = wizard.currentPage()
     wait_for(lambda: page.orb_activity() is None)
     assert not page._missing.isVisible()
+
+
+# Keyboard.
+
+def focus_is_safe_for_enter(wizard):
+    """Enter presses a focused button, so arriving must never leave one that goes back, skips or leaves."""
+    QTest.qWait(40)
+    risky = [wizard.skip_button, wizard.mute_button, wizard.button(QWizard.WizardButton.BackButton),
+             wizard.button(QWizard.WizardButton.CancelButton)]
+    focused = wizard.focusWidget()
+    assert focused not in risky, f"{name_of(wizard)}: {focused.text() or focused.accessibleName()}"
+
+
+@pytest.mark.parametrize("route", [RECOMMENDED, EVERYTHING])
+def test_arriving_on_a_page_never_focuses_a_way_out_of_it(speaker, open_wizard, world, route):
+    wizard = open_wizard()
+    choose(wizard, route)
+    focus_is_safe_for_enter(wizard)
+    while name_of(wizard) != "CompletePage":
+        satisfy(wizard, world)
+        press_next(wizard)
+        focus_is_safe_for_enter(wizard)
+
+
+def test_a_page_that_cannot_go_on_yet_does_not_focus_a_way_out(speaker, open_wizard, world):
+    world.cli = False
+    wizard = open_wizard()
+    reach(wizard, world, "OllamaInstallPage")
+    assert not wizard.button(QWizard.WizardButton.NextButton).isEnabled()
+    focus_is_safe_for_enter(wizard)
+
+
+def test_typing_keeps_the_keyboard_while_the_page_updates(speaker, open_wizard, world):
+    wizard = open_wizard()
+    wizard.setStartId(wizard.openai_compat_page_id)
+    wizard.restart()
+    QTest.qWait(40)
+    field = wizard.currentPage()._base_url_input
+    field.clear()
+    field.setFocus()
+    for typed in "http://127.0.0.1:9/v1":
+        assert wizard.focusWidget() is field, f"the keyboard left after {field.text()!r}"
+        QTest.keyClicks(wizard.focusWidget(), typed)
+    assert field.text() == "http://127.0.0.1:9/v1"
+
+
+def test_buttons_grow_with_larger_text(speaker, open_wizard, world):
+    wizard = open_wizard()
+    wizard.setStartId(wizard.mlx_whisper_page_id)
+    wizard.restart()
+    QTest.qWait(40)
+    page = wizard.currentPage()
+    for button in (page._english_btn, page._multilingual_btn):
+        button.setStyleSheet("font-size: 30px;")
+    QTest.qWait(40)
+    for button in (page._english_btn, page._multilingual_btn):
+        assert button.height() >= button.sizeHint().height(), button.text()
