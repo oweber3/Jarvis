@@ -76,7 +76,7 @@ class _Task:
     following: bool = False                 # further steps come when the screen changes
     cancel: threading.Event = field(default_factory=threading.Event)
     reply_cancel: Any = None                # belongs to the entire instruction, including later approvals
-    own_words: bool = True                  # a model interpretation cannot authorise a launch
+    own_words: bool = True                  # a model interpretation cannot match a window title
     typed: bool = False                     # asked in the text chat, which also gets any question
     voice: Any = None
     partial: bool = False

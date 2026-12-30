@@ -69,6 +69,7 @@ class _Pending:
     problem: Optional[Exception] = None
     done: Optional[str] = None
     running: bool = False
+    explained: bool = False
     question: str = ""           # spoken read-back, only for matching its own playback
     missing: int = 0             # looks in a row at which its question was gone
 

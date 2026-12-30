@@ -388,7 +388,7 @@ def test_a_changed_state_or_listing_id_does_not_repeat_a_click(rig):
     assert len(rig.hands.done) == 1
 
 
-def _ask_and_play(microphone, rig):
+def _ask_and_play(microphone, rig, mode="play"):
     from jarvis.autopilot.session import PRIVATE_SOURCE
 
     rig.hands.at = hit(element("button", "Send"))
@@ -396,12 +396,18 @@ def _ask_and_play(microphone, rig):
     rig.planner.steps = [act(click("Send")), Step("done", "Sent.")]
     microphone._sync_capture()
     callbacks = {}
-    microphone.tts = SimpleNamespace(enabled=True, is_speaking=lambda: False,
-                                     speak=lambda text, **kw: callbacks.update(kw))
+    microphone.tts = SimpleNamespace(enabled=mode != "disabled", is_speaking=lambda: False,
+                                     reports_playback_failure=True, speak=lambda text, **kw: callbacks.update(kw))
+    if mode == "absent":
+        microphone.tts = None
+    if mode == "queued":
+        microphone._is_engaged = lambda: True
     rig.service.set_deliver(lambda text: microphone.speak_announcement(text, private_sources=(PRIVATE_SOURCE,)))
     voice = rig.service.speech()
     voice.submit("Send it", "en", final=True)
     assert voice.idle.wait(2) and get_confirmation_store().has_pending_voice()
+    if mode != "play":
+        return callbacks
     return callbacks["completion_callback"]
 
 
@@ -504,3 +510,32 @@ def test_expired_question_explains_why_yes_does_nothing(microphone, rig):
                                    captured_during_tts=False, live=rig.service.speech(),
                                    captured_tts_start_time=microphone.echo_detector._tts_start_time)
     assert not rig.hands.done and any("expired" in line for line in rig.said)
+
+
+@pytest.mark.parametrize("mode", ["disabled", "absent", "failed", "queued"])
+def test_visible_question_still_accepts_an_answer_if_speech_is_unavailable(microphone, rig, mode):
+    callbacks = _ask_and_play(microphone, rig, mode)
+    if mode in ("failed", "queued"):
+        callbacks["failure_callback"]()
+    pending = get_confirmation_store().get_pending()
+    assert pending.spoken_at and "Send" in str(rig.overlay.events[-1])
+    start = pending.spoken_at + 1
+    microphone._process_transcript("yes", utterance_start_time=start, utterance_end_time=start + .2,
+                                   captured_during_tts=False, live=rig.service.speech(),
+                                   captured_tts_start_time=microphone.echo_detector._tts_start_time)
+    wait(lambda: rig.hands.done == [("click", "Send")])
+
+
+@pytest.mark.parametrize("phrase", ["yes", "no"])
+def test_overlapping_answer_prompts_for_a_repeat_out_loud_once(microphone, rig, phrase):
+    completed = _ask_and_play(microphone, rig)
+    microphone.cfg.hot_window_enabled = False
+    rig.service.set_deliver(rig.said.append)
+    for _ in range(2):
+        start = time.time()
+        microphone._process_transcript(phrase, utterance_start_time=start, utterance_end_time=start + .2,
+                                       captured_during_tts=True, live=rig.service.speech(),
+                                       captured_tts_start_time=microphone.echo_detector._tts_start_time)
+    assert len(rig.said) == 1 and "answer" in rig.said[0]
+    assert get_confirmation_store().has_pending_voice() and not rig.hands.done
+    completed()

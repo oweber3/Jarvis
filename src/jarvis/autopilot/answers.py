@@ -19,9 +19,12 @@ def playback(text, private_sources):
     if not pending or not pending.question or pending.question != redact(text):
         return None
 
-    def finished():
+    def finished(played=True):
         if loop.asking(question) is pending and get_confirmation_store().autopilot_question() is question:
-            question.spoken_at = time.time()
+            if not played:
+                service._phase(pending.session, "asking", pending.question[:120])
+            if not question.spoken_at:
+                question.spoken_at = time.time()
 
     return finished
 
@@ -48,6 +51,9 @@ def answer(listener, live, query, onset, echo_possible, speaker_accepted):
 
     def explain(reason):
         service._phase(pending.session, "asking", reason)
+        if not pending.explained:
+            pending.explained = True
+            service._deliver_text(reason)
         return True
 
     if question.request.tier != SafetyTier.CONFIRM_VOICE:
