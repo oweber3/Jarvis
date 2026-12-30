@@ -1,6 +1,6 @@
 """
-Autopilot overlay for Guide and Control sessions: screen-edge border, status pill,
-pointer marks and Jarvis's own cursor.
+Autopilot overlay for Guide and Control sessions: the Jarvis orb over a small dark
+status capsule, a soft glow round every screen, pointer marks and Jarvis's own cursor.
 
 Portions adapted from OpenSky (https://github.com/Abhishek764/opensky),
 Copyright (c) 2026 Abhishek and OpenSky contributors, MIT licence; see
@@ -11,11 +11,15 @@ Layers (see ``autopilot_overlay.spec.md``):
 - Pure geometry and state: ``ScreenInfo``, ``match_screens``, ``physical_to_logical``,
   ``physical_point_to_logical``, ``pill_rect``, ``mark_shape_rect``, ``arrow_geometry``,
   ``layout_marks``, ``marks_window_rect``, ``contrast_ratio``, ``GuideModel``, ``CursorModel``.
+- Look: ``level_tones`` (the orb colour for Guide, a soft warm tone for Control) and
+  ``edge_glow`` (the frame's inward fade).
 - Qt windows: ``_BorderWindow`` (four click-through edge strips per screen),
-  ``_PillWindow`` (top-centre status pill with clickable Stop button that never
-  takes focus), ``_MarkWindow`` (click-through shapes and readable labels per screen),
-  ``_CursorWindow`` (one small click-through cursor window that glides, ripples,
-  shows type/scroll indicators and fades out).
+  ``_PillWindow`` (status capsule with the clickable Stop button that never takes
+  focus), ``_OrbWindow`` (click-through Jarvis orb overlapping the capsule),
+  ``_CaptionWindow`` (click-through live detail under it), ``_MarkWindow``
+  (click-through shapes and readable labels per screen) and ``_CursorWindow``
+  (one small click-through cursor that glides, ripples, shows type/scroll
+  indicators and fades out).
 - ``AutopilotOverlay``: public Qt controller speaking ``jarvis.autopilot.protocol``.
 
 ``python -m desktop_app.autopilot_overlay`` runs a short standalone demo on the
@@ -28,23 +32,34 @@ import math
 import sys
 import time as _time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
+import numpy as np
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
     QGuiApplication,
-    QLinearGradient,
+    QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
+    QRadialGradient,
 )
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
+from PyQt6.QtWidgets import QLabel, QPushButton, QWidget
 
-from desktop_app.orb_widget import _clamp01, _with_alpha
-from desktop_app.themes import AUTOPILOT_PILL_STYLESHEET, HUD_COLORS, ORB_PALETTE, PALETTES, set_state
+from desktop_app.orb_widget import (
+    OrbState,
+    OrbWidget,
+    _clamp01,
+    _with_alpha,
+    orb_colour,
+    shared_voice_level,
+    state_colours,
+)
+from desktop_app.themes import ORB_PALETTE, PALETTES
 from desktop_app.wake_overlay import edge_strips
 from jarvis.autopilot import protocol
 from jarvis.debug import debug_log
@@ -68,57 +83,73 @@ PHASE_LABELS = {
     "paused": "Paused, you have the mouse",
     "asking": "Waiting for your answer",
 }
-
-# Amber/gold palette keeps Guide clearly distinct from the wake effect's cyan/blue/indigo.
-BORDER_COLOUR = ORB_PALETTE["amber"]
-BORDER_ACCENT = ORB_PALETTE["amber_light"]
-SURFACE_COLOUR = HUD_COLORS["bg_secondary"]
-TEXT_COLOUR = ORB_PALETTE["white"]
-LEVEL_TEXT_COLOUR = ORB_PALETTE["amber_light"]
-PHASE_TEXT_COLOUR = HUD_COLORS["text_primary"]
-STOP_BG_COLOUR = PALETTES["light"]["error"]
-STOP_HOVER_COLOUR = PALETTES["light"]["error_light"]
-STOP_TEXT_COLOUR = ORB_PALETTE["white"]
-LABEL_BG_COLOUR = HUD_COLORS["bg_secondary"]
-LABEL_TEXT_COLOUR = ORB_PALETTE["white"]
-LABEL_BORDER_COLOUR = ORB_PALETTE["amber_light"]
-HALO_COLOUR = ORB_PALETTE["backdrop"]
-
-# Warm coral-red palette keeps Control distinct from Guide's amber and the wake effect.
-CONTROL_BORDER_COLOUR = ORB_PALETTE["red"]
-CONTROL_BORDER_ACCENT = ORB_PALETTE["red_light"]
-CONTROL_LEVEL_TEXT_COLOUR = ORB_PALETTE["red_light"]
-CONTROL_LABEL_BORDER_COLOUR = ORB_PALETTE["red_light"]
-
-
-@dataclass(frozen=True)
-class _LevelPalette:
-    border: str
-    accent: str
-    level_text: str
-    label_border: str
-
-
-LEVEL_COLOURS = {
-    protocol.LEVEL_GUIDE: _LevelPalette(
-        border=BORDER_COLOUR,
-        accent=BORDER_ACCENT,
-        level_text=LEVEL_TEXT_COLOUR,
-        label_border=LABEL_BORDER_COLOUR,
-    ),
-    protocol.LEVEL_CONTROL: _LevelPalette(
-        border=CONTROL_BORDER_COLOUR,
-        accent=CONTROL_BORDER_ACCENT,
-        level_text=CONTROL_LEVEL_TEXT_COLOUR,
-        label_border=CONTROL_LABEL_BORDER_COLOUR,
-    ),
+PHASE_ORB_STATES = {
+    "listening": OrbState.LISTENING,
+    "looking": OrbState.THINKING,
+    "thinking": OrbState.THINKING,
+    "showing": OrbState.SPEAKING,
+    "acting": OrbState.SPEAKING,
+    "paused": OrbState.IDLE,
+    "asking": OrbState.LISTENING,
 }
 
-BORDER_CORE = 4            # crisp frame thickness along each screen edge (logical px)
-BORDER_STRIP = 24          # total edge window depth including soft inward glow (logical px)
-PILL_TOP_MARGIN = 10       # gap below the top of the primary screen's available geometry
-FONT_POINT_SIZE = 12.0     # minimum user-facing text size in points
-STOP_MIN_HEIGHT = 30       # logical px (>= 28)
+
+def _mix(first: str, second: str, amount: float) -> str:
+    """``first`` moved ``amount`` of the way towards ``second``."""
+    a, b = QColor(first), QColor(second)
+    return QColor(*(
+        round(x + (y - x) * amount)
+        for x, y in ((a.red(), b.red()), (a.green(), b.green()), (a.blue(), b.blue()))
+    )).name()
+
+
+# The capsule, labels and caption are dark in every theme, since they sit on top of other applications.
+_DARK = PALETTES["dark"]
+SURFACE_COLOUR = _DARK["bg_secondary"]
+SURFACE_ALPHA = 0.92
+HAIRLINE_COLOUR = ORB_PALETTE["white"]
+HAIRLINE_ALPHA = 0.14
+PHASE_TEXT_COLOUR = _DARK["text_primary"]
+LEVEL_TEXT_COLOUR = _DARK["text_muted"]
+STOP_BG_COLOUR = ORB_PALETTE["white"]
+STOP_HOVER_COLOUR = PALETTES["light"]["bg_hover"]
+STOP_GLYPH_COLOUR = _DARK["bg_secondary"]
+LABEL_TEXT_COLOUR = ORB_PALETTE["white"]
+HALO_COLOUR = ORB_PALETTE["backdrop"]
+
+# Control's soft warm orange sits far from every orb colour, so it is plain when Jarvis may click.
+CONTROL_BORDER_COLOUR = _mix(ORB_PALETTE["amber_light"], ORB_PALETTE["red_light"], 0.5)
+CONTROL_BORDER_ACCENT = _mix(ORB_PALETTE["amber_light"], ORB_PALETTE["white"], 0.25)
+
+
+def level_tones(level: str, colour: Optional[str] = None) -> Tuple[str, str]:
+    """``(tone, highlight)`` for a level: the chosen orb colour for Guide, warm orange for Control."""
+    if level == protocol.LEVEL_CONTROL:
+        return (CONTROL_BORDER_COLOUR, CONTROL_BORDER_ACCENT)
+    return state_colours(OrbState.IDLE, colour)
+
+
+BORDER_STRIP = 24          # depth of the inward glow along each screen edge (logical px)
+FONT_POINT_SIZE = 12.0     # status and mark label text size in points
+SECONDARY_POINT_SIZE = 10.0  # level, provider and live detail text size in points
+
+PILL_TOP_MARGIN = 62       # capsule's gap below the top of the available geometry, leaving room for the orb
+STOP_SIZE = 28             # round Stop button (logical px)
+CAPSULE_PAD_LEFT = 20      # capsule edge to the text column
+CAPSULE_PAD_RIGHT = 10     # Stop button to capsule edge
+CAPSULE_GAP = 10           # text column to Stop button
+CAPSULE_PAD_TOP = 13       # clears the orb's overlap
+CAPSULE_PAD_BOTTOM = 7
+ORB_WIDGET_SIZE = 76       # the orb's circle fills 80% of its widget, about 61 logical px
+ORB_WINDOW_SIZE = 88       # the orb widget plus room for its soft halo
+ORB_OVERLAP = 12           # how far the orb's circle overlaps the capsule
+CAPTION_GAP = 6            # capsule to live detail
+CAPTION_HEIGHT = 28
+CAPTION_PAD_X = 14
+CAPTION_MAX_WIDTH = 380
+ENTRANCE_SHIFT = 8         # how far the orb and capsule drop into place (logical px)
+MIN_OPACITY = 0.05         # a window that is easing in is still on screen
+CROSSFADE_S = 0.18
 
 MARK_PAD = 6               # gap between target rect and mark outline/arrow tip (logical px)
 MARK_STROKE = 4            # circle/box outline stroke width (logical px)
@@ -873,8 +904,44 @@ def _configure_overlay_widget(widget: QWidget, click_through: bool, title: str) 
     widget.setWindowTitle(title)
 
 
+def _font(point_size: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+    font = QFont()
+    font.setPointSizeF(point_size)
+    font.setWeight(weight)
+    return font
+
+
+def _paint_plate(p: QPainter, rect: QRectF, opacity: float = 1.0) -> None:
+    """The dark translucent capsule behind the status, the live detail and mark labels."""
+    radius = rect.height() / 2.0
+    p.setPen(QPen(_with_alpha(HAIRLINE_COLOUR, HAIRLINE_ALPHA * opacity), 1.0))
+    p.setBrush(_with_alpha(SURFACE_COLOUR, SURFACE_ALPHA * opacity))
+    p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+
+def edge_glow(screen_w: int, screen_h: int, strip: Rect, colour: str, scale: float) -> QImage:
+    """One edge strip of the frame: a thin line of light fading inwards, with softly rounded corners."""
+    x, y, w, h = strip
+    width, height = max(1, round(w * scale)), max(1, round(h * scale))
+    depth_limit = float(max(1, min(BORDER_STRIP, screen_w // 2, screen_h // 2)))
+    xs = x + (np.arange(width, dtype=np.float32) + 0.5) / scale
+    ys = y + (np.arange(height, dtype=np.float32) + 0.5) / scale
+    into_x = np.maximum(depth_limit - np.minimum(xs, screen_w - xs), 0)[None, :]
+    into_y = np.maximum(depth_limit - np.minimum(ys, screen_h - ys), 0)[:, None]
+    depth = np.clip(depth_limit - np.hypot(into_x, into_y), 0, depth_limit)
+    alpha = 0.66 * np.exp(-depth / 2.2) + 0.26 * (1 - depth / depth_limit) ** 2
+    alpha *= np.clip((depth_limit - depth) / 4.0, 0, 1)
+    tone = QColor(colour)
+    pixels = np.empty((height, width, 4), dtype=np.uint8)
+    pixels[:, :] = (tone.red(), tone.green(), tone.blue(), 0)
+    pixels[:, :, 3] = np.rint(np.clip(alpha, 0, 1) * 255)
+    image = QImage(pixels.data, width, height, 4 * width, QImage.Format.Format_RGBA8888).copy()
+    image.setDevicePixelRatio(scale)
+    return image
+
+
 class _BorderWindow(QWidget):
-    """One click-through edge band of a screen's Autopilot border."""
+    """One click-through edge band of a screen's Autopilot frame."""
 
     def __init__(self, model: GuideModel, screen: Rect, strip: Rect) -> None:
         super().__init__(None, _window_flags(click_through=True))
@@ -883,34 +950,21 @@ class _BorderWindow(QWidget):
         self._screen_w = screen[2]
         self._screen_h = screen[3]
         self._strip = strip
+        self._glow: Optional[QImage] = None
+        self._glow_key: Optional[Tuple[str, float]] = None
         self.setGeometry(screen[0] + strip[0], screen[1] + strip[1], strip[2], strip[3])
 
     def paintEvent(self, _event) -> None:
         strength = self._model.glow
         if strength <= 0.0:
             return
-        palette = LEVEL_COLOURS.get(self._model.level, LEVEL_COLOURS[protocol.LEVEL_GUIDE])
+        key = (level_tones(self._model.level)[0], float(self.devicePixelRatioF()))
+        if key != self._glow_key:
+            self._glow = edge_glow(self._screen_w, self._screen_h, self._strip, *key)
+            self._glow_key = key
         p = QPainter(self)
-        p.translate(-self._strip[0], -self._strip[1])
-        w, h = float(self._screen_w), float(self._screen_h)
-        t = float(min(BORDER_STRIP, self._screen_w // 2, self._screen_h // 2))
-        core = QColor(palette.border)
-        accent = QColor(palette.accent)
-        p.setPen(Qt.PenStyle.NoPen)
-        for start, end, rect in (
-            (QPointF(0, 0), QPointF(0, t), QRectF(0, 0, w, t)),
-            (QPointF(0, h), QPointF(0, h - t), QRectF(0, h - t, w, t)),
-            (QPointF(0, 0), QPointF(t, 0), QRectF(0, 0, t, h)),
-            (QPointF(w, 0), QPointF(w - t, 0), QRectF(w - t, 0, t, h)),
-        ):
-            grad = QLinearGradient(start, end)
-            core_stop = min(1.0, BORDER_CORE / max(1.0, t))
-            grad.setColorAt(0.0, _with_alpha(accent, 0.96 * strength))
-            grad.setColorAt(core_stop, _with_alpha(core, 0.88 * strength))
-            grad.setColorAt(min(1.0, core_stop + 0.18), _with_alpha(core, 0.30 * strength))
-            grad.setColorAt(1.0, _with_alpha(core, 0.0))
-            p.setBrush(grad)
-            p.drawRect(rect)
+        p.setOpacity(strength)
+        p.drawImage(QPointF(0, 0), self._glow)
         p.end()
 
 
@@ -925,129 +979,264 @@ def _brain_disclosure(brain: str) -> str:
     return f"Your screen is sent to {cleaned} while this is on" if cleaned else ""
 
 
+class _FadeLabel(QLabel):
+    """One line of plain text that elides to its width and can crossfade to new words."""
+
+    def __init__(self, parent: QWidget, font: QFont, colour: str) -> None:
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setFont(font)
+        self._colour = colour
+        self._previous = ""
+        self._progress = 1.0
+        self.elide_mode = Qt.TextElideMode.ElideRight
+
+    def set_words(self, text: str, fade: bool) -> None:
+        if text == self.text():
+            return
+        self._previous = self.text()
+        self._progress = 0.0 if fade and text else 1.0
+        self.setText(text)
+        self.update()
+
+    def is_fading(self) -> bool:
+        return self._progress < 1.0
+
+    @property
+    def appearance(self) -> float:
+        """How far the first words have faded in; 1.0 once something was already there."""
+        return 1.0 if self._previous else self._progress
+
+    def advance(self, dt: float) -> None:
+        if self.is_fading():
+            self._progress = min(1.0, self._progress + max(0.0, dt) / CROSSFADE_S)
+            self.update()
+
+    def natural_width(self, text: Optional[str] = None) -> int:
+        metrics = QFontMetricsF(self.font())
+        return math.ceil(metrics.horizontalAdvance(self.text() if text is None else text)) + 2
+
+    def shown_text(self, text: Optional[str] = None) -> str:
+        metrics = QFontMetricsF(self.font())
+        return metrics.elidedText(self.text() if text is None else text, self.elide_mode, float(self.width()))
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(QColor(self._colour))
+        if self.is_fading() and self._previous:
+            p.setOpacity(1.0 - self._progress)
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.shown_text(self._previous))
+        p.setOpacity(self._progress)
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.shown_text())
+        p.end()
+
+
+class _StopButton(QPushButton):
+    """A round white button with a dark square."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setFixedSize(STOP_SIZE, STOP_SIZE)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(STOP_HOVER_COLOUR if self.underMouse() else STOP_BG_COLOUR))
+        disc = QRectF(self.rect())
+        if self.isDown():
+            disc.adjust(1, 1, -1, -1)
+        p.drawEllipse(disc)
+        glyph = QRectF(0, 0, 10, 10)
+        glyph.moveCenter(disc.center())
+        p.setBrush(QColor(STOP_GLYPH_COLOUR))
+        p.drawRoundedRect(glyph, 2.5, 2.5)
+        p.end()
+
+
 class _PillWindow(QWidget):
-    """Top-centre status pill showing level, optional brain, phase and a clickable Stop button."""
+    """The status capsule: phase, level, who sees the screen and the Stop button.
+
+    Its size depends on the level and the provider, never on the phase, so the Stop button holds still.
+    """
 
     def __init__(self, on_stop, level: str, brain: str, phase_text: str) -> None:
         super().__init__(None, _window_flags(click_through=False))
         _configure_overlay_widget(self, click_through=False, title="Jarvis Autopilot status")
 
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-
-        self._card = QFrame(self)
-        self._card.setObjectName("autopilot_pill")
-        self._card.setStyleSheet(AUTOPILOT_PILL_STYLESHEET)
-        outer.addWidget(self._card)
-
-        row = QHBoxLayout(self._card)
-        row.setContentsMargins(16, 6, 8, 6)
-        row.setSpacing(10)
-
-        self._dot = QFrame(self._card)
-        self._dot.setFixedSize(10, 10)
-        self._dot.setObjectName("autopilot_dot")
-        row.addWidget(self._dot)
-
-        level_font = QFont()
-        level_font.setPointSizeF(FONT_POINT_SIZE)
-        level_font.setBold(True)
-        self.level_label = QLabel("", self._card)
-        self.level_label.setFont(level_font)
-        self.level_label.setObjectName("autopilot_level")
-        self.level_label.setMinimumWidth(0)
-        row.addWidget(self.level_label)
-
-        sep = QLabel("·", self._card)
-        sep.setFont(level_font)
-        row.addWidget(sep)
-
-        phase_font = QFont()
-        phase_font.setPointSizeF(FONT_POINT_SIZE)
-        self.phase_label = QLabel(phase_text, self._card)
-        self.phase_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.phase_label.setFont(phase_font)
-        self.phase_label.setMinimumWidth(0)
-        row.addWidget(self.phase_label)
-
-        stop_font = QFont()
-        stop_font.setPointSizeF(FONT_POINT_SIZE)
-        stop_font.setBold(True)
-        self.stop_button = QPushButton("Stop", self._card)
-        self.stop_button.setObjectName("autopilot_stop")
-        self.stop_button.setFont(stop_font)
-        self.stop_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.stop_button.setMinimumHeight(STOP_MIN_HEIGHT)
-        self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.phase_label = _FadeLabel(self, _font(FONT_POINT_SIZE, QFont.Weight.Medium), PHASE_TEXT_COLOUR)
+        self.phase_label.setText(phase_text)
+        self.level_label = _FadeLabel(self, _font(SECONDARY_POINT_SIZE), LEVEL_TEXT_COLOUR)
+        self.stop_button = _StopButton(self)
         self.stop_button.clicked.connect(on_stop)
-        row.addWidget(self.stop_button)
 
-        self._full_level_text = ""
-        self._full_phase_text = phase_text
+        self._max_width = 16777215
         self.set_level_and_brain(level, brain)
 
     def set_level_and_brain(self, level: str, brain: str) -> None:
         name = LEVEL_LABELS.get(level, LEVEL_LABELS[protocol.LEVEL_GUIDE])
-        self._full_level_text = _format_level_text(level, brain)
-        self.level_label.setText(self._full_level_text)
+        self.level_label.setText(_format_level_text(level, brain))
+        self.level_label.setProperty("level", level)
         note = _brain_disclosure(brain)
         self.setToolTip(note)
         self.setAccessibleDescription(note)
         self.level_label.setToolTip(note)
         self.level_label.setAccessibleDescription(note)
         self.stop_button.setAccessibleName(f"Stop {name}")
-        set_state(self._card, "level", level)
-        set_state(self._dot, "level", level)
-        set_state(self.level_label, "level", level)
-        self._refresh_size()
-
-    def set_phase_text(self, text: str) -> None:
-        self._full_phase_text = text
-        self.phase_label.setText(text)
-        self._refresh_size()
+        self._arrange()
 
     def fit_within(self, max_width: int) -> None:
-        max_w = max(1, int(max_width))
-        self.level_label.setText(self._full_level_text)
-        self.phase_label.setText(self._full_phase_text)
-        self.setMaximumWidth(16777215)
-        self._card.setMaximumWidth(16777215)
-        self._refresh_size()
-        if self.width() <= max_w:
-            return
-        # Elide display text only when the full pill exceeds the screen width, keeping Stop reachable.
-        overflow = self.width() - max_w
-        level_metrics = QFontMetricsF(self.level_label.font())
-        phase_metrics = QFontMetricsF(self.phase_label.font())
-        phase_w = math.ceil(phase_metrics.horizontalAdvance(self._full_phase_text))
-        level_w = math.ceil(level_metrics.horizontalAdvance(self._full_level_text))
-        shrink_phase = min(overflow, max(0, phase_w - 40))
-        if shrink_phase > 0:
-            self.phase_label.setText(
-                phase_metrics.elidedText(self._full_phase_text, Qt.TextElideMode.ElideRight, phase_w - shrink_phase)
-            )
-            overflow -= shrink_phase
-        if overflow > 0:
-            target_level = max(24, level_w - overflow)
-            self.level_label.setText(
-                level_metrics.elidedText(self._full_level_text, Qt.TextElideMode.ElideRight, target_level)
-            )
-        self.setMaximumWidth(max_w)
-        self._card.setMaximumWidth(max_w)
-        self._refresh_size()
+        self._max_width = max(1, int(max_width))
+        self._arrange()
 
-    def _refresh_size(self) -> None:
-        layout = self.layout()
-        if layout is not None:
-            layout.activate()
-        self.adjustSize()
+    def _arrange(self) -> None:
+        # The column holds the longest phase, so a change of phase never resizes the capsule.
+        column = max(
+            self.level_label.natural_width(),
+            *(self.phase_label.natural_width(words) for words in PHASE_LABELS.values()),
+        )
+        chrome = CAPSULE_PAD_LEFT + CAPSULE_GAP + STOP_SIZE + CAPSULE_PAD_RIGHT
+        column = max(1, min(column, self._max_width - chrome))
+        phase_h = math.ceil(QFontMetricsF(self.phase_label.font()).height())
+        level_h = math.ceil(QFontMetricsF(self.level_label.font()).height())
+        width = column + chrome
+        height = CAPSULE_PAD_TOP + phase_h + level_h + CAPSULE_PAD_BOTTOM
+        self.setFixedSize(width, height)
+        self.phase_label.setGeometry(CAPSULE_PAD_LEFT, CAPSULE_PAD_TOP, column, phase_h)
+        self.level_label.setGeometry(CAPSULE_PAD_LEFT, CAPSULE_PAD_TOP + phase_h, column, level_h)
+        self.stop_button.move(width - CAPSULE_PAD_RIGHT - STOP_SIZE, (height - STOP_SIZE) // 2)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _paint_plate(p, QRectF(self.rect()))
+        p.end()
+
+
+class _PhaseLevel:
+    """The orb's loudness: the shared voice, or a steady working rhythm while Jarvis acts."""
+
+    def __init__(self) -> None:
+        self.phase = "listening"
+        self._voice = shared_voice_level()
+
+    def current(self) -> Optional[float]:
+        return None if self.phase == "acting" else self._voice.current()
+
+
+class _StatusOrb(OrbWidget):
+    """The Jarvis orb as an ornament: an error in it becomes a plain disc and goes no further."""
+
+    _broken = False
+
+    def tick(self, dt: float) -> None:
+        if self._broken:
+            return
+        try:
+            super().tick(dt)
+        except Exception as exc:
+            self._break(exc)
+
+    def paintEvent(self, event) -> None:
+        if not self._broken:
+            try:
+                super().paintEvent(event)
+                return
+            except Exception as exc:
+                self._break(exc)
+        tone, light = level_tones(protocol.LEVEL_GUIDE)
+        centre = QRectF(self.rect()).center()
+        radius = 0.4 * min(self.width(), self.height())
+        fill = QRadialGradient(centre - QPointF(radius / 3, radius / 3), radius * 1.6)
+        fill.setColorAt(0.0, QColor(light))
+        fill.setColorAt(1.0, QColor(tone))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fill)
+        p.drawEllipse(centre, radius, radius)
+        p.end()
+
+    def _break(self, exc: Exception) -> None:
+        self._broken = True
+        self._timer.stop()
+        debug_log(f"autopilot overlay: orb failed ({type(exc).__name__})", "desktop")
+
+
+class _OrbWindow(QWidget):
+    """Click-through window holding the orb and a soft halo in the level's tone."""
+
+    def __init__(self, model: GuideModel, phase: str) -> None:
+        super().__init__(None, _window_flags(click_through=True))
+        _configure_overlay_widget(self, click_through=True, title="Jarvis Autopilot orb")
+        self._model = model
+        self._level = _PhaseLevel()
+        self.setFixedSize(ORB_WINDOW_SIZE, ORB_WINDOW_SIZE)
+        self.orb = _StatusOrb(self, audio_source=self._level, reduced_motion=not model.animations_enabled)
+        inset = (ORB_WINDOW_SIZE - ORB_WIDGET_SIZE) // 2
+        self.orb.setGeometry(inset, inset, ORB_WIDGET_SIZE, ORB_WIDGET_SIZE)
+        self.orb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.orb.unsetCursor()
+        self.set_phase(phase)
+
+    def set_phase(self, phase: str) -> None:
+        self._level.phase = phase
+        self.orb.set_state_override(PHASE_ORB_STATES[phase])
+
+    def paintEvent(self, _event) -> None:
+        tone = level_tones(self._model.level)[0]
+        strength = self._model.glow * (0.35 if self._level.phase == "paused" else 1.0)
+        centre = QPointF(ORB_WINDOW_SIZE / 2.0, ORB_WINDOW_SIZE / 2.0)
+        radius = ORB_WINDOW_SIZE / 2.0
+        halo = QRadialGradient(centre, radius)
+        for stop, alpha in ((0.0, 0.6), (0.62, 0.5), (0.8, 0.18), (1.0, 0.0)):
+            halo.setColorAt(stop, _with_alpha(tone, alpha * strength))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(centre, radius, radius)
+        p.end()
+
+
+class _CaptionWindow(QWidget):
+    """Click-through line under the capsule for the live detail."""
+
+    def __init__(self) -> None:
+        super().__init__(None, _window_flags(click_through=True))
+        _configure_overlay_widget(self, click_through=True, title="Jarvis Autopilot detail")
+        self.label = _FadeLabel(self, _font(SECONDARY_POINT_SIZE + 1.0), PHASE_TEXT_COLOUR)
+
+    def set_detail(self, text: str, newest_matters: bool, min_width: int, max_width: int, fade: bool) -> None:
+        self.label.elide_mode = (
+            Qt.TextElideMode.ElideLeft if newest_matters else Qt.TextElideMode.ElideRight
+        )
+        limit = max(1, min(CAPTION_MAX_WIDTH, max_width))
+        width = min(limit, max(min_width, self.label.natural_width(text) + 2 * CAPTION_PAD_X))
+        self.setFixedSize(width, CAPTION_HEIGHT)
+        self.label.setGeometry(CAPTION_PAD_X, 0, max(1, width - 2 * CAPTION_PAD_X), CAPTION_HEIGHT)
+        self.label.set_words(text, fade and not self.label.text())
+        self.update()
+
+    def advance(self, dt: float) -> None:
+        if self.label.is_fading():
+            self.label.advance(dt)
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _paint_plate(p, QRectF(self.rect()), self.label.appearance)
+        p.end()
 
 
 def _label_font() -> QFont:
-    font = QFont()
-    font.setPointSizeF(FONT_POINT_SIZE)
-    font.setBold(True)
-    return font
+    return _font(FONT_POINT_SIZE, QFont.Weight.DemiBold)
 
 
 def _measure_label(label: str, font: QFont) -> Tuple[int, int]:
@@ -1066,7 +1255,7 @@ class _MarkWindow(QWidget):
         super().__init__(None, _window_flags(click_through=True))
         _configure_overlay_widget(self, click_through=True, title="Jarvis Autopilot marks")
         self._model = model
-        self._placed = list(placed)
+        self.placed = list(placed)
         self._origin_x = bounds[0]
         self._origin_y = bounds[1]
         self._font = _label_font()
@@ -1076,21 +1265,21 @@ class _MarkWindow(QWidget):
         strength = max(0.35, self._model.glow) if self._model.session is not None else 0.0
         if strength <= 0.0:
             return
-        palette = LEVEL_COLOURS.get(self._model.level, LEVEL_COLOURS[protocol.LEVEL_GUIDE])
+        accent = level_tones(self._model.level)[1]
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.translate(-self._origin_x, -self._origin_y)
 
-        halo_pen = QPen(_with_alpha(QColor(HALO_COLOUR), 0.72 * strength), MARK_STROKE + 3.0)
+        halo_pen = QPen(_with_alpha(HALO_COLOUR, 0.72 * strength), MARK_STROKE + 3.0)
         halo_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         halo_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
 
-        main_pen = QPen(_with_alpha(QColor(palette.accent), 0.98 * strength), float(MARK_STROKE))
+        main_pen = QPen(_with_alpha(accent, strength), float(MARK_STROKE))
         main_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         main_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
 
-        for mark in self._placed:
-            if mark.shape == "box":
+        for mark in self.placed:
+            if mark.shape in ("box", "circle"):
                 # Keep the stroke strictly outside the target rect.
                 inset = MARK_STROKE / 2.0
                 r = QRectF(
@@ -1100,40 +1289,23 @@ class _MarkWindow(QWidget):
                     max(1.0, mark.shape_rect[3] - MARK_STROKE),
                 )
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(halo_pen)
-                p.drawRoundedRect(r, 8.0, 8.0)
-                p.setPen(main_pen)
-                p.drawRoundedRect(r, 8.0, 8.0)
-            elif mark.shape == "circle":
-                inset = MARK_STROKE / 2.0
-                r = QRectF(
-                    mark.shape_rect[0] + inset,
-                    mark.shape_rect[1] + inset,
-                    max(1.0, mark.shape_rect[2] - MARK_STROKE),
-                    max(1.0, mark.shape_rect[3] - MARK_STROKE),
-                )
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(halo_pen)
-                p.drawEllipse(r)
-                p.setPen(main_pen)
-                p.drawEllipse(r)
+                for pen in (halo_pen, main_pen):
+                    p.setPen(pen)
+                    if mark.shape == "box":
+                        p.drawRoundedRect(r, 8.0, 8.0)
+                    else:
+                        p.drawEllipse(r)
             elif mark.shape == "arrow" and mark.arrow_tail and mark.arrow_tip:
-                self._paint_arrow(p, mark.arrow_tail, mark.arrow_tip, halo_pen, main_pen, palette.accent, strength)
+                self._paint_arrow(p, mark.arrow_tail, mark.arrow_tip, halo_pen, main_pen, accent, strength)
 
-        # Draw pill-shaped label plates on top of shapes (adapted from OpenSky).
+        # Label capsules sit on top of the shapes (adapted from OpenSky).
         p.setFont(self._font)
-        plate_bg = _with_alpha(QColor(LABEL_BG_COLOUR), 0.96 * max(0.8, strength))
-        plate_border = QPen(_with_alpha(QColor(palette.label_border), 0.95 * strength), 1.5)
-        text_colour = _with_alpha(QColor(LABEL_TEXT_COLOUR), 1.0)
-        for mark in self._placed:
+        for mark in self.placed:
             if not mark.label or mark.label_rect is None:
                 continue
             lr = QRectF(*mark.label_rect)
-            radius = lr.height() / 2.0
-            p.setPen(plate_border)
-            p.setBrush(plate_bg)
-            p.drawRoundedRect(lr, radius, radius)
-            p.setPen(text_colour)
+            _paint_plate(p, lr)
+            p.setPen(QColor(LABEL_TEXT_COLOUR))
             p.drawText(lr, Qt.AlignmentFlag.AlignCenter, mark.label)
 
         p.end()
@@ -1172,8 +1344,8 @@ class _MarkWindow(QWidget):
         p.setPen(shaft_pen)
         p.drawLine(QPointF(*tail), QPointF(base_x, base_y))
 
-        p.setPen(QPen(_with_alpha(QColor(HALO_COLOUR), 0.75 * strength), 2.0))
-        p.setBrush(_with_alpha(QColor(accent), 0.98 * strength))
+        p.setPen(QPen(_with_alpha(HALO_COLOUR, 0.75 * strength), 2.0))
+        p.setBrush(_with_alpha(accent, strength))
         p.drawPolygon(head_poly)
 
 
@@ -1194,8 +1366,7 @@ class _CursorWindow(QWidget):
         alpha = self._cursor_model.opacity
         if not self._cursor_model.visible or alpha <= 0.0:
             return
-        palette = LEVEL_COLOURS.get(self._guide_model.level, LEVEL_COLOURS[protocol.LEVEL_GUIDE])
-        accent = QColor(palette.accent)
+        accent = QColor(level_tones(self._guide_model.level)[0])
         halo = QColor(HALO_COLOUR)
         hx = float(CURSOR_HOTSPOT_X)
         hy = float(CURSOR_HOTSPOT_Y)
@@ -1203,35 +1374,41 @@ class _CursorWindow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        centre = QPointF(hx + 9.0, hy + 9.0)
+        glow = QRadialGradient(centre, 24.0)
+        glow.setColorAt(0.0, _with_alpha(accent, 0.75 * alpha))
+        glow.setColorAt(0.5, _with_alpha(accent, 0.35 * alpha))
+        glow.setColorAt(1.0, _with_alpha(accent, 0.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(centre, 24.0, 24.0)
+
         if self._cursor_model.rippling:
             progress = self._cursor_model.ripple_progress
             radius = 5.0 + 24.0 * (1.0 - (1.0 - progress) ** 2)
             ring_alpha = alpha * (1.0 - progress) * 0.85
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(_with_alpha(halo, ring_alpha * 0.75), 4.5))
+            p.setPen(QPen(_with_alpha(halo, ring_alpha * 0.3), 4.0))
             p.drawEllipse(QPointF(hx, hy), radius, radius)
             p.setPen(QPen(_with_alpha(accent, ring_alpha), 2.5))
             p.drawEllipse(QPointF(hx, hy), radius, radius)
 
         if self._cursor_model.action == "type":
-            self._paint_caret(p, hx + 22.0, hy + 8.0, halo, accent, alpha)
+            self._paint_caret(p, hx + 27.0, hy + 12.0, halo, accent, alpha)
         elif self._cursor_model.action == "scroll":
-            self._paint_scroll_chevrons(p, hx + 24.0, hy + 8.0, halo, accent, alpha)
+            self._paint_scroll_chevrons(p, hx + 28.0, hy + 12.0, halo, accent, alpha)
 
-        arrow = QPolygonF([
-            QPointF(hx, hy),
-            QPointF(hx, hy + 19.0),
-            QPointF(hx + 4.8, hy + 14.5),
-            QPointF(hx + 8.6, hy + 21.5),
-            QPointF(hx + 11.4, hy + 20.1),
-            QPointF(hx + 7.6, hy + 13.1),
-            QPointF(hx + 13.8, hy + 13.0),
-        ])
-        outline_pen = QPen(_with_alpha(halo, 0.92 * alpha), 2.2)
-        outline_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(outline_pen)
-        p.setBrush(_with_alpha(accent, 0.98 * alpha))
-        p.drawPolygon(arrow)
+        # A small rounded triangle: the wide white stroke makes the outline, the dark one rounds the fill.
+        triangle = QPainterPath(QPointF(hx + 3.2, hy + 3.2))
+        triangle.lineTo(QPointF(hx + 20.0, hy + 9.6))
+        triangle.lineTo(QPointF(hx + 9.6, hy + 20.0))
+        triangle.closeSubpath()
+        for colour, width in ((ORB_PALETTE["white"], 7.0), (STOP_GLYPH_COLOUR, 3.0)):
+            pen = QPen(_with_alpha(colour, alpha), width)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(_with_alpha(colour, alpha))
+            p.drawPath(triangle)
         p.end()
 
     def _paint_caret(
@@ -1277,7 +1454,7 @@ class _CursorWindow(QWidget):
 
 
 class AutopilotOverlay(QObject):
-    """Shows the Autopilot screen-edge border, status pill, pointer marks and cursor."""
+    """Shows the Autopilot frame, orb, status capsule, pointer marks and cursor."""
 
     request = pyqtSignal(dict)
 
@@ -1287,14 +1464,23 @@ class AutopilotOverlay(QObject):
         self._level: str = protocol.LEVEL_GUIDE
         self._brain: str = ""
         self._phase: str = "listening"
+        self._detail: str = ""
         self._model = GuideModel(animations_enabled=True)
         self._cursor_model = CursorModel(animations_enabled=True)
         self._border_windows: List[_BorderWindow] = []
         self._mark_windows: List[_MarkWindow] = []
         self._cursor_window: Optional[_CursorWindow] = None
         self._pill: Optional[_PillWindow] = None
+        self._orb_window: Optional[_OrbWindow] = None
+        self._caption_window: Optional[_CaptionWindow] = None
         self._pill_level_label: Optional[QLabel] = None
         self._pill_phase_label: Optional[QLabel] = None
+        self._pill_detail_label: Optional[QLabel] = None
+        self._rest: List[Tuple[QWidget, QPoint]] = []
+        self._orb_presence = 0.0
+        self._leaving: List[QWidget] = []
+        self._leaving_from: List[Tuple[QWidget, QPoint, float, bool]] = []
+        self._leave_progress = 0.0
         self._primary_available: Optional[Rect] = None
         self._awaiting_expose = False
         self._stop_emitted = False
@@ -1305,10 +1491,15 @@ class AutopilotOverlay(QObject):
         self._watched_screens: List[object] = []
         self._last_frame = _time.monotonic()
         self._last_cursor_frame = _time.monotonic()
+        self._last_leave_frame = _time.monotonic()
 
         self._frame_timer = QTimer(self)
         self._frame_timer.setInterval(FRAME_INTERVAL_MS)
         self._frame_timer.timeout.connect(self._on_frame)
+
+        self._leave_timer = QTimer(self)
+        self._leave_timer.setInterval(FRAME_INTERVAL_MS)
+        self._leave_timer.timeout.connect(self._on_leave_frame)
 
         self._cursor_timer = QTimer(self)
         self._cursor_timer.setInterval(FRAME_INTERVAL_MS)
@@ -1330,6 +1521,8 @@ class AutopilotOverlay(QObject):
         self._watch_timer.setInterval(WATCH_INTERVAL_MS)
         self._watch_timer.timeout.connect(self._check_still_shown)
 
+        orb_colour().changed.connect(self._repaint)
+
     # -- public API ---------------------------------------------------------
 
     def handle(self, event: dict) -> None:
@@ -1347,7 +1540,7 @@ class AutopilotOverlay(QObject):
             return
         if kind == "close":
             debug_log(f"autopilot overlay: closing session {session}", "desktop")
-            self._teardown()
+            self._ease_out()
         elif kind == "level":
             self._set_level(checked["level"])
         elif kind == "phase":
@@ -1378,6 +1571,7 @@ class AutopilotOverlay(QObject):
         self._level = level
         self._brain = brain.strip()
         self._phase = "listening"
+        self._detail = ""
         self._stop_emitted = False
         self._cursor_failure_warned = False
         animations = _animations_enabled()
@@ -1424,12 +1618,40 @@ class AutopilotOverlay(QObject):
         self._pill = pill
         self._pill_level_label = pill.level_label
         self._pill_phase_label = pill.phase_label
-        self._place_pill()
         self._prepare_window(pill, click_through=False)
 
+        # The orb and the live detail are decoration: a session goes on without them.
+        self._orb_window = self._optional("orb", lambda: _OrbWindow(self._model, self._phase))
+        self._caption_window = self._optional("live detail", _CaptionWindow)
+        self._pill_detail_label = None if self._caption_window is None else self._caption_window.label
+
+        self._orb_presence = 0.0
+        self._place_pill()
         for win in self._border_windows:
             win.show()
         pill.show()
+        self._apply_detail()
+
+    def _show_orb(self) -> None:
+        """Put the orb over the capsule, only once the session is on screen.
+
+        Starting the GPU for the first orb takes about a second, which must delay neither the frame nor ``shown``.
+        """
+        if self._orb_window is None or self._orb_window.isVisible():
+            return
+        if not self._model.animations_enabled:
+            self._orb_presence = 1.0
+        self._apply_entrance()
+        self._orb_window.show()
+
+    def _optional(self, what: str, build: Callable[[], QWidget]):
+        try:
+            win = build()
+            self._prepare_window(win, click_through=True, watch_expose=False)
+            return win
+        except Exception as exc:
+            debug_log(f"autopilot overlay: {what} unavailable ({type(exc).__name__})", "desktop")
+            return None
 
     def _prepare_window(self, widget: QWidget, click_through: bool, watch_expose: bool = True) -> None:
         hwnd = int(widget.winId())
@@ -1443,13 +1665,54 @@ class AutopilotOverlay(QObject):
                 handle.installEventFilter(self)
 
     def _place_pill(self) -> None:
+        """Work out where the capsule, the orb and the live detail rest, then put them there."""
         if self._pill is None or self._primary_available is None:
             return
-        max_w = max(1, self._primary_available[2])
+        available = self._primary_available
+        max_w = max(1, available[2])
         self._pill.fit_within(max_w)
-        size = (min(self._pill.width(), max_w), self._pill.height())
-        x, y, w, h = pill_rect(self._primary_available, size)
-        self._pill.setGeometry(x, y, w, h)
+        x, y, w, h = pill_rect(available, (min(self._pill.width(), max_w), self._pill.height()))
+        centre = x + w / 2.0
+        self._rest = [(self._pill, QPoint(x, y))]
+        if self._orb_window is not None:
+            circle = ORB_WIDGET_SIZE * 0.8
+            orb_y = round(y + ORB_OVERLAP - circle / 2.0 - ORB_WINDOW_SIZE / 2.0)
+            self._rest.append((self._orb_window, QPoint(round(centre - ORB_WINDOW_SIZE / 2.0), orb_y)))
+        if self._caption_window is not None:
+            cx, cy, _w, _h = _clamp_rect(
+                (round(centre - self._caption_window.width() / 2.0), y + h + CAPTION_GAP,
+                 self._caption_window.width(), self._caption_window.height()),
+                available,
+            )
+            self._rest.append((self._caption_window, QPoint(cx, cy)))
+        self._apply_entrance()
+
+    def _apply_entrance(self) -> None:
+        """Fade the top-centre windows in while they drop into place; the orb has its own, later, entrance."""
+        for win, rest in self._rest:
+            presence = self._orb_presence if win is self._orb_window else self._model.presence
+            eased = 1.0 - (1.0 - presence) ** 3
+            win.move(rest.x(), rest.y() - round((1.0 - eased) * ENTRANCE_SHIFT))
+            win.setWindowOpacity(max(MIN_OPACITY, eased))
+
+    def _apply_detail(self) -> None:
+        caption = self._caption_window
+        if caption is None or self._pill is None or self._primary_available is None:
+            return
+        if not self._detail:
+            caption.label.set_words("", False)
+            caption.hide()
+            return
+        caption.set_detail(
+            self._detail,
+            newest_matters=self._phase == "listening",
+            min_width=self._pill.width(),
+            max_width=self._primary_available[2],
+            fade=self._model.animations_enabled,
+        )
+        self._place_pill()
+        if not caption.isVisible():
+            caption.show()
 
     def _all_exposed(self) -> bool:
         windows: List[QWidget] = list(self._border_windows)
@@ -1476,6 +1739,8 @@ class AutopilotOverlay(QObject):
             session = self._session
             debug_log(f"autopilot overlay: session {session} shown", "desktop")
             self.request.emit({"type": "shown", "session": session})
+            if not self._model.animations_enabled:
+                self._show_orb()
 
     def _on_expose_timeout(self) -> None:
         if not self._awaiting_expose or self._session is None:
@@ -1489,6 +1754,11 @@ class AutopilotOverlay(QObject):
         if self._missed >= 2:
             self._fail(self._session, "no longer on screen")
 
+    def _repaint(self) -> None:
+        for win in [*self._border_windows, *self._mark_windows, self._orb_window, self._cursor_window]:
+            if win is not None:
+                win.update()
+
     def _set_level(self, level: str) -> None:
         if level == self._level:
             return
@@ -1497,20 +1767,20 @@ class AutopilotOverlay(QObject):
         if self._pill is not None:
             self._pill.set_level_and_brain(level, self._brain)
             self._place_pill()
-        for win in self._border_windows:
-            win.update()
-        for win in self._mark_windows:
-            win.update()
-        if self._cursor_window is not None:
-            self._cursor_window.update()
+            self._apply_detail()
+        self._repaint()
         debug_log(f"autopilot overlay: level {level}", "desktop")
 
     def _set_phase(self, phase: str, detail: str = "") -> None:
         self._phase = phase
+        self._detail = detail
         self._model.phase = phase
         if self._pill is not None:
-            self._pill.set_phase_text(PHASE_LABELS[phase] + (f" · {detail}" if detail else ""))
-            self._place_pill()
+            self._pill.phase_label.set_words(PHASE_LABELS[phase], self._model.animations_enabled)
+        if self._orb_window is not None:
+            self._orb_window.set_phase(phase)
+            self._orb_window.update()
+        self._apply_detail()
         debug_log(f"autopilot overlay: phase {phase}", "desktop")
 
     def _set_cursor(self, x: int, y: int, action: str) -> None:
@@ -1628,16 +1898,13 @@ class AutopilotOverlay(QObject):
             debug_log("autopilot overlay: screen layout changed, rebuilding", "desktop")
             self._clear_marks()
             self._clear_cursor()
-            self._destroy_windows(self._border_windows)
-            self._border_windows = []
-            if self._pill is not None:
-                self._destroy_windows([self._pill])
-                self._pill = None
-                self._pill_level_label = None
-                self._pill_phase_label = None
+            self._destroy_frame_and_pill()
             self._disconnect_screen_signals()
             self._build_frame_and_pill()
             self._connect_screen_signals()
+            if not self._awaiting_expose:
+                self._orb_presence = 1.0
+                self._show_orb()
         except Exception as exc:
             self._fail(session, f"screen rebuild failed ({type(exc).__name__})")
         finally:
@@ -1691,11 +1958,22 @@ class AutopilotOverlay(QObject):
             return
         now = _time.monotonic()
         dt, self._last_frame = now - self._last_frame, now
+        settling = self._model.presence < 1.0
         self._model.step(dt)
-        for win in self._border_windows:
-            win.update()
-        for win in self._mark_windows:
-            win.update()
+        if self._orb_window is not None and self._orb_window.isVisible() and self._orb_presence < 1.0:
+            self._orb_presence = min(1.0, self._orb_presence + min(max(dt, 0.0), _MAX_DT) / FADE_S)
+            settling = True
+        if settling:
+            self._apply_entrance()
+        elif not self._awaiting_expose:
+            self._show_orb()
+        if self._pill is not None:
+            self._pill.phase_label.advance(dt)
+        if self._caption_window is not None:
+            self._caption_window.advance(dt)
+        for win in [*self._border_windows, *self._mark_windows, self._orb_window]:
+            if win is not None:
+                win.update()
 
     def _fail(self, session: int, reason: str) -> None:
         debug_log(f"autopilot overlay: {reason}", "desktop")
@@ -1723,25 +2001,82 @@ class AutopilotOverlay(QObject):
             win.close()
             win.deleteLater()
 
-    def _teardown(self) -> None:
+    def _top_windows(self) -> List[QWidget]:
+        return [w for w in (self._pill, self._orb_window, self._caption_window) if w is not None]
+
+    def _forget_frame_and_pill(self) -> None:
+        self._border_windows = []
+        self._pill = self._orb_window = self._caption_window = None
+        self._pill_level_label = self._pill_phase_label = self._pill_detail_label = None
+        self._rest = []
+
+    def _destroy_frame_and_pill(self) -> None:
+        self._destroy_windows([*self._border_windows, *self._top_windows()])
+        self._forget_frame_and_pill()
+
+    def _end_session(self) -> None:
         self._awaiting_expose = False
         self._expose_timer.stop()
         self._frame_timer.stop()
         self._watch_timer.stop()
         self._disconnect_screen_signals()
-        self._clear_marks()
-        self._clear_cursor()
-        self._destroy_windows(self._border_windows)
-        self._border_windows = []
-        if self._pill is not None:
-            self._destroy_windows([self._pill])
-            self._pill = None
-            self._pill_level_label = None
-            self._pill_phase_label = None
         self._primary_available = None
         self._session = None
         self._level = protocol.LEVEL_GUIDE
         self._brain = ""
+        self._detail = ""
+
+    def _ease_out(self) -> None:
+        """End the session now and let its windows fade away, keeping the look they had."""
+        if not self._model.animations_enabled:
+            self._teardown()
+            return
+        self._cursor_timer.stop()
+        self._cursor_idle_timer.stop()
+        top = self._top_windows()
+        windows = [
+            win for win in [*self._border_windows, *self._mark_windows, *top, self._cursor_window]
+            if win is not None and win.isVisible()
+        ]
+        if self._pill is not None:
+            self._pill.stop_button.setEnabled(False)
+        hidden = [win for win in [*top, self._cursor_window] if win is not None and win not in windows]
+        self._destroy_windows(hidden)
+        self._leaving = windows
+        self._leaving_from = [(win, win.pos(), win.windowOpacity(), win in top) for win in windows]
+        self._forget_frame_and_pill()
+        self._mark_windows = []
+        self._cursor_window = None
+        self._end_session()
+        # The fading windows keep their models, so these start afresh.
+        self._model = GuideModel(animations_enabled=True)
+        self._cursor_model = CursorModel(animations_enabled=True)
+        self._leave_progress = 0.0
+        self._last_leave_frame = _time.monotonic()
+        self._leave_timer.start()
+
+    def _on_leave_frame(self) -> None:
+        now = _time.monotonic()
+        dt, self._last_leave_frame = now - self._last_leave_frame, now
+        self._leave_progress = min(1.0, self._leave_progress + min(max(dt, 0.0), _MAX_DT) / FADE_S)
+        for win, start, opacity, lifts in self._leaving_from:
+            win.setWindowOpacity(opacity * (1.0 - self._leave_progress))
+            if lifts:
+                win.move(start.x(), start.y() - round(self._leave_progress * ENTRANCE_SHIFT))
+        if self._leave_progress >= 1.0:
+            self._finish_leaving()
+
+    def _finish_leaving(self) -> None:
+        self._leave_timer.stop()
+        windows, self._leaving, self._leaving_from = self._leaving, [], []
+        self._destroy_windows(windows)
+
+    def _teardown(self) -> None:
+        self._finish_leaving()
+        self._clear_marks()
+        self._clear_cursor()
+        self._destroy_frame_and_pill()
+        self._end_session()
         self._model.close()
 
 
@@ -1808,6 +2143,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         cx1, cy1 = pl + pw // 4, pt + ph // 3
         cx2, cy2 = pl + pw // 2, pt + ph // 2
         cx3, cy3 = pl + (pw * 3) // 4, pt + ph // 2 + 40
+        QTimer.singleShot(150, lambda: overlay.handle(
+            {"type": "phase", "session": 1, "phase": "listening", "detail": "open the settings and turn on"}))
         QTimer.singleShot(300, lambda: overlay.handle({"type": "phase", "session": 1, "phase": "acting"}))
         QTimer.singleShot(350, lambda: overlay.handle({"type": "cursor", "session": 1, "x": cx1, "y": cy1, "action": "move"}))
         QTimer.singleShot(900, lambda: overlay.handle({"type": "cursor", "session": 1, "x": cx2, "y": cy2, "action": "click"}))
@@ -1820,7 +2157,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("🧭 Autopilot Guide overlay demo", flush=True)
         print("   ⌨️ Press Stop or Ctrl+C to quit", flush=True)
         overlay.handle({"type": "open", "session": 1, "level": protocol.LEVEL_GUIDE})
-        QTimer.singleShot(500, lambda: overlay.handle({"type": "phase", "session": 1, "phase": "showing"}))
+        QTimer.singleShot(200, lambda: overlay.handle(
+            {"type": "phase", "session": 1, "phase": "listening", "detail": "show me where to change the volume"}))
+        QTimer.singleShot(1200, lambda: overlay.handle({"type": "phase", "session": 1, "phase": "showing"}))
         QTimer.singleShot(600, lambda: overlay.handle({"type": "marks", "session": 1, "marks": marks}))
         QTimer.singleShot(4500, lambda: (overlay.handle({"type": "close", "session": 1}), app.quit()))
     signal.signal(signal.SIGINT, lambda *_: app.quit())
