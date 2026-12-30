@@ -9,6 +9,7 @@ from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..reply.cancellation import Progress
 from ..utils.redact import redact
+from . import direct
 from .session import AnyCancel, NO_MODEL
 from .trace import Trace
 
@@ -17,8 +18,13 @@ def words(text):
     return re.findall(r"\w+", text.casefold())
 
 
+def _placement(text, data):
+    commands = direct.parse(text, data, partial=True)
+    return bool(commands and commands[0].operation in direct.PLACEMENTS)
+
+
 class Speech:
-    """One decision in flight. More words replace the queued prefix. Control acts on the full reading alone."""
+    """One decision in flight. Only closed, reversible placement clauses can act before the full reading."""
 
     def __init__(self, service, session, valid):
         self.service, self.session, self.valid = service, session, valid
@@ -40,6 +46,9 @@ class Speech:
         self.cut = False
         self._finished = False
         self.history = []
+        self.placed = []        # exact placement clauses and their dispatched actions, in order
+        self.interrupted = ""   # a failed early dispatch ends the whole instruction
+        self.hold_moves = False
         self.steps = 0
         self.prepared = None     # Control's decision on a partial reading: words, step, look and its time
         self.shown = None
@@ -73,15 +82,37 @@ class Speech:
             return first
         return None
 
+    def heard(self, latest, language):
+        """The latest pass can veto an agreed prefix, but can never authorise an action."""
+        if not self.session.loop:
+            return
+        data = direct.phrases(self.service.cfg, language)
+        with self._lock:
+            if self._finished or not data:
+                return
+            if direct.veto(latest, data):
+                self.hold_moves = True
+            current = words(latest)
+            # The proposed move can be queued behind an older decision or the query lock.
+            for proposed in (self._last, self._deciding):
+                prefix = words(proposed)
+                if (prefix and (self.hold_moves or current[:len(prefix)] != prefix)
+                        and _placement(proposed, data)):
+                    self._revision.set()
+                    self._revision = threading.Event()
+                    self._last, self._next = "", None
+                    break
+
     def submit(self, text, language, *, final=False):
+        from ..tools.confirmation import get_confirmation_store
         text = redact(text).strip()
-        if not text or self.is_set():
+        if not text or self.is_set() or not final and get_confirmation_store().has_pending():
             return
         with self._lock:
             current = words(text)
             if self._finished or not final and self.failed:
                 return
-            if not final and words(self._last)[:len(current)] == current:
+            if not final and words(self._last) == current:
                 return
             if not self.service.claim_speech(self):
                 self.cancel.set()
@@ -90,7 +121,17 @@ class Speech:
             self._finished = final
             self.settled.set()
             deciding = words(self._deciding)
-            if deciding and (current if final else current[:len(deciding)]) != deciding:
+            data = direct.phrases(self.service.cfg, language) if self.session.loop else {}
+            if not final and direct.veto(text, data):
+                self.hold_moves = True
+            retained = current[:len(deciding)] == deciding
+            if deciding and _placement(self._deciding, data):
+                retained = retained and not (self.hold_moves or direct.veto(text, data))
+            elif final:
+                retained = current == deciding
+            elif deciding and _placement(text, data):
+                retained = False  # a completed move need not wait for speculation about its first words
+            if deciding and not retained:
                 self._revision.set()  # those words were taken back, or are not all that was said
                 self._revision = threading.Event()
             self._last = text
@@ -106,7 +147,7 @@ class Speech:
         return ready[1:] if ready and words(ready[0]) == words(text) else None
 
     def close(self):
-        """The full reading is over. Words that never became a finished instruction do and show nothing."""
+        """The full reading is over. Discard any unfinished work and remove provisional marks."""
         with self._lock:
             unfinished = not self._finished
         if unfinished and not self.cancel.is_set():

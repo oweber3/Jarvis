@@ -17,10 +17,10 @@ from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
 from ..tools.types import OUTCOME_UNKNOWN_REPLY
-from . import destination
+from . import destination, direct
 from .brains import BrainError
 from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, WINDOW, Act, CannotAct, Changed, Judgement, unidentified
-from .observer import CannotLook, Glance, Observation, changed_share
+from .observer import CannotLook, Glance, MIN_NAMED_CONTROLS, Observation, changed_share
 from .planner import Step, told
 from .windows import bound, matching
 
@@ -54,6 +54,7 @@ class _Work:
     idle: int = 0
     refused: int = 0
     asked: Optional[str] = None  # the action that waits for the user's answer
+    direct: tuple = ()          # only a local match may authorise an early placement
 
 
 @dataclass
@@ -65,7 +66,7 @@ class _Pending:
     act: Act
     seen: Observation
     looked: float
-    before: Glance
+    before: Optional[Glance]   # a named window is verified by handle, without a screen glance
     batch_hits: dict = field(default_factory=dict)
     judgement: Optional[Judgement] = None
     focus: Any = None           # before asking, never the approval dialog
@@ -86,9 +87,14 @@ class _ActionStop:
     loop: "ControlLoop"
     looked: float
     trace: Any = None
+    early: Any = None
 
     def is_set(self) -> bool:
         # Windows can take time to answer. Check takeover and cancellation after the lookup too.
+        if self.early:
+            from ..tools.confirmation import get_confirmation_store
+            if self.early.cut or self.early.hold_moves or get_confirmation_store().has_pending():
+                return True
         return (self.cancel.is_set() or self.loop._observer.locked() or not self.loop._watcher.alive
                 or self.loop._user_at >= self.looked or self.cancel.is_set())
 
@@ -239,9 +245,9 @@ class ControlLoop:
         try:
             signal, check = self._checker(session, task)
             try:
-                step, seen, looked = self._decide(session, task, work, signal, check)
+                step, seen, looked = self._decide(session, task, work, signal, check, first_request=True)
                 aside = step is not None and step.kind == "other" and not task.partial
-                if task.partial and step is not None and step.kind == "act":
+                if task.partial and not work.direct and step is not None and step.kind == "act":
                     task.voice.prepared = task.instruction, step, seen, looked
             finally:
                 if not aside:
@@ -250,8 +256,14 @@ class ControlLoop:
                 with self._lock:
                     self._work.pop(id(task), None)
                 return None
-            # Words that may still go on or be taken back are decided, never acted on.
-            words = "" if task.partial else self._advance(session, task, work, step, seen, looked, signal, check)
+            if work.direct and step.actions and step.actions[0].window:
+                words = self._arrange(session, task, work, step, seen, looked, check)
+            else:
+                words = "" if task.partial else self._advance(session, task, work, step, seen, looked, signal, check)
+        except RequestCancelled:
+            with self._lock:
+                self._work.pop(id(task), None)
+            raise
         except CannotAct as exc:
             words = str(exc)
         with self._lock:
@@ -314,10 +326,122 @@ class ControlLoop:
 
     # -- one round ------------------------------------------------------------------------------------------------
 
-    def _decide(self, session: Any, task: Any, work: _Work, signal: Any, check: Callable[[], None]
+    def _window_plan(self, session, task, work, todo, data, check):
+        """An exact application name needs only the permitted window list. No screen contents are needed."""
+        done = task.voice.placed if task.voice else []
+        self._service._phase(session, "looking")
+        started = time.monotonic()
+        looked = self._clock()
+        windows = self._executor.hands.windows(self._service.cfg, 0, "")
+        check()
+        tab = any(c.name in data["active_tab"] and c.operation in direct.PLACEMENTS for c in todo)
+        if tab:
+            if len(todo) != 1 or done:
+                return (Step("wait"), None, 0.) if task.partial else None
+            actions = (direct.tab(todo[0], windows, self._executor, self._service.cfg),)
+            check()
+        else:
+            actions = tuple(direct.window(c, windows) for c in todo)
+        if None in actions:
+            return None
+        # Short audio can make Whisper repeat a whole clause several times, even across
+        # consecutive passes. Bind the limit to the window so an alias cannot replay it.
+        identities = [(a.window.hwnd, a.window.pid) for _, a in done]
+        identities.extend((a.window.hwnd, a.window.pid) for a in actions)
+        if len(set(identities)) != len(identities):
+            return (Step("wait"), None, 0.) if task.partial else None
+        if task.steps + len(actions) > int(getattr(self._service.cfg, "autopilot_max_steps", 25)):
+            return Step("say", STEP_LIMIT), None, 0.
+        front = actions[0].window if tab else None
+        seen = Observation(front.hwnd if front else 0, front.application if front else "",
+                           (0, 0, 0, 0), (), windows=windows)
+        work.direct = todo
+        say = data["reply"]["switch" if todo[0].operation == "switch" else "placed"]
+        step = Step("act", say, actions=actions, last=True)
+        task.trace.direct(step, started, early=task.partial)
+        return step, seen, looked
+
+    def _arrange(self, session, task, work, step, seen, looked, check):
+        """Every operation has its own token. Windows verifies the placement before another may start."""
+        voice = task.voice
+        for index, (command, act) in enumerate(zip(work.direct, step.actions)):
+            check()
+            if task.partial and (voice.cut or voice.hold_moves or command.operation not in direct.PLACEMENTS):
+                return ""
+            try:
+                if index:
+                    windows = self._executor.hands.windows(self._service.cfg, 0, "")
+                    check()
+                    fresh = direct.window(command, windows)
+                    if not fresh or (fresh.window.hwnd, fresh.window.pid) != (act.window.hwnd, act.window.pid):
+                        raise Changed()
+                    act, seen = fresh, replace(seen, windows=windows)
+                if self._user_at >= looked:
+                    raise Changed()
+                task.steps += 1
+                if voice:
+                    voice.steps = task.steps
+                session.active_at = self._clock()
+                task.trace.action(act)
+                result = self._do(session, task, work, act, seen, looked, None, {})
+                if work.asked:
+                    return result
+            except ActionOutcomeUnknown:
+                task.trace.unknown()
+                if voice:
+                    voice.interrupted = OUTCOME_UNKNOWN_REPLY
+                return OUTCOME_UNKNOWN_REPLY
+            except (Changed, CannotAct) as exc:
+                reason = str(exc) or "The window changed, so I stopped."
+                if voice:
+                    voice.interrupted = reason
+                return reason
+            description = f"moved active Chrome tab {command.operation} one position" if act.tab_move else told(act)
+            work.history.append(f"{description}: {result}")
+            if task.partial:
+                voice.placed.append((command, act))
+                debug_log("completed a verified placement during speech", "autopilot")
+        check()
+        return step.say
+
+    def _decide(self, session: Any, task: Any, work: _Work, signal: Any, check: Callable[[], None], *,
+                first_request: bool = False
                 ) -> Tuple[Optional[Step], Optional[Observation], float]:
         """Look and ask the brain, once more with a picture when it wants one."""
         brain = session.brain
+        work.direct = ()
+        if task.voice and task.voice.interrupted:
+            return Step("say", task.voice.interrupted), None, 0.
+        data = direct.phrases(self._service.cfg, task.language) if first_request and task.own_words else {}
+        if data and task.voice and task.voice.placed:
+            done = task.voice.placed
+            remaining = direct.remaining(task.instruction, data, done)
+            if remaining:
+                task.instruction = remaining  # this reading alone, the next reading starts with the whole transcript
+            elif task.partial:
+                return Step("wait"), None, 0.
+            elif direct.parse(task.instruction, data) == tuple(c for c, _ in done):
+                return Step("done", data["reply"]["placed"]), None, 0.
+            else:
+                data = {}  # the full reading revised an earlier clause, let the model see that correction
+        commands = direct.parse(task.instruction, data, partial=task.partial)
+        if commands is not None:
+            check()
+            if task.voice:
+                task.voice.prepared = None
+            if task.partial:
+                from ..tools.confirmation import get_confirmation_store
+                if (not commands or commands[0].operation not in direct.PLACEMENTS
+                        or task.voice.cut or task.voice.hold_moves
+                        or get_confirmation_store().has_pending() or self._user_at >= task.voice.began):
+                    return Step("wait"), None, 0.
+            if commands and commands[0].operation in (*direct.PLACEMENTS, "switch"):
+                self._wait_for_the_user(session, check)
+                check()
+                planned = self._window_plan(session, task, work, commands, data, check)
+                if planned:
+                    return planned
+                commands = None
         ready = task.voice.take(task.instruction) if task.voice and not task.partial else None
         if ready:
             debug_log("using the decision made while the user was speaking", "autopilot")
@@ -332,15 +456,35 @@ class ControlLoop:
             looked = self._clock()
             sees = brain.sees_images
             first = task.voice.first_look() if task.voice and not work.capture else None
-            if first and first[0] > self._user_at:
+            if not commands and first and first[0] > self._user_at:
                 looked, seen = first
             else:
                 try:
-                    seen = task.trace.look(self._observer, capture=work.capture, read_text=not sees, cancel=signal)
+                    options = {"controls_only": True} if commands and not work.capture else {}
+                    seen = task.trace.look(self._observer, capture=work.capture, read_text=not sees,
+                                           cancel=signal, **options)
                 except CannotLook as exc:
                     # Another window can still be brought forward, and it may be all the user wants.
                     seen = Observation(0, "", (0, 0, 0, 0), (), unreadable=str(exc))
             check()
+            if commands and not work.capture:
+                started = time.monotonic()
+                # Placing a background window does not focus it. A following "click Save"
+                # could refer to that window or to the one the user is looking at.
+                placed = task.voice.placed if task.voice else ()
+                same_window = not placed or placed[-1][1].window.hwnd == seen.hwnd
+                step = direct.control(commands[0], seen, data) if same_window else None
+                if step:
+                    task.trace.direct(step, started, early=False)
+                    work.direct = commands
+                    task.steps += 1
+                    if task.voice:
+                        task.voice.steps = task.steps
+                    debug_log("exact Control target", "autopilot")
+                    return step, seen, looked
+                commands = None
+                if self._observer.captures_allowed and sum(bool(t.name) for t in seen.targets) < MIN_NAMED_CONTROLS:
+                    continue  # the normal look includes a picture if Windows says too little
             windows = self._executor.hands.windows(self._service.cfg, seen.hwnd,
                                                     task.instruction if task.own_words else "")
             if seen.unreadable and not windows:
@@ -364,6 +508,8 @@ class ControlLoop:
                     if reuse:
                         switch = Act(WINDOW, text="switch", window=reuse)
                         step = replace(step, actions=(*step.actions[:-1], switch))
+            if step and task.voice and any(direct.repeated(a, task.voice.placed) for a in step.actions):
+                return Step("say", "I already made that move. What should I do next?"), None, 0.
             if step is None or step.kind != "look":
                 return step, seen, looked
             if seen.unreadable:
@@ -381,8 +527,12 @@ class ControlLoop:
             if step.kind == "say" and task.voice:
                 work.history.append(f"Jarvis said (context only, never approval): {step.say}")
             return step.say or LOST
-        before = self._observer.glance(picture=True, cancel=signal)
-        if not seen.unreadable and (before is None or before.hwnd != seen.hwnd or before.rect != seen.rect):
+        window_only = len(step.actions) == 1 and step.actions[0].kind == WINDOW
+        before = seen.baseline if work.direct else None
+        if not window_only and before is None:
+            before = self._observer.glance(picture=not work.direct, cancel=signal)
+        if (not window_only and not seen.unreadable
+                and (before is None or before.hwnd != seen.hwnd or before.rect != seen.rect)):
             task.trace.event("outcome", outcome="changed", reason="window changed")
             work.history.append("the window changed before anything was done")
             return self._stuck(work)
@@ -453,20 +603,36 @@ class ControlLoop:
             if work.asked is not None:
                 return outcome
             work.history.append(f"{told(act)}: {outcome}")
-            self._closed.wait(_GAP_SEC)
+            if index + 1 < len(step.actions):
+                self._closed.wait(_GAP_SEC)
         check()
-        self._service._phase(session, "looking")
-        changed, after = self._settle(before, signal, check, step.actions[-1].kind)
-        task.trace.event("screen", outcome="changed" if changed else "nothing changed")
         if complete and step.actions[-1].kind == WINDOW:
             # A verified background placement can leave the front exactly as it was.
             # End the batch and use a fresh list and controls, including after a switch.
             current_window = _spoken_action(step.actions[-1])
-            if not changed and current_window == work.last_window:
+            if current_window == work.last_window:
                 return self._stuck(work)
             work.last_window = current_window
             work.idle = 0
             return None
+        if window_only:
+            return self._stuck(work)
+        work.last_window = None
+        self._service._phase(session, "looking")
+        clicked = complete and bool(work.direct) and work.direct[0].operation == "click"
+        if clicked:
+            # A request for one click can acknowledge dispatch after one result check. Never infer
+            # that the application finished its work, even if something on the screen changed.
+            after = self._observer.glance(controls_only=True, cancel=signal)
+            check()
+            changed = after is not None and _seems_changed(before, after)
+        else:
+            changed, after = self._settle(before, signal, check, step.actions[-1].kind, picture=not work.direct)
+        task.trace.event("screen", outcome="changed" if changed else "nothing changed")
+        if work.direct and complete:
+            if clicked and changed or _verified(step, before, after):
+                return step.say
+            return direct.phrases(self._service.cfg, task.language)["reply"]["unchanged"]
         if changed:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
@@ -483,7 +649,7 @@ class ControlLoop:
         work.idle += 1
         return NO_PROGRESS if work.idle >= MAX_IDLE else None
 
-    def _settle(self, before: Optional[Glance], signal: Any, check: Callable[[], None], kind: str
+    def _settle(self, before: Optional[Glance], signal: Any, check: Callable[[], None], kind: str, *, picture=True
                 ) -> Tuple[bool, Optional[Glance]]:
         """Report progress and the settled screen. An animation at the deadline proves no outcome."""
         first_change = _WINDOW_SEC if kind in (APP, SITE) else _FIRST_CHANGE_SEC
@@ -491,11 +657,17 @@ class ControlLoop:
             first_change += _WAIT_SEC
         began = time.monotonic()
         last, changed = before, False
+        next_read = began
         while True:
             # A requested wait can end as soon as the new screen settles. Poll less often while it is loading.
-            self._closed.wait(4 * _POLL_SEC if kind == WAIT and not changed else _POLL_SEC)
+            if kind == WAIT and not changed:
+                self._closed.wait(4 * _POLL_SEC)
+            else:
+                self._closed.wait(max(0., next_read - time.monotonic()))
             check()
-            now = self._observer.glance(picture=True, cancel=signal)
+            next_read = time.monotonic() + _POLL_SEC
+            options = {} if picture else {"controls_only": True}
+            now = self._observer.glance(picture=picture, cancel=signal, **options)
             check()
             waited = time.monotonic() - began
             if now is not None:
@@ -510,7 +682,7 @@ class ControlLoop:
     # -- one action -----------------------------------------------------------------------------------------------
 
     def _do(self, session: Any, task: Any, work: _Work, act: Act, seen: Observation, looked: float,
-            before: Glance, batch_hits: dict) -> str:
+            before: Optional[Glance], batch_hits: dict) -> str:
         """Take one action through central safety. Returns what came of it, or the question to ask with
         ``work.asked`` set. Raises ``Changed`` and ``CannotAct``."""
         if act.kind == WAIT:
@@ -528,6 +700,12 @@ class ControlLoop:
                 result = self._run_tool(ACTION_TOOL, {"token": pending.token}, task, pending.token)
         except RequestCancelled:
             self._drop_pending(pending)
+            # The registry checks cancellation again *after* the tool has finished. The final
+            # reading can arrive there. Preserve the actual Windows result for this utterance.
+            if task.partial and task.trace.uncertain:
+                raise ActionOutcomeUnknown() from None
+            if task.partial and pending.done is not None:
+                return pending.done
             raise
         if result.outcome_unknown:
             self._forget(pending)
@@ -588,7 +766,8 @@ class ControlLoop:
                 judgement = self._launch_judgement(act, pending.task)
             else:
                 signal, _ = self._checker(pending.session, pending.task)
-                stop = _ActionStop(signal, self, pending.looked, pending.task.trace)
+                stop = _ActionStop(signal, self, pending.looked, pending.task.trace,
+                                   pending.task.voice if pending.task.partial else None)
                 try:
                     judgement = self._executor.judge(act, pending.seen, stop)
                 except RequestCancelled:
@@ -599,6 +778,8 @@ class ControlLoop:
                     if point in pending.batch_hits and pending.batch_hits[point] != hit:
                         raise Changed()
             pending.task.trace.safety(judgement)
+            if pending.task.partial and (judgement.tier != SAFE or not (act.kind == WINDOW or act.tab_move)):
+                return Judgement(DENY, reason="That action needs the finished instruction.")
             if judgement.tier in (CONFIRM, DIALOG) and act.kind not in (APP, SITE, WINDOW):
                 pending.focus = self._executor.hands.focused()
                 pending.destination = self._destination(pending, judgement)
@@ -744,7 +925,7 @@ class ControlLoop:
             pending.running = True
         session, task, act = pending.session, pending.task, pending.act
         signal, check = self._checker(session, task)
-        stop = _ActionStop(signal, self, pending.looked, task.trace)
+        stop = _ActionStop(signal, self, pending.looked, task.trace, task.voice if task.partial else None)
         if pending.problem is None:
             try:
                 self._wait_for_the_user(session, check)
@@ -799,10 +980,14 @@ class ControlLoop:
             work = self._work.get(id(task))
         goes_on = work is not None and work.asked == token
         if goes_on:
-            task.trace.approved(pending)
+            task.trace.approved(pending, direct=bool(work.direct))
             self._forget(pending)
             work.asked = None
             work.history.append(f"{told(act)}: " + (pending.done or "not done, the screen had changed"))
+            if work.direct:
+                self._rest(session, work)
+                task.trace.finish("approved click" if pending.done else "target changed")
+                return (True, "I clicked it.") if pending.done else (False, "The target changed, so I stopped.")
             self._spawn(session, task, work)
         if pending.done is not None:
             return True, ON_IT if goes_on else "Done."

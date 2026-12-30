@@ -71,6 +71,8 @@ class Observation:
     title: str = field(default="", repr=False, compare=False)  # local diagnostics only
     windows: tuple[OpenWindow, ...] = ()
     unreadable: str = ""     # why nothing in front can be read; only ``windows`` can then be used
+    complete: bool = True    # a partial list cannot establish that a name is unique
+    baseline: Optional[Glance] = field(default=None, repr=False, compare=False)
 
     def target(self, ident: str) -> Optional[Target]:
         return next((t for t in self.targets if t.id == ident), None)
@@ -269,7 +271,8 @@ class Observer:
             debug_log(f"{len(hidden)} region(s) blacked out", "autopilot")
         return image
 
-    def look(self, *, capture: bool = False, read_text: bool = True, cancel: Any = None) -> Observation:
+    def look(self, *, capture: bool = False, read_text: bool = True, cancel: Any = None,
+             controls_only: bool = False) -> Observation:
         """The window in front. ``capture`` asks for the picture even when its controls look sufficient;
         ``read_text`` off leaves OCR out, for a model that reads the picture itself. Raises ``RequestCancelled``
         instead of going on once ``cancel`` is set."""
@@ -298,7 +301,7 @@ class Observer:
         texts = found.texts if found else ()
         image, captured, size = None, False, None
         named = sum(1 for t in targets if t.name)
-        if self.captures_allowed and (capture or named < MIN_NAMED_CONTROLS):
+        if not controls_only and self.captures_allowed and (capture or named < MIN_NAMED_CONTROLS):
             check()
             try:
                 picture = self._capture(hwnd, rect, found, cancel)
@@ -315,9 +318,18 @@ class Observer:
         if not targets and not texts and not captured:
             raise CannotLook("I could not read anything in that window.")
         debug_log(f"looked: targets={len(targets)} texts={len(texts)} captured={captured}", "autopilot")
+        # A decision that didn't wait for a model already has the pre-action state. No second tree walk.
+        baseline = None
+        if controls_only and found:
+            check()
+            if self._front()["hwnd"] != hwnd or self._screen.bounds(hwnd) != rect:
+                raise CannotLook("The window changed while I was looking.")
+            baseline = Glance(hwnd, rect, frozenset((t.kind, t.name, t.rect, t.state) for t in targets),
+                              texts, dialogs=found.dialogs)
         return Observation(hwnd, str(front.get("application") or front.get("process") or ""), rect, tuple(targets),
                            texts, image, captured, size, found.text_rects if found else (),
-                           title=getattr(found, "title", "") or front.get("title", ""))
+                           title=getattr(found, "title", "") or front.get("title", ""),
+                           complete=bool(found and found.complete), baseline=baseline)
 
     def _text_targets(self, picture: Any, rect: Rect, known: List[Target]) -> List[Target]:
         """The lines OCR read, as things to point at; a line that is a control's own name is left out."""
@@ -336,7 +348,7 @@ class Observer:
                 break
         return found
 
-    def glance(self, *, picture: bool = False, cancel: Any = None) -> Optional[Glance]:
+    def glance(self, *, picture: bool = False, cancel: Any = None, controls_only: bool = False) -> Optional[Glance]:
         """The window in front now, or ``None`` when there is none to look at (or it is excluded). ``picture`` asks
         for the small picture even of a window that lists its controls."""
         try:
@@ -356,7 +368,7 @@ class Observer:
         controls = found.controls if found else ()
         named = [c for c in controls if c.name]
         thumb = None
-        if self.captures_allowed and (picture or len(named) < MIN_NAMED_CONTROLS):
+        if not controls_only and self.captures_allowed and (picture or len(named) < MIN_NAMED_CONTROLS):
             try:
                 thumb = self._capture(hwnd, rect, found, cancel).convert("L")
                 thumb.thumbnail((_THUMB_EDGE, _THUMB_EDGE))

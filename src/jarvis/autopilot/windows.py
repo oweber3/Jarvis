@@ -1,7 +1,7 @@
 """The windows Control may reach on this look, and exact-handle operations on them."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import re
 import time
 import unicodedata
@@ -105,6 +105,55 @@ def listing(cfg, front, words):
     except Exception as exc:
         debug_log(f"window list unavailable ({type(exc).__name__})", "autopilot")
         return ()
+
+
+@dataclass(frozen=True)
+class TabMove:
+    """The full native strip order and selected runtime id before and after one adjacent swap."""
+    before: tuple
+    after: tuple
+
+
+def foreground_chrome(windows):
+    hwnd = ui._foreground_hwnd()
+    return next((w for w in windows if w.hwnd == hwnd and not w.dialog and _app_key(w.process) == "chrome"), None)
+
+
+def tab_focused(window, order, hit):
+    """A page could intercept Chrome's shortcut. Only the native tab itself may have focus."""
+    return bool(hit and hit.complete and hit.chain and (hit.hwnd, hit.pid) == (window.hwnd, window.pid)
+                and _app_key(hit.process) == "chrome" and not hit.elevated
+                and hit.chain[0].kind == "tabitem" and hit.chain[0].class_name == "Tab"
+                and hit.chain[0].runtime_id == order[1] and not any(e.in_document for e in hit.chain))
+
+
+def tab_order(cfg, window):
+    """Read just ids and selection from the native Chrome strip. No titles or shared listing."""
+    from ..platform.windows import browser_tabs
+
+    def read():
+        if not foreground_chrome((window,)):
+            return None
+        info = _allowed(cfg, ui._own_pids(), window.hwnd, window.pid, window.process)
+        if not info or info["dialog"]:
+            return None
+        with browser_tabs._open_strip() as strip:
+            elements = strip._elements(window.hwnd)
+            if not 2 <= len(elements) <= browser_tabs.MAX_TABS:
+                return None
+            ids = tuple(browser_tabs._runtime_id(e) for e in elements)
+            if not all(ids) or len(set(ids)) != len(ids):
+                return None
+            selected = [i for i, e in zip(ids, elements) if strip.client.pattern(e, "selectionitem").CurrentIsSelected]
+            if len(selected) == 1 and foreground_chrome((window,)) and ui._window_pid_of(window.hwnd) == window.pid:
+                return ids, selected[0]
+        return None
+
+    try:
+        return run_bounded(read, 1)
+    except Exception as exc:
+        debug_log(f"tab order unavailable ({type(exc).__name__})", "autopilot")
+        return None
 
 
 def matching(windows, name, entry):

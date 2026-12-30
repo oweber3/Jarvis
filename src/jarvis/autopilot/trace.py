@@ -145,6 +145,12 @@ class Trace:
             _current.reset(token)
 
     @_optional
+    def direct(self, step, started, *, early):
+        self.began = started
+        self.event("direct", early=early)
+        self._decision(step)
+
+    @_optional
     def _decision(self, step):
         self.last = step.kind
         if values := [a.text for a in step.actions if a.kind == "type"]:
@@ -184,13 +190,13 @@ class Trace:
             self.finish("unknown outcome")
 
     @_optional
-    def approved(self, pending):
+    def approved(self, pending, *, direct=False):
         if pending.problem:
             from .control import Changed
             self.event("outcome", outcome="changed" if isinstance(pending.problem, Changed) else "refused")
         if pending.done:
             from .loop import ON_IT
-            self.event("reply", say=ON_IT)
+            self.event("reply", say="I clicked it." if direct else ON_IT)
 
     @_optional
     def launch(self, request):

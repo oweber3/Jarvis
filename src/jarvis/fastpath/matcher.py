@@ -428,6 +428,12 @@ def _locale(language: str):
     return data, patterns
 
 
+def autopilot_phrases(language: str) -> dict:
+    """Session-only steps are never candidates for ordinary fast command dispatch."""
+    locale = _locale(language)
+    return locale[0].get('autopilot_steps', {}) if locale else {}
+
+
 def _resolve_target(query: str, targets: tuple[FastTarget, ...], window: bool):
     # Group duplicate catalogue entries by the actual tool target.
     ranked = {}

@@ -141,6 +141,9 @@ class Rolling:
             text, language = self.future.result()
             self.future = None
             stable, ended = self.agreement.update(text, self.sampled)
+            if voice.session.loop:
+                cfg = listener.cfg
+                voice.heard(extract_query_after_wake(text.lower(), cfg.wake_word, list(cfg.wake_aliases)), language)
             if stable:
                 self._heard(stable, language)
             if ended:
