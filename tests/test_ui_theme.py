@@ -212,6 +212,45 @@ class TestTrayIcons:
         assert tray_icon_name(listening=True, orb_state="thinking") == "icon_thinking.png"
         assert tray_icon_name(listening=False, orb_state="thinking") == "icon_idle.png"
 
+    @pytest.mark.parametrize("orb_state", ["offline", "starting up", "error", "muted"])
+    def test_tray_uses_idle_icon_when_starting_offline_muted_or_unavailable(self, orb_state):
+        from desktop_app.app import tray_icon_name
+        assert tray_icon_name(listening=True, orb_state=orb_state) == "icon_idle.png"
+
+    def test_update_icon_respects_orb_override_and_awaiting_listener(self, qapp, monkeypatch):
+        from types import SimpleNamespace
+        from desktop_app import app as app_mod
+        from desktop_app.face_widget import JarvisState
+        from desktop_app.orb_light import OrbState
+
+        monkeypatch.setattr(
+            "desktop_app.face_widget.get_jarvis_state",
+            lambda: SimpleNamespace(state=JarvisState.IDLE),
+        )
+        chosen = []
+        tray = app_mod.JarvisSystemTray.__new__(app_mod.JarvisSystemTray)
+        tray.is_listening = True
+        tray._awaiting_listener = False
+        tray.face_window = SimpleNamespace(orb=SimpleNamespace(_override=OrbState.STARTING))
+        tray.tray_icon = SimpleNamespace(setIcon=lambda _icon: chosen.append(tray._tray_icon_name))
+        tray.get_icon_path = lambda name: SRC / "desktop_assets" / name
+
+        tray.update_icon()
+        assert chosen[-1] == "icon_idle.png"
+
+        tray.face_window.orb._override = OrbState.ERROR
+        tray.update_icon()
+        assert chosen[-1] == "icon_idle.png"
+
+        tray.face_window.orb._override = None
+        tray._awaiting_listener = True
+        tray.update_icon()
+        assert chosen[-1] == "icon_idle.png"
+
+        tray._awaiting_listener = False
+        tray.update_icon()
+        assert chosen[-1] == "icon_listening.png"
+
 
 def _calls(path, name):
     """Every call to ``name`` (a function or a method) in a module, as AST nodes."""

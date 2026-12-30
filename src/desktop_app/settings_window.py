@@ -38,6 +38,7 @@ from jarvis.output.kokoro import KOKORO_SPEED_RANGE, KOKORO_VOICES
 from jarvis.output.piper_voices import piper_voices
 from jarvis.voice_link.voices import voice_choices as voice_link_choices
 from jarvis.system_prompt import MAX_CUSTOM_CHARS
+from desktop_app.qt_worker import KeepAliveWorker
 from desktop_app.themes import apply_theme, divider, window_heading, link, set_role
 from desktop_app.mcp_catalogue import CATALOGUE, CATALOGUE_BY_NAME, MCPEntry
 
@@ -107,7 +108,8 @@ def fields_for_platform(fields, platform):
     store = credentials.store_name(platform)
     result = []
     for fm in fields:
-        if platform != "win32" and (fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
+        if platform != "win32" and (fm.key == "ready_sound_enabled"
+                                    or fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
                                     or fm.key.endswith(("_share_activity_log", "_share_foreground_window", "_share_selected_text"))):
             continue
         description = fm.description.replace("Windows Credential Manager", store).replace("PC", "computer")
@@ -1191,6 +1193,15 @@ def get_input_devices() -> List[tuple[str, str]]:
     return devices
 
 
+class _InputDevicesWorker(KeepAliveWorker):
+    """Enumerate microphones off the GUI thread so opening Settings never stalls."""
+
+    devices_ready = pyqtSignal(list)
+
+    def run(self) -> None:
+        self.devices_ready.emit(get_input_devices())
+
+
 # ---------------------------------------------------------------------------
 # Widget builders
 # ---------------------------------------------------------------------------
@@ -1401,6 +1412,41 @@ class SettingsWindow(QDialog):
         self._watch.setInterval(750)
         self._watch.timeout.connect(self._sync_external)
         self._watch.start()
+        if any(f.field_type == "device" for f in self._fields):
+            self._device_worker = _InputDevicesWorker()
+            self._device_worker.devices_ready.connect(
+                self._on_input_devices_ready, Qt.ConnectionType.QueuedConnection
+            )
+            self._device_worker.start()
+
+    def _on_input_devices_ready(self, devices: list) -> None:
+        from PyQt6 import sip
+
+        if sip.isdeleted(self):
+            return
+        prev_writing = self._writing
+        self._writing = True
+        try:
+            for fm in self._fields:
+                if fm.field_type != "device":
+                    continue
+                combo = self._widgets.get(fm.key)
+                if combo is None or sip.isdeleted(combo):
+                    continue
+                selected = combo.currentData()
+                combo.clear()
+                for val, display in devices:
+                    combo.addItem(display, val)
+                cur_str = str(selected) if selected not in (None, "") else ""
+                idx = combo.findData(cur_str)
+                if idx < 0 and cur_str:
+                    combo.addItem(f"{cur_str} (unavailable)", cur_str)
+                    idx = combo.count() - 1
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+                self._display[fm.key] = self._get_value(fm)
+        finally:
+            self._writing = prev_writing
 
     def _build_ui(self):
         layout = QHBoxLayout(self)
@@ -1804,13 +1850,11 @@ class SettingsWindow(QDialog):
 
         if fm.field_type == "device":
             w = QComboBox()
-            devices = get_input_devices()
-            for val, display in devices:
-                w.addItem(display, val)
+            w.addItem("System Default", "")
             cur_str = str(current) if current not in (None, "") else ""
-            idx = w.findData(cur_str)
-            if idx >= 0:
-                w.setCurrentIndex(idx)
+            if cur_str:
+                w.addItem(f"{cur_str} (checking)", cur_str)
+                w.setCurrentIndex(1)
             w.setToolTip(fm.description)
             return w
 
@@ -2730,6 +2774,10 @@ class SettingsWindow(QDialog):
         elif fm.field_type in ("choice", "device"):
             cur_str = str(value) if value not in (None, "") else ""
             idx = w.findData(cur_str)
+            if idx < 0 and cur_str:
+                label = f"{cur_str} (unavailable)" if fm.field_type == "device" else cur_str
+                w.addItem(label, cur_str)
+                idx = w.count() - 1
             if idx >= 0:
                 w.setCurrentIndex(idx)
 

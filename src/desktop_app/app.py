@@ -88,9 +88,12 @@ _TRAY_FALLBACK_COLOURS = {
 }
 
 
+_IDLE_ORB_STATES = frozenset({"offline", "starting up", "error", "muted"})
+
+
 def tray_icon_name(listening: bool, orb_state: str) -> str:
     """The tray icon file for the daemon state: idle, listening, or thinking while a reply is worked out."""
-    if not listening:
+    if not listening or orb_state in _IDLE_ORB_STATES:
         return "icon_idle.png"
     return "icon_thinking.png" if orb_state == "thinking" else "icon_listening.png"
 
@@ -1346,6 +1349,30 @@ def show_instance_conflict_dialog() -> bool:
     msg.exec()
 
     return msg.clickedButton() == kill_btn
+
+
+def _show_instance_takeover_failed_dialog(message: str) -> None:
+    """Show a themed error dialog when replacing an existing instance fails."""
+    from PyQt6.QtWidgets import QMessageBox
+    from desktop_app.themes import apply_theme
+
+    msg = QMessageBox()
+    msg.setWindowTitle("Jarvis Could Not Start")
+    msg.setText(message)
+    msg.setIcon(QMessageBox.Icon.Critical)
+    apply_theme(msg)
+    msg.exec()
+
+
+def _retry_acquire_lock(delays: tuple[float, ...] = (0.2, 0.25, 0.3, 0.35, 0.4)) -> bool:
+    """Retry acquiring the single-instance lock with short backoff after stopping the old process."""
+    import time
+
+    for delay in delays:
+        time.sleep(delay)
+        if acquire_single_instance_lock():
+            return True
+    return False
 
 
 def acquire_single_instance_lock() -> bool:
@@ -2618,8 +2645,10 @@ class JarvisSystemTray:
                 if read_config_file().get("ready_sound_enabled", True) is True:
                     play_ready_sound()
                 debug_log("desktop listener ready", "desktop")
-            else:
+            elif getattr(self, "face_window", None) is not None:
                 self.face_window.daemon_status("recovered")
+            if getattr(self, "tray_icon", None) is not None:
+                self.update_icon()
         elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
                        DesktopEvent.LISTENER_EXITED):
             self._awaiting_listener = False
@@ -2628,6 +2657,8 @@ class JarvisSystemTray:
             self.status_action.setText("Listening unavailable")
             set_menu_icon(self.status_action, "dot", "warning_light")
             self._settings_status("unavailable")
+            if getattr(self, "tray_icon", None) is not None:
+                self.update_icon()
         self._notifications.milestone(event)
 
     def _maybe_add_cuda_recovery_action(self, help_menu: QMenu) -> None:
@@ -3113,12 +3144,18 @@ class JarvisSystemTray:
         """Update the tray icon based on current state."""
         orb_state = "offline"
         if self.is_listening:
-            try:
-                from desktop_app.face_widget import get_jarvis_state
-                from desktop_app.orb_widget import orb_state_for
-                orb_state = orb_state_for(get_jarvis_state().state.value).value
-            except Exception:
-                orb_state = "idle"
+            override = getattr(getattr(getattr(self, "face_window", None), "orb", None), "_override", None)
+            if override is not None:
+                orb_state = override.value
+            elif getattr(self, "_awaiting_listener", False):
+                orb_state = "starting up"
+            else:
+                try:
+                    from desktop_app.face_widget import get_jarvis_state
+                    from desktop_app.orb_widget import orb_state_for
+                    orb_state = orb_state_for(get_jarvis_state().state.value).value
+                except Exception:
+                    orb_state = "idle"
         icon_name = tray_icon_name(self.is_listening, orb_state)
         if icon_name == getattr(self, "_tray_icon_name", None):
             return
@@ -3727,6 +3764,17 @@ class JarvisSystemTray:
         return self.app.exec()
 
 
+def _load_provider_flags() -> tuple[object, bool, bool]:
+    """Load provider settings and compute ``(ollama_needed, chat_on_ollama)``."""
+    try:
+        from jarvis.config import load_settings
+        cfg = load_settings()
+        ollama_needed, chat_on_ollama = _ollama_runtime_flags(cfg)
+        return cfg, ollama_needed, chat_on_ollama
+    except Exception:
+        return None, True, True
+
+
 def _ollama_runtime_flags(cfg) -> tuple[bool, bool]:
     """Decide how much of the Ollama startup flow applies given the active
     providers.
@@ -3967,6 +4015,106 @@ class ServerCheckWorker(KeepAliveWorker):
             self.check_done.emit(False, None)
 
 
+class OllamaWaitWorker(KeepAliveWorker):
+    """Worker thread that polls Ollama until it answers or the timeout expires."""
+
+    progress = pyqtSignal(int)
+    check_done = pyqtSignal(bool, object)
+
+    def __init__(self, max_wait: float = 15.0, wait_interval: float = 0.5):
+        super().__init__()
+        self.max_wait = max_wait
+        self.wait_interval = wait_interval
+
+    def run(self):
+        import time
+        from desktop_app.setup_wizard import check_ollama_server
+
+        waited = 0.0
+        while waited < self.max_wait:
+            time.sleep(self.wait_interval)
+            waited += self.wait_interval
+            try:
+                running, ver = check_ollama_server()
+            except Exception:
+                running, ver = False, None
+            if running:
+                self.check_done.emit(True, ver)
+                return
+            self.progress.emit(int(waited))
+
+        try:
+            running, ver = check_ollama_server()
+        except Exception:
+            running, ver = False, None
+        self.check_done.emit(running, ver)
+
+
+class ModelCheckWorker(KeepAliveWorker):
+    """Worker thread that reads required and installed Ollama models off the GUI thread."""
+
+    check_done = pyqtSignal(list, list)
+
+    def run(self):
+        from desktop_app.setup_wizard import (
+            check_installed_models,
+            get_required_models,
+            resolve_ollama_path,
+        )
+        required, installed = [], []
+        try:
+            required = get_required_models()
+            installed = check_installed_models(resolve_ollama_path())
+        except Exception as e:
+            # Startup waits for this signal, so a failed check must still answer.
+            debug_log(f"model check failed: {type(e).__name__}", "desktop")
+            required = []
+        self.check_done.emit(required, installed)
+
+
+def _check_ollama_server_async() -> tuple[bool, object]:
+    """Run ``ServerCheckWorker`` while keeping the Qt event loop responsive."""
+    from PyQt6.QtCore import QEventLoop
+
+    result = [False, None]
+    worker = ServerCheckWorker()
+    worker.check_done.connect(lambda running, ver: result.__setitem__(slice(None), [running, ver]))
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return result[0], result[1]
+
+
+def _wait_for_ollama_async(splash, max_wait: float = 15.0, wait_interval: float = 0.5) -> tuple[bool, object]:
+    """Wait for Ollama off the GUI thread so the splash keeps animating."""
+    from PyQt6.QtCore import QEventLoop
+
+    result = [False, None]
+    worker = OllamaWaitWorker(max_wait=max_wait, wait_interval=wait_interval)
+    worker.progress.connect(lambda secs: splash.set_status(f"Waiting for Ollama to start... ({secs}s)"))
+    worker.check_done.connect(lambda running, ver: result.__setitem__(slice(None), [running, ver]))
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return result[0], result[1]
+
+
+def _check_models_async() -> tuple[list, list]:
+    """Run ``ModelCheckWorker`` while keeping the Qt event loop responsive."""
+    from PyQt6.QtCore import QEventLoop
+
+    result = [[], []]
+    worker = ModelCheckWorker()
+    worker.check_done.connect(lambda req, inst: result.__setitem__(slice(None), [req, inst]))
+    loop = QEventLoop()
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    return result[0], result[1]
+
+
 def main() -> int:
     """Main entry point for the desktop app."""
     if sys.argv[1:] == ["--check-bundle"]:
@@ -4006,7 +4154,10 @@ def main() -> int:
 
         # Create a minimal QApplication for the dialog
         from PyQt6.QtWidgets import QApplication
-        temp_app = QApplication(sys.argv)
+        temp_app = QApplication.instance()
+        created_temp_app = temp_app is None
+        if created_temp_app:
+            temp_app = QApplication(sys.argv)
 
         if show_instance_conflict_dialog():
             # User wants to kill the existing instance
@@ -4014,24 +4165,32 @@ def main() -> int:
             if existing_pid:
                 print(f"🔄 Closing existing instance (PID {existing_pid})...", flush=True)
                 if kill_existing_instance(existing_pid):
-                    # Wait a moment for the lock file to be released
-                    import time
-                    time.sleep(0.5)
-
-                    # Try to acquire the lock again
-                    if acquire_single_instance_lock():
+                    if _retry_acquire_lock():
                         print("✅ Lock acquired, starting new instance...", flush=True)
                         # Clean up temp app - we'll create the real one below
-                        temp_app.quit()
-                        del temp_app
+                        if created_temp_app:
+                            temp_app.quit()
+                            del temp_app
                     else:
                         print("❌ Failed to acquire lock after killing existing instance.", flush=True)
+                        _show_instance_takeover_failed_dialog(
+                            "Jarvis closed the previous instance, but could not start because "
+                            "the lock file is still in use. Please try again in a moment."
+                        )
                         return 1
                 else:
                     print("❌ Failed to close existing instance.", flush=True)
+                    _show_instance_takeover_failed_dialog(
+                        "Jarvis could not close the existing instance. "
+                        "Please close it from Task Manager and try again."
+                    )
                     return 1
             else:
                 print("❌ Could not find existing instance PID.", flush=True)
+                _show_instance_takeover_failed_dialog(
+                    "Another instance of Jarvis is running, but Jarvis could not find it "
+                    "to close it. Please close it and try again."
+                )
                 return 1
         else:
             # User chose to exit
@@ -4094,6 +4253,13 @@ def main() -> int:
             print("⚠️ Previous session crashed, showing crash report dialog...", flush=True)
             show_crash_report_dialog(previous_crash)
 
+        from desktop_app.updater import reconcile_pending_update
+        pending_update_error = reconcile_pending_update()
+        if pending_update_error:
+            print(f"⚠️ Last update did not finish: {pending_update_error}", flush=True)
+            from desktop_app.update_dialog import show_update_failed_dialog
+            show_update_failed_dialog(pending_update_error)
+
         # Show splash screen during startup
         from desktop_app.splash_screen import SplashScreen
         splash = SplashScreen()
@@ -4153,13 +4319,7 @@ def main() -> int:
         # local Ollama server to start or models to pull, so skip the whole
         # block. When chat runs on Ollama we verify the chat model; when only
         # embeddings run on Ollama we just make sure the server is up.
-        try:
-            from jarvis.config import load_settings as _load_provider_settings
-            _provider_cfg = _load_provider_settings()
-            _ollama_needed, _chat_on_ollama = _ollama_runtime_flags(_provider_cfg)
-        except Exception:
-            _provider_cfg = None
-            _ollama_needed, _chat_on_ollama = True, True
+        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
 
         if not _ollama_needed:
             print("🔌 OpenAI-compatible provider configured: skipping Ollama startup checks", flush=True)
@@ -4181,6 +4341,7 @@ def main() -> int:
             if not _reach[0]:
                 print("⚠️ LLM server not reachable at startup", flush=True)
                 _show_openai_unreachable_dialog(_provider_cfg, splash)
+                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
 
         # Default ownership: not started by us. Re-assigned below if Jarvis
         # launches its own Ollama server process.
@@ -4193,22 +4354,7 @@ def main() -> int:
             app.processEvents()
 
             # Run server check in background thread to keep splash animation alive
-            server_check_result = [None, None]  # [is_running, version]
-
-            def on_server_check_done(running: bool, ver):
-                server_check_result[0] = running
-                server_check_result[1] = ver
-
-            server_worker = ServerCheckWorker()
-            server_worker.check_done.connect(on_server_check_done)
-            server_worker.start()
-
-            # Use QEventLoop to wait while keeping UI fully responsive
-            server_loop = QEventLoop()
-            server_worker.check_done.connect(server_loop.quit)
-            server_loop.exec()
-
-            is_running, version = server_check_result
+            is_running, version = _check_ollama_server_async()
 
             if not is_running:
                 print("⚠️ Ollama server not running, attempting to start...", flush=True)
@@ -4290,44 +4436,30 @@ def main() -> int:
                     else:
                         print(f"  ✅ Ollama process started (PID: {ollama_process.pid if ollama_process else 'unknown'})", flush=True)
 
-                    # Wait for Ollama to start (up to 15 seconds)
+                    # Wait for Ollama to start (up to 15 seconds) off the GUI thread
                     splash.set_status("Waiting for Ollama to start...")
                     app.processEvents()
 
-                    import time
-                    max_wait = 15
-                    wait_interval = 0.5
-                    waited = 0
-                    while waited < max_wait:
-                        # Use shorter sleeps with more frequent UI updates for smooth animation
-                        for _ in range(5):  # 5 x 100ms = 500ms total
-                            time.sleep(0.1)
-                            app.processEvents()
-                        waited += wait_interval
-
-                        is_running, version = check_ollama_server()
-                        if is_running:
-                            print(f"✅ Ollama server started (version {version})", flush=True)
-                            break
-
-                        # Update splash with progress
-                        splash.set_status(f"Waiting for Ollama to start... ({int(waited)}s)")
+                    is_running, version = _wait_for_ollama_async(splash, max_wait=15.0, wait_interval=0.5)
+                    if is_running:
+                        print(f"✅ Ollama server started (version {version})", flush=True)
+                    else:
+                        print("⚠️ Ollama server failed to start within timeout", flush=True)
+                        splash.hide()
                         app.processEvents()
-
-                    if not is_running:
-                        # One final check — the server may have started between
-                        # the last poll and the timeout decision.
-                        is_running, version = check_ollama_server()
-                        if not is_running:
-                            print("⚠️ Ollama server failed to start within timeout", flush=True)
-                            splash.hide()
+                        if not _run_setup_wizard():
+                            print("Setup wizard cancelled - exiting", flush=True)
+                            return 0
+                        _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                        if not _ollama_needed:
+                            print("🔌 OpenAI-compatible provider configured: skipping Ollama check", flush=True)
+                            splash.show()
+                            splash.set_status("Provider configured!")
                             app.processEvents()
-                            if not _run_setup_wizard():
-                                print("Setup wizard cancelled - exiting", flush=True)
-                                return 0
+                        else:
                             # Re-check after the wizard in case the user fixed
                             # the issue (e.g. started Ollama manually).
-                            is_running, version = check_ollama_server()
+                            is_running, version = _check_ollama_server_async()
                             if not is_running:
                                 print("⚠️ Server still unreachable after setup wizard", flush=True)
                                 return 0
@@ -4350,8 +4482,7 @@ def main() -> int:
             splash.set_status("Verifying required models...")
             app.processEvents()
 
-            required_models = get_required_models()
-            installed_models = check_installed_models(resolve_ollama_path())
+            required_models, installed_models = _check_models_async()
 
             # Normalize model names for comparison (remove :latest suffix)
             def normalize_model(name: str) -> str:
@@ -4371,9 +4502,10 @@ def main() -> int:
                 if not _run_setup_wizard():
                     print("Setup wizard cancelled - exiting", flush=True)
                     return 0
-                print("✅ Model installation complete", flush=True)
+                _provider_cfg, _ollama_needed, _chat_on_ollama = _load_provider_flags()
+                print("✅ Model installation complete" if _chat_on_ollama else "🔌 Provider setup complete", flush=True)
                 splash.show()
-                splash.set_status("Models installed!")
+                splash.set_status("Models installed!" if _chat_on_ollama else "Provider configured!")
                 app.processEvents()
             elif missing_models:
                 # Only embeddings run on Ollama (chat is remote), so the
@@ -4399,7 +4531,7 @@ def main() -> int:
                 if _vram_mb is not None:
                     _chat_model = getattr(_provider_cfg, "llm_chat_model", "") if _provider_cfg else ""
                     if not _chat_model:
-                        _chat_model = getattr(cfg, "ollama_chat_model", "gemma4:e2b")
+                        _chat_model = getattr(_provider_cfg, "ollama_chat_model", "gemma4:e2b")
                     _warn = format_vram_warning(_vram_mb, _chat_model)
                     if _warn:
                         print(f"  {_warn}", flush=True)
