@@ -675,3 +675,14 @@ def test_buttons_grow_with_larger_text(speaker, open_wizard, world):
     QTest.qWait(40)
     for button in (page._english_btn, page._multilingual_btn):
         assert button.height() >= button.sizeHint().height(), button.text()
+
+
+@pytest.mark.parametrize("style", ["butler", "friendly", "plain", "custom"])
+def test_the_sample_line_uses_the_name_you_gave(speaker, open_wizard, world, style):
+    wizard = open_wizard()
+    at_name(wizard, world)._name.setText("Robin")
+    press_next(wizard)
+    press_next(wizard)
+    page = wizard.currentPage()
+    page._radios[style].click()
+    assert "Robin" in page._bubble.text()

@@ -513,7 +513,7 @@ class PersonalityPage(_OptionalPage):
         self._voice = QComboBox()
         self._voice.setAccessibleName("Voice")
         self._voice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._voice.setMinimumContentsLength(22)
+        self._voice.setMinimumContentsLength(30)
         self._play = _button("Play", icon="play")
         self._play.setAccessibleName("Play")
         label = text_label("Voice", "hint")
@@ -564,7 +564,7 @@ class PersonalityPage(_OptionalPage):
         return values
 
     def _sample_line(self):
-        name = getattr(self.wizard(), "user_name", "")
+        name = self.wizard().name_page.saved_name if self.wizard() is not None else ""
         plain, named = self._SAMPLES[self._selected_style()]
         return named.format(name=name) if name else plain
 
