@@ -237,6 +237,36 @@ def test_an_unsupported_password_flag_cannot_expose_a_field():
     assert not result.controls and result.protected == ((5, 5, 50, 30),)
 
 
+def uia_element(kind, name, flag, children=()):
+    """An element as UI Automation hands it over; ``flag`` is its password flag, anything but a bool when unanswered."""
+    listed = SimpleNamespace(Length=len(children), GetElement=lambda index: children[index])
+    return SimpleNamespace(
+        CachedBoundingRectangle=SimpleNamespace(left=5, top=5, right=50, bottom=30),
+        CachedControlType=kind, CachedName=name, GetCachedPropertyValue=lambda prop: False,
+        GetCachedPropertyValueEx=lambda prop, ignore_default: flag, GetCachedChildren=lambda: listed)
+
+
+WINDOW_TYPE, EDIT_TYPE, BUTTON_TYPE = 50032, 50004, 50000
+
+
+def test_a_window_frame_that_does_not_answer_the_password_question_is_still_read():
+    """Chromium windows (Chrome, Electron applications) answer it for their contents, not for the frame."""
+    from jarvis.platform.windows import visible_controls as controls
+    frame = uia_element(WINDOW_TYPE, "Browser", object(), [
+        uia_element(BUTTON_TYPE, "Reload", False), uia_element(EDIT_TYPE, "Secret", True),
+        uia_element(EDIT_TYPE, "Unanswered", object())])
+    found = flatten(controls._node(frame, 0, [10]), WINDOW)
+    assert [c.name for c in found.controls] == ["Reload"]
+    assert found.complete and len(found.protected) == 2
+
+
+def test_a_window_frame_that_says_it_is_protected_is_not_read():
+    from jarvis.platform.windows import visible_controls as controls
+    frame = uia_element(WINDOW_TYPE, "Browser", True, [uia_element(BUTTON_TYPE, "Reload", False)])
+    found = flatten(controls._node(frame, 0, [10]), WINDOW)
+    assert not found.controls and not found.complete
+
+
 def test_glances_tell_a_changed_window_from_an_unchanged_one():
     screen = Screen(buttons(1))
     watcher = observer(screen)

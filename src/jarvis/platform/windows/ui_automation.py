@@ -280,9 +280,15 @@ class _Node:
 
 
 def cached_password(element) -> bool:
-    """Autopilot requires explicit IsPassword=False. UIA's default for an unsupported property is also False."""
+    """Autopilot requires explicit IsPassword=False. UIA's default for an unsupported property is also False.
+
+    Only a window may leave it unanswered: Chromium answers for every control but not for the frame around them, and
+    a frame holds no typed text itself."""
     try:
-        return element.GetCachedPropertyValueEx(30019, True) is not False
+        value = element.GetCachedPropertyValueEx(30019, True)
+        if isinstance(value, bool):
+            return value
+        return CONTROL_TYPES.get(int(element.CachedControlType)) != 'window'
     except Exception:
         return True
 

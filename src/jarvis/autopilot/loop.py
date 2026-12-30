@@ -264,7 +264,7 @@ class ControlLoop:
                 self._work.pop(key, None)  # a side question keeps the request before it; a new request does not
         if task.partial:
             if words == OUTCOME_UNKNOWN_REPLY:
-                task.voice.failed = True
+                task.voice.uncertain = task.voice.failed = True
             self._rest(session, work)
             return words or ""
         if words is None:

@@ -185,7 +185,7 @@ def finish(listener, voice, text, start, end):
         return
     cfg = listener.cfg
     language = listener._last_detected_language or "en"
-    addressed = listener._wake_timestamp is not None
+    addressed = voice.addressed = listener._wake_timestamp is not None
     query = extract_query_after_wake(text, cfg.wake_word, list(cfg.wake_aliases))
     if not query:
         return

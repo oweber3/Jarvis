@@ -37,7 +37,8 @@ class Speech:
         self.history, self.done = [], []
         self.steps = 0
         self.shown = None
-        self.failed = False
+        self.failed = False      # the last reading could not be answered; the finished sentence may try again
+        self.addressed = False   # the user said Jarvis's name
         self.uncertain = False
         threading.Thread(target=self._prepare, daemon=True, name="autopilot-look").start()
 
@@ -73,7 +74,9 @@ class Speech:
             return
         with self._lock:
             current = words(text)
-            if self._finished or self.failed or not final and words(self._last)[:len(current)] == current:
+            if self._finished or self.uncertain or not final and self.failed:
+                return
+            if not final and words(self._last)[:len(current)] == current:
                 return
             if not self.service.claim_speech(self):
                 self.cancel.set()
@@ -96,9 +99,10 @@ class Speech:
         service = self.service
         while True:
             with self._lock:
-                if self._next is None or self.is_set() or self.failed:
+                if self._next is None or self.is_set() or self.uncertain or self.failed and not self._next[2]:
                     self.idle.set()
                     return
+                self.failed = False
                 (text, language, final, revision), self._next = self._next, None
                 self._deciding = text
             signal = AnyCancel(self, revision)
@@ -113,24 +117,26 @@ class Speech:
                     continue
                 with query_lock(timeout=10), request_scope("voice", text):
                     reply = service.instruct(text, language, signal, voice=self, partial=not final)
-                if not self.uncertain and not signal.is_set() and (final or self.failed):
+                if not self.uncertain and not signal.is_set() and final:
                     if reply is None and self.aside and not self.done and not self.shown:
                         self.aside(text)
                     else:
                         if reply:
                             self.progress.stop()
-                        service._deliver_text(reply or "")
+                        service.answer_speech(self, reply or "")
             except RequestCancelled:
                 continue
             except TimeoutError:
-                if not signal.is_set():
+                self.failed = True
+                if final and not signal.is_set():
                     self.progress.stop()
-                    service._deliver_text("Another request is still running. Please try again in a moment.")
+                    service.answer_speech(self, "Another request is still running. Please try again in a moment.")
             except Exception as exc:
                 debug_log(f"speech step failed ({type(exc).__name__})", "autopilot")
-                if not signal.is_set():
+                self.failed = True
+                if final and not signal.is_set():
                     self.progress.stop()
-                    service._deliver_text(NO_MODEL)
+                    service.answer_speech(self, NO_MODEL)
             finally:
                 if self.uncertain and not self.is_set():
                     from ..tools.types import OUTCOME_UNKNOWN_REPLY

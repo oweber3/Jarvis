@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from jarvis.autopilot import protocol
+from jarvis.autopilot.observer import CannotLook
 from jarvis.autopilot.planner import Step
 from jarvis.listening.rolling import Agreement
 from jarvis.tools.confirmation import get_confirmation_store
@@ -228,7 +229,7 @@ def test_slow_decision_has_an_explanation_and_failure_is_said(guide):
 
     guide.service.start()
     guide.planner.steps = [slow]
-    guide.service.speech().submit("Show save", "en")
+    guide.service.speech().submit("Show save", "en", final=True)
     assert started.wait(1)
     guide.time += 2.1
     guide.service.tick()
@@ -237,6 +238,64 @@ def test_slow_decision_has_an_explanation_and_failure_is_said(guide):
     wait(lambda: len(guide.said) == 2)
     assert "model" in guide.said[0] and "sign in" in guide.said[1]
     assert not guide.overlay.last("phase").get("detail")
+
+
+@pytest.mark.parametrize("level", ["guide", "control"])
+def test_a_failed_look_never_interrupts_the_sentence(request, level):
+    rig = request.getfixturevalue("guide" if level == "guide" else "rig")
+    if level == "guide":
+        rig.service.start()
+
+    def unreadable(**_):
+        raise CannotLook("Nothing to read.")
+
+    rig.screen.look = unreadable
+    voice = rig.service.speech()
+    voice.submit("Show me", "en")
+    assert voice.idle.wait(2)
+    voice.submit("Show me where", "en")
+    assert voice.idle.wait(2)
+    assert not rig.said
+    voice.submit("Show me where to save", "en", final=True)
+    wait(lambda: rig.said)
+    assert voice.idle.wait(2)
+    assert rig.said == ["Nothing to read."]
+
+
+def test_the_full_sentence_is_tried_again_after_an_early_failure(guide):
+    guide.service.start()
+    guide.planner.steps = [show()]
+    guide.screen.refuse = "Nothing to read."
+    voice = guide.service.speech()
+    voice.submit("Show me", "en")
+    assert voice.idle.wait(2)
+    guide.screen.refuse = None
+    voice.submit("Show me Save", "en", final=True)
+    wait(lambda: guide.said)
+    assert guide.said == ["Press this."]
+
+
+def test_the_same_failure_is_said_once_until_something_works_or_jarvis_is_addressed(guide):
+    def ask(text, addressed=False):
+        voice = guide.service.speech()
+        voice.addressed = addressed
+        voice.submit(text, "en", final=True)
+        assert voice.idle.wait(2)
+
+    guide.service.start()
+    guide.screen.refuse = "Nothing to read."
+    ask("Show me Save")
+    ask("and another thing")
+    ask("people talking")
+    assert guide.said == ["Nothing to read."]
+    assert guide.overlay.last("phase")["detail"] == "Nothing to read."
+    ask("Show me Save", addressed=True)
+    assert guide.said == ["Nothing to read."] * 2
+    guide.screen.refuse, guide.planner.steps = None, [show()]
+    ask("Show me Save")
+    guide.screen.refuse = "Nothing to read."
+    ask("Show me Open")
+    assert guide.said == ["Nothing to read."] * 2 + ["Press this.", "Nothing to read."]
 
 
 def test_local_brain_warms_without_sending_a_screen():

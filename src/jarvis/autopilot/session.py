@@ -114,6 +114,7 @@ class _Session:
     detail: str = ""
     slow: bool = False
     speech: Any = None
+    trouble: str = ""                       # the failure last said to live speech, until something works
     generation: int = 0
     utterances: int = 0
 
@@ -682,6 +683,19 @@ class AutopilotService:
                 session.marks = marks
             self._show(session, {"type": "marks", "marks": [
                 {"shape": m.shape, "rect": list(m.target.rect), "label": m.label} for m in marks]}, task)
+
+    def answer_speech(self, voice: Any, text: str) -> None:
+        """Say the answer to a live request. In a session every sentence in the room is a request, so the same
+        failure is said once and then only shown, until something works or the user calls Jarvis by name."""
+        session = voice.session
+        with self._lock:
+            repeated = voice.failed and not voice.addressed and session.trouble == text
+            session.trouble = text if voice.failed else ""
+        if repeated:
+            debug_log("the same failure again; shown, not said", "autopilot")
+            self._phase(session, session.phase, text)
+        else:
+            self._deliver_text(text)
 
     def _deliver_text(self, text: str) -> None:
         if self._deliver is not None and text:
