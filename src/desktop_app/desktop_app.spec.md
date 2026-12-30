@@ -238,7 +238,7 @@ The desktop app runs the Jarvis daemon in a **QThread** (bundled mode) or **subp
 All long-lived worker QThreads in the desktop app inherit `KeepAliveWorker`
 (`src/desktop_app/qt_worker.py`): `DaemonThread`, `SetupCheckWorker`,
 `_LLMReachWorker`, `ServerCheckWorker`, `OllamaWaitWorker`, `ModelCheckWorker`,
-`_MemoryServerWorker`
+`_MemoryServerWorker`, `_DaemonStopWorker`
 (app.py), `DownloadWorker` (updater.py), `_InputDevicesWorker`
 (settings_window.py) and every setup-wizard worker. The class keeps each started worker referenced in a class-level
 registry until its OS thread has fully finished (released via the built-in
@@ -258,7 +258,8 @@ it must run on the main thread.
 ### Starting, stopping and the status poll
 
 - **Settings read at each start**. `start_daemon` reads the preferred `web_chat_port`. An open chat follows the new verified port when the daemon restarts.
-- **One stop at a time**: `stop_daemon` pumps Qt events while it waits for the daemon to save its diary, so Stop or Quit can be clicked again meanwhile; a second stop while one is in progress is ignored. The wait works on the process or thread it started stopping, even if a slot run by the event pump clears the tray's reference to it.
+- **A stop never freezes the app**: `stop_daemon` returns only once the daemon has ended (or the wait has given up), and handles Qt events meanwhile, so quitting and updating can rely on it. With the diary dialog, and in subprocess mode, it pumps events while waiting. A bundled stop without the dialog waits on a `KeepAliveWorker` (`_DaemonStopWorker`) inside a local event loop, up to three minutes.
+- **One stop at a time**: a second stop while one is in progress is ignored. A Quit clicked during the wait runs once the stop has finished. `start_daemon` does nothing during a stop, while the previous daemon thread is still running or once the app is quitting. The wait works on the process or thread it started stopping, even if a slot run by the event loop clears the tray's reference to it.
 - **What the daemon does on a stop**: a stop request (stdin closed or `SHUTDOWN` in subprocess mode, `request_stop()` in bundled mode) wakes the daemon's idle loop at once. It stops phone access, the scheduler, the web chat, gestures, dictation and the voice listener, waits up to 5 s for a running chat request, saves the diary (bounded by `SHUTDOWN_DIARY_TIMEOUT_SEC`), then stops the voice engine, the MCP runtime and the reply bridge side by side, since each owns its own child process or thread. That step waits longer than the slowest one's own worst case (the MCP runtime's `SHUTDOWN_WORST_CASE_SEC`, `tools/external/mcp_runtime.spec.md`, or the Codex child's 9 s), so no child process is left running; the rest (activity log, document search, smart home, extensions, the database) stop after it.
 - **A user stop is never a crash**: `check_daemon_status` polls every two seconds and can run inside that wait. While a stop the user asked for is in progress it does nothing, so the stop always ends with "Jarvis Stopped" and the `stopped` chat state, never "ended unexpectedly" or `crashed`. Outside a stop, a daemon that exits is reported as an unexpected exit in both modes. Bundled completion and the status poll share the same exit handler.
 

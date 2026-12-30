@@ -3323,7 +3323,12 @@ class JarvisSystemTray:
             window.set_server_port(self._web_chat_port)
 
     def start_daemon(self) -> None:
-        """Start the Jarvis daemon."""
+        """Start the Jarvis daemon, unless the previous one has not ended yet or the app is quitting."""
+        previous = getattr(self, "daemon_thread", None)
+        if (getattr(self, "_stop_in_progress", False) or getattr(self, "_quit_requested", False)
+                or (previous is not None and not previous.isFinished())):
+            debug_log("start_daemon ignored: stopping, quitting or the old daemon is still running", "desktop")
+            return
         self._daemon_stop_expected = False
         self._notifications.reset_downloads()
         self._settings_baseline = None
@@ -3651,16 +3656,15 @@ class JarvisSystemTray:
                     # Clear callbacks
                     set_diary_update_callbacks()
                 else:
-                    # No dialog - simple wait
-                    # Note: We avoid QThread.terminate() as it can corrupt state
+                    # No dialog: the wait runs on a worker so the app stays responsive.
                     from jarvis.daemon import request_stop
                     request_stop()
 
-                    if not thread.wait(shutdown_wait_timeout_sec * 1000):
+                    def on_slow():
                         self.log_signals.new_log.emit("⚠️ Daemon taking longer than expected...\n")
                         debug_log("daemon thread not responding to stop request", "desktop")
-                        # Wait up to 3x timeout total before giving up
-                        thread.wait(shutdown_wait_timeout_sec * 2000)
+
+                    _wait_for_daemon_stop_async(thread, shutdown_wait_timeout_sec, on_slow)
 
                 if not thread.isFinished():
                     # Keep ownership until finished arrives. Starting a second
@@ -3812,6 +3816,11 @@ class JarvisSystemTray:
             # Ensure dialog is closed
             if diary_dialog:
                 diary_dialog.close()
+            # A Quit clicked during the wait runs now that the daemon is dealt with.
+            skip_diary = getattr(self, "_quit_after_stop", None)
+            if skip_diary is not None:
+                self._quit_after_stop = None
+                QTimer.singleShot(0, lambda: self.quit_app(skip_diary=skip_diary))
 
     def check_daemon_status(self) -> None:
         """Check if the daemon process/thread is still running.
@@ -3855,6 +3864,13 @@ class JarvisSystemTray:
             skip_diary: If True, skips the diary dialog during shutdown.
                        Used when quitting for an update to allow faster exit.
         """
+        self._quit_requested = True
+        if getattr(self, "_stop_in_progress", False):
+            # Quitting now would cut the running stop short; it quits when it has finished.
+            debug_log("quit deferred until the daemon has stopped", "desktop")
+            self._quit_after_stop = skip_diary
+            return
+
         # Stop daemon if running
         if self.is_listening:
             self.stop_daemon(show_diary_dialog=not skip_diary)
@@ -4174,6 +4190,44 @@ class ModelCheckWorker(KeepAliveWorker):
             debug_log(f"model check failed: {type(e).__name__}", "desktop")
             required = []
         self.check_done.emit(required, installed)
+
+
+class _DaemonStopWorker(KeepAliveWorker):
+    """Worker thread that waits for the bundled daemon's thread to end after a stop request."""
+
+    slow = pyqtSignal()
+    check_done = pyqtSignal()
+
+    def __init__(self, thread, timeout_sec: int):
+        super().__init__()
+        self._thread = thread
+        self._timeout_ms = timeout_sec * 1000
+
+    def run(self):
+        try:
+            # Never QThread.terminate(): it can corrupt state. Three times the timeout in all.
+            if not self._thread.wait(self._timeout_ms):
+                self.slow.emit()
+                self._thread.wait(self._timeout_ms * 2)
+        except Exception as exc:
+            debug_log(f"waiting for the daemon failed: {type(exc).__name__}", "desktop")
+        finally:
+            # The stop waits for this signal, so it is sent whatever happened.
+            self.check_done.emit()
+
+
+def _wait_for_daemon_stop_async(thread, timeout_sec: int, on_slow) -> None:
+    """Run ``_DaemonStopWorker`` while keeping the Qt event loop responsive."""
+    from PyQt6.QtCore import QEventLoop
+
+    worker = _DaemonStopWorker(thread, timeout_sec)
+    loop = QEventLoop()
+    worker.slow.connect(on_slow)
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    # A loop refuses to run while Qt is exiting; callers still need the daemon to have ended.
+    worker.wait()
 
 
 def _check_ollama_server_async() -> tuple[bool, object]:
