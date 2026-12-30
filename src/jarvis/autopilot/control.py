@@ -93,6 +93,15 @@ class Hands:
         from ..platform.windows import control_actions
         return control_actions.hit_test(x, y)
 
+    def listed(self, hwnd, target, point, input_allowed):
+        from ..platform.windows import control_actions
+        if input_allowed:
+            import win32gui
+            handle = win32gui.WindowFromPoint(point)
+            if handle and win32gui.GetAncestor(handle, 2) == hwnd:
+                return self.hit(*point)
+        return control_actions.listed_hit(hwnd, target.kind, target.name, target.rect)
+
     def focused(self) -> Any:
         from ..platform.windows import control_actions
         return control_actions.focused()
@@ -246,9 +255,14 @@ class Executor:
 
     # -- judging --------------------------------------------------------------------------------------------------
 
-    def _look(self, act: Act) -> Any:
+    def at_point(self, act: Act, hwnd: int) -> Any:
+        if act.target and act.target.id.startswith("e") and act.kind in ("click", "type", "scroll"):
+            return self.hands.listed(hwnd, act.target, act.point, self.input_allowed)
+        return self.hands.hit(*act.point)
+
+    def _look(self, act: Act, hwnd: int) -> Any:
         """The controls at the action's point, or with the focus when it has none, as they are now."""
-        hit = self.hands.hit(*act.point) if act.point else self.hands.focused()
+        hit = self.at_point(act, hwnd) if act.point else self.hands.focused()
         if hit is None or not hit.chain:
             raise Changed()
         return hit
@@ -297,7 +311,7 @@ class Executor:
         return self._judge_now(act, observation)
 
     def _judge_now(self, act: Act, observation: Observation) -> Judgement:
-        hit = self._look(act)
+        hit = self._look(act, observation.hwnd)
         refused = self._where(act, observation, hit)
         if refused is not None:
             return refused
@@ -320,7 +334,7 @@ class Executor:
         elif act.kind == "key":
             judgement = self._judge_key(act, observation, hit, where)
         elif act.kind == "drag":
-            destination = self._look(Act("drag", act.end))
+            destination = self._look(Act("drag", act.end), observation.hwnd)
             refused = self._where(act, observation, destination)
             if refused is not None:
                 return refused
@@ -419,6 +433,8 @@ class Executor:
             raise Changed()
         if outcome != "done":
             _check(stop)
+            if hit.listed:
+                raise CannotAct("That control has no usable Windows pattern.")
         return outcome == "done"
 
     def _do_click(self, act: Act, hit: Any, stop: Any) -> str:

@@ -51,6 +51,9 @@ class Hands:
         self.alive = self.starts = True
         self.released = 0
 
+    def listed(self, hwnd, target, point, input_allowed):
+        return self.hit(*point)
+
     def hit(self, x, y):
         return self.at
 

@@ -384,7 +384,8 @@ class ControlLoop:
             for point in (later.point, later.end):
                 if point and point not in batch_hits:
                     check()
-                    batch_hits[point] = hands.hit(*point)
+                    batch_hits[point] = (self._executor.at_point(later, seen.hwnd)
+                                         if point == later.point else hands.hit(*point))
         current = before
         for index, act in enumerate(step.actions):
             if index:

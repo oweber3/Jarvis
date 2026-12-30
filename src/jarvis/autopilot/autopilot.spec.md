@@ -142,7 +142,7 @@ Judge the receiver, its pressable ancestors (including buttons, links, menu item
 - Mark a proposed point before asking. Each approval covers exactly one action once, even for consecutive actions in the same window. A PC voice question takes live speech recorded after the question. A PC chat question takes the user's own typed answer in that channel. A phone, shared speaker, model interpretation, queued voice request or attachment cannot answer either. Desktop dialogs are answered on the PC only.
 - Check the live chain again on pattern fallback, after pointer movement and at dispatch. Verify both ends of a drag. After focusing a field, after Select All and before each typing chunk, the focus must still match the original field. Any change ends the batch for another look.
 - A stop counts up to the last moment: it is checked after every lookup and before every click, key and message to a provider.
-- A control is used through its own UI Automation pattern first, and with the real pointer otherwise. Prefer value and scroll patterns too. When the pointer is needed, return it unless the user moves it. Without `autopilot_input_enabled` the window APIs, launches and patterns still work.
+- Use a control's own UI Automation pattern first. When input is off or another window covers the point, look up a listed target directly under the original window handle. Require a single match by kind, listed name and bounds in the bounded tree, with the same live ancestry at dispatch. Never fall back to physical input from that lookup. Prefer value and scroll patterns too. When the pointer is needed, return it unless the user moves it. Without `autopilot_input_enabled` the window APIs, launches and patterns still work.
 - A no, or no answer in time, ends the request. A new request or the end of the session withdraws the question; a question on the side leaves it open.
 
 ## Privacy
@@ -177,3 +177,8 @@ The microphone callback pins every block to the visible session and level at cap
 | `autopilot_resume_ms` | 1500 | |
 
 Those from `autopilot_brain` on apply as soon as they are saved, which ends a running session.
+
+
+### Live Windows check
+
+Run `PYTHONPATH=src python -m evals.measure_autopilot_windows` with an existing Codex subscription sign-in. The check creates a temporary Chrome profile with two local test pages and a separate test window. Only these windows reach the model. Capture and physical input stay off. The check uses simulated speech playback and a final transcript for the Delete approval. It reports approvals, clarifications, steps and elapsed time per task, skips the other-screen case without exactly two displays and stops on user input.
