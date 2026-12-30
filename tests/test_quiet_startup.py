@@ -9,8 +9,8 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def tray(qapp, monkeypatch):
-    from PyQt6.QtWidgets import QSystemTrayIcon, QWidget
-    from desktop_app.app import JarvisSystemTray, LogSignals, LogViewerWindow
+    from PyQt6.QtWidgets import QSystemTrayIcon
+    from desktop_app.app import FaceWindow, JarvisSystemTray, LogSignals, LogViewerWindow
 
     class TrayIcon(QSystemTrayIcon):
         def showMessage(self, title, message, icon):
@@ -21,7 +21,7 @@ def tray(qapp, monkeypatch):
     tray.tray_icon.messages = []
     monkeypatch.setattr(tray.tray_icon, "supportsMessages", lambda: True)
     tray.log_viewer = LogViewerWindow()
-    tray.face_window = QWidget()
+    tray.face_window = FaceWindow()
     tray.log_signals = LogSignals()
     tray.is_listening = True
     tray.is_bundled = False

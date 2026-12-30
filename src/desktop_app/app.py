@@ -73,6 +73,7 @@ from desktop_app.themes import (
 from desktop_app.repository import issue_report_url
 from desktop_app.log_output import LogStream, StartupLogCapture, clean_log, parse_progress
 from desktop_app.face_widget import FaceWindow
+from desktop_app.ready_sound import play_ready_sound
 from desktop_app.tray_notifications import TrayNotifications
 from jarvis.desktop_events import DesktopEvent, PREFIX as DESKTOP_EVENT_PREFIX
 
@@ -2148,6 +2149,7 @@ class JarvisSystemTray:
 
     # The active reply mode shown in the tray and on the badges; follows the daemon's state.
     _reply_mode = "local"
+    _awaiting_listener = False
 
     def __init__(
         self,
@@ -2598,8 +2600,18 @@ class JarvisSystemTray:
         if event == DesktopEvent.LISTENER_READY:
             self._show_listening_state(True)
             self._settings_status("listening")
+            if self._awaiting_listener:
+                self._awaiting_listener = False
+                self.face_window.daemon_status("ready")
+                from jarvis.config import read_config_file
+                if read_config_file().get("ready_sound_enabled", True) is True:
+                    play_ready_sound()
+                debug_log("desktop listener ready", "desktop")
         elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
                        DesktopEvent.LISTENER_EXITED):
+            self._awaiting_listener = False
+            if getattr(self, "face_window", None) is not None:
+                self.face_window.daemon_status("unavailable")
             self.status_action.setText("Listening unavailable")
             set_menu_icon(self.status_action, "dot", "warning_light")
             self._settings_status("unavailable")
@@ -2977,12 +2989,13 @@ class JarvisSystemTray:
         self.show_web_chat(self._web_chat_port)
 
     def _set_chat_daemon_status(self, status: str) -> None:
-        """Keep the desktop orb and any open chats in sync with the daemon."""
+        """Chat follows the process. The orb and Settings wait for the listener."""
         if status != "running":  # the listener reports readiness separately
+            self._awaiting_listener = status == "starting"
             self._settings_status(status)
-        face = getattr(self, "face_window", None)
-        if face is not None:
-            face.daemon_status(status)
+            face = getattr(self, "face_window", None)
+            if face is not None:
+                face.daemon_status(status)
         relay = getattr(self, "_confirm_relay", None)
         if relay is not None and status != "running":
             # Nobody will hear an answer any more: close the dialogs unanswered (refused).

@@ -87,10 +87,22 @@ class OrbModel:
         self.state = None
         self.time = self.phase = self.flash = self.voice = 0.0
         self._wake_age = 1.0
+        self._ready_age = 1.0
         self._look = LOOKS[OrbState.IDLE]
+
+    @property
+    def blooming(self) -> bool:
+        return self._ready_age < 1.0
+
+    def listener_ready(self, *, still: bool = False) -> None:
+        """Replace the connecting pulse with one second of light over idle."""
+        self.step(0, OrbState.IDLE, None, still=True)
+        if not still:
+            self._ready_age = 0.0
 
     def step(self, dt: float, state: OrbState, level: float | None, *, still: bool = False) -> None:
         target = LOOKS[state]
+        self._ready_age = min(1.0, self._ready_age + dt) if state == OrbState.IDLE and not still else 1.0
         if self.state in RESTING_STATES and state not in RESTING_STATES and state != OrbState.STARTING:
             self._wake_age = 0.0
         self.state = state
@@ -113,9 +125,12 @@ class OrbModel:
 
     def frame(self) -> Frame:
         p = self._look
+        # A quick rise and a long, smooth fall, independent of the start-up pulse phase.
+        t = self._ready_age
+        bloom = (0.35 + 7 * t) * (1 - t) ** 3
         return Frame(self.time, self.phase, p.amplitude + self.voice * 0.12,
-                     p.glow + self.voice * 0.2 + self.flash * 0.13,
-                     p.brightness + self.flash * 0.14, p.pulse, p.saturation)
+                     p.glow + self.voice * 0.2 + self.flash * 0.13 + bloom,
+                     p.brightness + self.flash * 0.14 + bloom * 0.74, p.pulse, p.saturation)
 
 
 def viewport_margin(size: int) -> int:

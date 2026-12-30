@@ -159,6 +159,7 @@ class OrbWidget(QWidget):
         self.renderer = Renderer()
         self.orb_state = OrbState.OFFLINE
         self._override = None
+        self._awaiting_idle = False
         self._audio = audio_source if audio_source is not None else shared_voice_level()
         self._state_manager = state_manager
         self._following = False
@@ -180,7 +181,14 @@ class OrbWidget(QWidget):
         self.state_changed.emit(label)
 
     def set_state_override(self, state: OrbState | None) -> None:
+        self._awaiting_idle = False
         self._override = state
+        self._state_event()
+
+    def listener_ready(self) -> None:
+        self._override = None
+        self._awaiting_idle = True
+        self.model.listener_ready(still=self._still or not self.isVisible())
         self._state_event()
 
     def is_animating(self) -> bool:
@@ -204,7 +212,12 @@ class OrbWidget(QWidget):
             if not self._following and hasattr(self._state_manager, "state_changed"):
                 self._state_manager.state_changed.connect(self._state_event)
                 self._following = True
-            return orb_state_for(self._state_manager.state.value)
+            state = self._state_manager.state.value
+            # LISTENER_READY can reach the GUI just before the first idle state.
+            if self._awaiting_idle and state == "asleep":
+                return OrbState.IDLE
+            self._awaiting_idle = False
+            return orb_state_for(state)
         except (OSError, ValueError, AttributeError):
             return OrbState.OFFLINE
 
@@ -224,7 +237,8 @@ class OrbWidget(QWidget):
         if self._still or state in (OrbState.OFFLINE, OrbState.MUTED):
             self._timer.stop()
         elif self.isVisible():
-            interval = self.RESTING_INTERVAL_MS if state == OrbState.IDLE else self.ACTIVE_INTERVAL_MS
+            resting = state == OrbState.IDLE and not self.model.blooming
+            interval = self.RESTING_INTERVAL_MS if resting else self.ACTIVE_INTERVAL_MS
             if not self._timer.isActive() or interval != self._timer.interval():
                 self._last_tick = _time.monotonic()
                 self._timer.start(interval)
@@ -237,6 +251,8 @@ class OrbWidget(QWidget):
 
     def hideEvent(self, event):
         self._timer.stop()
+        if self.model.blooming:
+            self.model.step(0, OrbState.IDLE, None, still=True)
         self._press = None
         self.renderer.close()
         super().hideEvent(event)
