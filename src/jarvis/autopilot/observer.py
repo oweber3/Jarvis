@@ -52,6 +52,7 @@ class OpenWindow:
     title: str = field(default="", repr=False)
     state: str = ""
     monitor: str = ""
+    display: str = ""       # the number of its monitor, as the model may use it
 
 
 @dataclass(frozen=True)

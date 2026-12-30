@@ -86,6 +86,12 @@ def _display_order(monitors: list[Monitor]) -> list[Monitor]:
     return sorted(monitors, key=lambda monitor: (monitor.number, monitor.device.casefold()))
 
 
+def display_number(device: str, monitors: list[Monitor]) -> str:
+    """The number ``resolve_monitor`` takes for a connected display, or ``''``."""
+    ordered = [monitor.device for monitor in _display_order(monitors)]
+    return str(ordered.index(device) + 1) if device in ordered else ''
+
+
 def _by_reference(query: str, target: str, monitors: list[Monitor]) -> Monitor | None:
     """Resolve a built-in reference: a display number, ``primary``, ``left`` or ``right``.
 

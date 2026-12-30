@@ -280,3 +280,40 @@ def test_a_stop_between_the_steps_of_bringing_a_window_forward_ends_there(monkey
     with pytest.raises(RequestCancelled):
         REAL_FOCUS(8, before)
     assert calls == (["restore"] if stopped_after == "restore" else ["front"])
+
+
+@pytest.mark.parametrize("again", ["other", "2"])
+def test_a_repeated_move_to_the_other_screen_does_not_come_back(desktop, again):
+    d = desktop
+    d.answers += [{"a": "window", "t": "w2", "op": "move", "monitor": m} for m in ("other", again)]
+    d.rig.service.instruct("move Chrome to the other screen")
+    wait(lambda: d.rig.said)
+    assert d.actions == [("place", 8, "display2", None)] and d.current[8] == "display2"
+    assert d.rig.said == ["Finished."] and "display 2" in d.prompts[1]
+
+
+def test_other_after_a_numbered_display_does_not_come_back(desktop):
+    d = desktop
+    d.answers += [{"a": "window", "t": "w2", "op": "move", "monitor": m} for m in ("2", "other")]
+    d.rig.service.instruct("move Chrome to the other screen")
+    wait(lambda: d.rig.said)
+    assert d.current[8] == "display2" and len(d.actions) == 1
+
+
+def test_a_new_request_can_move_the_window_back(desktop):
+    d = desktop
+    for display in ("display2", "display1"):
+        d.rig.said.clear()
+        d.answers.append({"a": "window", "t": "w2", "op": "move", "monitor": "other"})
+        d.rig.service.instruct("move Chrome to the other screen")
+        wait(lambda: d.rig.said)
+        assert d.current[8] == display
+
+
+def test_two_windows_of_one_application_are_told_apart_by_display(desktop):
+    d = desktop
+    d.windows.append(wm.Window(9, "New tab - Chrome", "chrome", 80))
+    d.current[9] = "display2"
+    d.rig.service.instruct("bring Chrome forward")
+    rows = [line for line in d.prompts[0].splitlines() if "Google Chrome |" in line]
+    assert len(rows) == 2 and [row.split(" | ")[3] for row in rows] == ["1", "2"]

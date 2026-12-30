@@ -22,7 +22,7 @@ from .brains import BrainError
 from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, WINDOW, Act, CannotAct, Changed, Judgement, unidentified
 from .observer import CannotLook, Glance, Observation, changed_share
 from .planner import Step, told
-from .windows import matching
+from .windows import bound, matching
 
 ACTION_TOOL = "autopilotAction"
 MAX_IDLE = 3                 # looks in a row after which nothing had changed
@@ -50,6 +50,7 @@ class _Work:
     history: List[str] = field(default_factory=list)
     capture: bool = False        # the control list was not enough, so every look brings a picture
     last_window: Optional[Act] = None
+    displays: dict = field(default_factory=dict)  # where this request puts each window
     idle: int = 0
     refused: int = 0
     asked: Optional[str] = None  # the action that waits for the user's answer
@@ -382,6 +383,9 @@ class ControlLoop:
             task.trace.event("outcome", outcome="changed", reason="target changed state")
             work.history.append("a target changed state before anything was done")
             return self._stuck(work)
+        if step.actions[-1].kind == WINDOW and step.actions[-1].monitor:
+            step = replace(step, actions=(*step.actions[:-1],
+                                          bound(step.actions[-1], self._service.cfg, work.displays)))
         complete = True
         # A batch can only continue while it still describes the same controls and focus.
         hands = self._executor.hands

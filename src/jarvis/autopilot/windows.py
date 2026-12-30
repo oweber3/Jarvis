@@ -14,6 +14,7 @@ from .observer import OpenWindow, _app_key
 
 MAX_WINDOWS = 20
 OPERATIONS = ("switch", "move", "left", "right", "maximise", "minimise", "restore")
+PLACED = ("move", "left", "right")
 SECURITY = frozenset({"consent", "credentialuibroker", "logonui", "lsass", "securityhealthui", "securityhealthhost",
                       "useraccountcontrolsettings"})
 
@@ -52,12 +53,16 @@ def _read(cfg, front, words):
             facts[hwnd] = found
         return bool(found)
 
+    try:
+        monitors = displays.list_monitors()
+    except OSError:
+        monitors = []
     rows = []
     for w in wm.list_windows(accept=accept):
         info = facts[w.hwnd]
         title = redact(w.title, 120) if wanted and wanted & _words(w.title) else ""
         rows.append(OpenWindow("", w.hwnd, w.pid, w.process, info["application"] or w.process, title,
-                               info["state"], info["monitor"]))
+                               info["state"], info["monitor"], displays.display_number(info["monitor"], monitors)))
     # Keep the front and matching windows even on a crowded desktop. Preserve Z order within each group.
     rows.sort(key=lambda w: (w.hwnd != front, not bool(w.title), not bool(_words(w.application) & wanted)))
     return tuple(replace(w, id=f"w{i}") for i, w in enumerate(rows[:MAX_WINDOWS], 1))
@@ -83,7 +88,8 @@ def matching(windows, name, entry):
     return next((w for w in windows if names & {_app_key(w.application), _app_key(w.process)}), None)
 
 
-def _placement(act, cfg):
+def _destination(act, cfg):
+    """The displays the window is on and goes to, and all of them. Raises ``ValueError`` for an unknown one."""
     w = act.window
     monitors = displays.list_monitors()
     current = next((m for m in monitors if m.device == w.monitor), None)
@@ -96,6 +102,24 @@ def _placement(act, cfg):
         monitor = next(m for m in monitors if m != current)
     elif act.monitor:
         monitor = displays.resolve_monitor(act.monitor, monitors, getattr(cfg, "windows_monitor_aliases", {}))
+    return current, monitor, monitors
+
+
+def bound(act, cfg, known):
+    """``act`` with its display named outright. ``known`` keeps each window's destination for the request, so "other"
+    never turns round once the window is there."""
+    key = act.window.hwnd, act.window.pid
+    if act.monitor == "other" and key in known:
+        return replace(act, monitor=known[key])
+    try:
+        known[key] = _destination(act, cfg)[1].device
+    except (ValueError, OSError):
+        return act  # refused in plain words when it is done
+    return replace(act, monitor=known[key])
+
+
+def _placement(act, monitor):
+    w = act.window
     if act.text == "move":
         return monitor, None, "maximise" if w.state == "maximised" else "restore"
     zone = (0 if act.text == "left" else .5, 0, .5, 1)
@@ -119,16 +143,19 @@ def perform(act, cfg, stop):
     def run():
         _check(stop)
         try:
-            placement = _placement(act, cfg) if act.text in ("move", "left", "right") else None
+            current, monitor, monitors = _destination(act, cfg) if act.text in PLACED else (None, None, ())
         except (ValueError, OSError):
             raise CannotAct("I cannot identify that display. Please specify a connected screen.") from None
         info = _allowed(cfg, ui._own_pids(), w.hwnd, w.pid, w.process)
         if (not info or info["monitor"] != w.monitor or info["state"] != w.state
                 or (info["application"] or w.process) != w.application):
             raise Changed()
+        number = displays.display_number(monitor.device, monitors) if monitor else ""
+        if act.text == "move" and monitor == current:
+            return f"already on display {number}, nothing left to move"
         try:
-            if placement:
-                wm.place_window(w.hwnd, *placement, deadline=deadline, before=before)
+            if monitor:
+                wm.place_window(w.hwnd, *_placement(act, monitor), deadline=deadline, before=before)
             elif act.text == "switch":
                 if not wm._focus_window(w.hwnd, before):
                     raise CannotAct("Windows did not let me switch to that window.")
@@ -144,6 +171,6 @@ def perform(act, cfg, stop):
                 raise Changed() from None
             raise CannotAct("Windows could not verify that window arrangement.") from None
         debug_log(f"window action verified ({act.text})", "autopilot")
-        return "verified by Windows"
+        return "verified by Windows" + (f", now on display {number}" if number else "")
 
     return run_bounded(run, 12, mutating=True)

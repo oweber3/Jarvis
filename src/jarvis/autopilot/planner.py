@@ -148,10 +148,10 @@ def describe(observation: Observation) -> str:
         lines = [_line(replace(t, name=name), observation.rect) for t, name in zip(targets, names)]
     windows = []
     if observation.windows:
-        windows.append("Open windows (id | app | state | matching title):")
+        windows.append("Open windows (id | app | state | display | matching title):")
         for w in observation.windows:
             front = " (front)" if w.hwnd == observation.hwnd else ""
-            windows.append(f"{w.id}{front} | {redact(w.application, MAX_NAME_CHARS)} | {w.state}"
+            windows.append(f"{w.id}{front} | {redact(w.application, MAX_NAME_CHARS)} | {w.state} | {w.display or '?'}"
                            + (f" | {redact(w.title, 120)}" if w.title else ""))
     parts = [f"Application: {observation.application or 'unknown'}", *windows,
              "Targets (id | centre x,y from top left as % of window | type | name | state):",
@@ -327,7 +327,7 @@ def told(act: Act) -> str:
         text = act.text if len(act.text) <= MAX_NAME_CHARS else act.text[:MAX_NAME_CHARS] + "…"
         return f"type {text!r}" + (f" in{name}" if name else "")
     if act.kind == WINDOW:
-        return f"{act.text} {act.window.application} window {act.monitor}".strip()
+        return f"{act.text} {act.window.application} window"  # what came of it names the display
     if act.kind in ("key", APP, SITE):
         return f"{act.kind} {act.text}"
     if act.kind == "scroll":
