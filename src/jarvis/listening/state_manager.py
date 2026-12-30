@@ -205,53 +205,26 @@ class StateManager:
                                 before the span (e.g. mic picked up TTS echo)
                                 but extended into the hot window period.
 
-        Returns:
-            True if:
-            - Hot window is currently active, OR
-            - Hot window activation is pending (echo_tolerance delay), OR
-            - Speech started during the window span (even if window has since expired)
-            - Speech started before the span but ended during it (overlap)
+        The span includes the pending echo delay. Only untimed speech
+        falls back to the current state.
         """
         with self._state_lock:
             is_active = self._state == ListeningState.HOT_WINDOW
             span_start = self._hot_window_span_start
             span_end = self._hot_window_span_end
+            with self._timer_lock:
+                is_pending = self._hot_window_activation_timer is not None
+            if is_active:
+                span_end = self._hot_window_start_time + self.hot_window_seconds
+            elif is_pending:
+                span_end = span_start + self.echo_tolerance + self.hot_window_seconds
 
-        with self._timer_lock:
-            is_pending = self._hot_window_activation_timer is not None
-
-        # Currently active — always accept regardless of timing
-        if is_active:
-            return True
-
-        # No timestamp — fall back to current state
         if utterance_start_time <= 0:
-            return is_pending
+            return is_active or is_pending
 
-        # Pending activation — accept if speech started after scheduling
-        if is_pending:
-            return span_start <= 0 or utterance_start_time >= span_start
-
-        # Window expired — accept if speech overlapped with the span
-        # This handles two cases:
-        # 1. Speech started within the span (normal hot window follow-up)
-        # 2. Speech started before the span but ended during it (mic picked up
-        #    TTS echo during playback, then user spoke during hot window —
-        #    Whisper merges both into one chunk)
-        if span_start > 0 and span_end > 0:
-            if span_start <= utterance_start_time <= span_end:
-                return True
-            if (utterance_end_time > 0
-                    and utterance_start_time < span_start
-                    and utterance_end_time >= span_start):
-                debug_log(
-                    f"utterance overlaps hot window span "
-                    f"(start={utterance_start_time:.2f} < span_start={span_start:.2f}, "
-                    f"end={utterance_end_time:.2f} >= span_start)", "state"
-                )
-                return True
-
-        return False
+        speech_end = utterance_end_time or utterance_start_time
+        return (span_start > 0 and span_end >= utterance_start_time
+                and speech_end >= span_start)
 
     def cancel_hot_window_activation(self) -> None:
         """Cancel any pending hot window activation timer.

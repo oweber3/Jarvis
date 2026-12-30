@@ -378,7 +378,7 @@ class TestEchoAndUserSpeechInSameChunk:
             "here is the answer thanks can you also check email",
             utterance_energy=0.01,
             utterance_start_time=now - 3.0,
-            utterance_end_time=now - 0.5,
+            utterance_end_time=now,
         )
 
         # Hot window uses raw text (intent judge handles echo stripping)
@@ -1733,9 +1733,9 @@ class TestHotWindowWithoutTheJudge:
         _simulate_tts_finish(listener)
         _wait_for_hot_window_active(listener)
         now = time.time()
-        listener._transcript_buffer.add(text, now - 0.4, now - 0.1)
+        listener._transcript_buffer.add(text, now, now + 0.3)
         _process_transcript(listener, text, utterance_energy=0.01,
-                            utterance_start_time=now - 0.4, utterance_end_time=now - 0.1)
+                            utterance_start_time=now, utterance_end_time=now + 0.3)
 
     @patch("builtins.print")
     def test_every_follow_up_is_accepted_while_the_judge_server_is_unreachable(self, _print, monkeypatch):

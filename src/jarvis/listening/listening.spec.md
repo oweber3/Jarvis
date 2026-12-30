@@ -363,7 +363,7 @@ After TTS finishes, allow wake-word-free follow-up.
 
 **Timestamp-based detection:** `was_speech_during_hot_window(utterance_start_time, utterance_end_time)` compares the utterance's time range against the hot window's time span (from schedule to expiry). This eliminates race conditions between slow Whisper transcription and the expiry timer — if the user started speaking during the window, it counts as hot window input regardless of when the transcript arrives. Also handles **overlapping utterances** where VAD triggered during TTS (mic picking up echo) but the utterance extended into the hot window period.
 
-**`could_be_hot_window` (intent judge context):** Derived from timestamp comparison — returns True if the hot window is active, activation is pending, the utterance started within the window span even after expiry, or the utterance overlaps with the span (started before, ended during).
+**`could_be_hot_window` (intent judge context):** Timed speech must overlap the window from scheduling through expiry, including while activation is pending or the window is active. Only speech without a start time falls back to the active or pending state.
 
 **Expiry:** The timer runs even without audio. Expiry and the return to idle share the state lock so an expired window cannot overwrite a new collection.
 
