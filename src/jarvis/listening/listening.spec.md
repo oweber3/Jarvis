@@ -74,7 +74,8 @@ reopened by the listener loop, so listening never needs a restart:
   open (Jarvis's voice, a dictation) or the startup microphone permission
   check, which opens its stream without the lock, is still running.
 - Attempts are spaced 5 s apart, doubling up to 30 s, and continue until the
-  microphone is back, so one plugged in again minutes later is picked up.
+  microphone is back. The number of doublings is bounded even during an
+  indefinite outage.
   Recovery pauses while dictation is recording. A recording the web chat's
   microphone button starts is a dictation session and pauses the listener the
   same way (`dictation/dictation.spec.md`, Capture for a Caller).

@@ -6,6 +6,7 @@ Coordinates audio capture, speech recognition, echo detection, and state managem
 
 from __future__ import annotations
 import functools
+import math
 import os
 import threading
 import time
@@ -2601,6 +2602,7 @@ class VoiceListener(threading.Thread):
     # Gaps between attempts to get a lost microphone back: doubling up to the cap.
     _CAPTURE_RETRY_FIRST_SECONDS = 5.0
     _CAPTURE_RETRY_MAX_SECONDS = 30.0
+    _CAPTURE_RETRY_MAX_DOUBLINGS = math.ceil(math.log2(_CAPTURE_RETRY_MAX_SECONDS / _CAPTURE_RETRY_FIRST_SECONDS))
     _capture_stream = None
     _capture_device = None  # (name, host API) of the opened input, when one was selected
     _mic_probe_thread: Optional[threading.Thread] = None
@@ -2668,8 +2670,9 @@ class VoiceListener(threading.Thread):
         self._capture_lost = False
         self._capture_attempts += 1
         attempt = self._capture_attempts
+        doublings = min(attempt - 1, self._CAPTURE_RETRY_MAX_DOUBLINGS)
         self._capture_retry_at = now + min(
-            self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** (attempt - 1))
+            self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** doublings)
         if attempt == 1:
             print("  🔄 Reconnecting to the microphone...", flush=True)
         self._close_capture()

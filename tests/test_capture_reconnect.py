@@ -354,6 +354,19 @@ def test_missing_mic_is_retried_with_growing_gaps_and_announced_once(audio, cloc
     assert run_for(obj, clock, 6) > 0
 
 
+def test_capture_keeps_retrying_after_a_long_outage(audio, clock):
+    obj = make_listener(audio)
+    audio.present.clear()
+    run_for(obj, clock, 12)
+    for _ in range(1030):
+        clock.advance(obj._CAPTURE_RETRY_MAX_SECONDS)
+        obj._recover_capture()
+    audio.plug('Microphone (USB Mic)')
+    clock.advance(obj._CAPTURE_RETRY_MAX_SECONDS)
+    obj._recover_capture()
+    assert run_for(obj, clock, 1) > 0
+
+
 def test_silent_capture_is_reopened_once_not_repeatedly(audio, clock):
     obj = make_listener(audio)
     run_for(obj, clock, 6)
