@@ -7,6 +7,7 @@ Guides users through the setup process with automated actions where possible.
 
 from __future__ import annotations
 from contextlib import contextmanager
+import copy
 import subprocess
 import shutil
 import sys
@@ -24,6 +25,7 @@ from urllib.parse import urlsplit
 import requests
 
 from jarvis.credentials import store_name
+from jarvis.debug import debug_log
 from jarvis.config import SUPPORTED_CHAT_MODELS, DEFAULT_CHAT_MODEL, DEFAULT_FAST_MODEL
 from jarvis.utils.vram import (
     detect_total_vram_mb,
@@ -365,6 +367,26 @@ def should_show_setup_wizard(force_server_check: bool = False) -> bool:
     return False
 
 
+def first_setup_pending() -> bool:
+    """Whether first-time setup on this computer has not been finished or left yet."""
+    from jarvis.config import read_config_file
+    return read_config_file().get("first_setup_pending") is True
+
+
+def finish_first_setup() -> None:
+    """Stop offering first-time setup at launch. A failed save only means it is offered again."""
+    if not first_setup_pending():
+        return
+    from jarvis.config import update_config_values
+    saved = update_config_values({"first_setup_pending": False})
+    debug_log(f"first-time setup {'done' if saved else 'could not be recorded as done'}", "setup")
+
+
+def _uses_openai_compatible() -> bool:
+    from jarvis.config import default_config_path, _load_json
+    return _load_json(default_config_path()).get("llm_provider") == "openai_compatible"
+
+
 def check_cloud_mode(mode: str) -> Optional[str]:
     """Whether the CLI behind a cloud reply mode ("claude" or "codex") is installed and signed in.
 
@@ -458,7 +480,12 @@ class StatusCheckWorker(KeepAliveWorker):
     status_ready = pyqtSignal(OllamaStatus)
 
     def run(self):
-        status = check_ollama_status()
+        try:
+            status = check_ollama_status()
+        except Exception as exc:
+            # The wizard waits for this answer: a failed check reads as nothing ready yet.
+            debug_log(f"Ollama status check failed ({type(exc).__name__})", "setup")
+            status = OllamaStatus()
         self.status_ready.emit(status)
 
 
@@ -506,16 +533,45 @@ class CommandWorker(KeepAliveWorker):
 
 
 @contextmanager
-def _edit_config(path, *, only_changes=False):
-    """Hold the writer lock from the strict read through the atomic save."""
+def _edit_config(path):
+    """Hold the writer lock from the strict read through the atomic save.
+
+    The file is written only when the edit changes something.
+    """
     from jarvis.config import _config_lock, _read_json_object, _save_json
 
     with _config_lock(path):
         config = _read_json_object(path)
-        original = dict(config) if only_changes else None
+        original = copy.deepcopy(config)
         yield config
         if config != original and not _save_json(path, config):
             raise OSError("Could not save config.json")
+
+
+def _set_if_changed(config, key, value):
+    """Write a page's choice only when it differs from the setting already in effect."""
+    if value != config.get(key, get_default_config()[key]):
+        config[key] = value
+
+
+def _choice_card(radio, description):
+    """A card holding one of a set of choices, highlighted while it is chosen."""
+    card = QFrame()
+    card.setObjectName("card")
+    card_layout = QVBoxLayout(card)
+    card_layout.setContentsMargins(16, 14, 16, 14)
+    card_layout.setSpacing(6)
+    radio.setObjectName("heading_large")
+    radio.setAccessibleDescription(description)
+    card_layout.addWidget(radio)
+    label = QLabel(description)
+    label.setWordWrap(True)
+    label.setObjectName("description")
+    card_layout.addWidget(label)
+    card_layout.addStretch()
+    radio.toggled.connect(lambda checked: set_state(card, "selected", checked))
+    set_state(card, "selected", radio.isChecked())
+    return card
 
 
 def _save_failed(page):
@@ -524,7 +580,7 @@ def _save_failed(page):
     return False
 
 
-SETUP_STAGES = ("Voice", "Intelligence", "Capabilities", "Ready")
+SETUP_STAGES = ("Start", "Set up", "Personalise", "Ready")
 
 
 class ScrollableWizardPage(QWizardPage):
@@ -578,6 +634,8 @@ class SetupWizard(QWizard):
         super().__init__(parent)
         self.setWindowTitle("Jarvis Setup")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
+        # Everything is saved by the last page, so it offers only Back and Start Jarvis.
+        self.setOption(QWizard.WizardOption.NoCancelButtonOnLastPage)
         available = self.screen().availableGeometry()
         self.setMinimumSize(min(700, available.width() - 40),
                             min(500, available.height() - 80))
@@ -587,7 +645,11 @@ class SetupWizard(QWizard):
         # Apply dark theme
         self._apply_theme()
 
+        # The personal pages build on this module, so they are loaded once it is complete.
+        from desktop_app import meet_pages
+
         # Add pages and store their IDs
+        self.start_page = StartPage(self)
         self.welcome_page = WelcomePage(self)
         self.provider_choice_page = ProviderChoicePage(self)
         self.openai_compat_page = OpenAICompatiblePage(self)
@@ -600,8 +662,15 @@ class SetupWizard(QWizard):
         self.mcp_page = MCPPage(self)
         self.search_providers_page = SearchProvidersPage(self)
         self.location_page = LocationPage(self)
+        self.about_you_page = meet_pages.AboutYouPage(self)
+        self.personality_page = meet_pages.PersonalityPage(self)
+        self.bring_memories_page = meet_pages.BringMemoriesPage(self)
+        self.connect_page = meet_pages.ConnectPage(self)
+        self.try_it_page = meet_pages.TryItPage(self)
         self.complete_page = CompletePage(self)
 
+        # A page without its own nextId leads to the one added after it.
+        self.start_page_id = self.addPage(self.start_page)
         self.welcome_page_id = self.addPage(self.welcome_page)
         self.mlx_whisper_page_id = self.addPage(self.mlx_whisper_page)
         self.provider_choice_page_id = self.addPage(self.provider_choice_page)
@@ -614,11 +683,14 @@ class SetupWizard(QWizard):
         self.mcp_page_id = self.addPage(self.mcp_page)
         self.search_providers_page_id = self.addPage(self.search_providers_page)
         self.location_page_id = self.addPage(self.location_page)
+        self.about_you_page_id = self.addPage(self.about_you_page)
+        self.personality_page_id = self.addPage(self.personality_page)
+        self.bring_memories_page_id = self.addPage(self.bring_memories_page)
+        self.connect_page_id = self.addPage(self.connect_page)
+        self.try_it_page_id = self.addPage(self.try_it_page)
         self.complete_page_id = self.addPage(self.complete_page)
 
-        # Speech recognition comes first; the provider choice then branches
-        # to Ollama readiness or OpenAI-compatible connection settings.
-        self.setStartId(self.mlx_whisper_page_id)
+        self.setStartId(self.start_page_id)
 
         # Custom button labels
         self.setButtonText(QWizard.WizardButton.NextButton, "Next →")
@@ -650,6 +722,32 @@ class SetupWizard(QWizard):
             return self.ollama_server_page_id
         return self.models_page_id
 
+    @property
+    def recommended(self) -> bool:
+        """Whether the technical part is limited to what this computer still needs."""
+        return self.start_page.recommended_chosen()
+
+    def recommended_page_after(self, current: int) -> int:
+        """The next unmet requirement on the recommended route, else the first personal page."""
+        if not _uses_openai_compatible():
+            status = self.ollama_status
+            steps = (
+                (self.ollama_install_page_id, status is None or not status.is_cli_installed),
+                (self.ollama_server_page_id, status is None or not status.is_server_running),
+                (self.models_page_id, status is None or bool(status.missing_models)),
+            )
+            ids = [page_id for page_id, _ in steps]
+            done = ids.index(current) + 1 if current in ids else 0
+            for page_id, unmet in steps[done:]:
+                if unmet:
+                    return page_id
+        return self.about_you_page_id
+
+    def done(self, result: int):
+        if result == QWizard.DialogCode.Accepted:
+            finish_first_setup()
+        super().done(result)
+
     def is_location_working(self) -> bool:
         """Check if location detection is working (cached)."""
         if self._location_working is None:
@@ -672,6 +770,120 @@ class SetupWizard(QWizard):
     def _apply_theme(self):
         """Apply the shared Jarvis theme with SVG indicator icons."""
         apply_theme(self)
+
+
+class StartPage(ScrollableWizardPage):
+    """The first page: one sentence of welcome and how much to decide."""
+
+    setup_stage: int = 0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTitle("")
+        self._checking: Optional[StatusCheckWorker] = None
+
+        layout = QVBoxLayout()
+        layout.setSpacing(16)
+        layout.setContentsMargins(28, 20, 28, 20)
+
+        icon = QLabel()
+        icon.setPixmap(line_icon("spark", "accent_primary").pixmap(56, 56))
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(icon)
+
+        title = QLabel("Welcome to Jarvis")
+        title.setObjectName("title")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+
+        subtitle = QLabel("Jarvis is a voice assistant that lives on your computer. How shall we set it up?")
+        subtitle.setObjectName("subtitle")
+        subtitle.setWordWrap(True)
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(subtitle)
+        layout.addSpacing(8)
+
+        self._recommended = QRadioButton("Use recommended settings")
+        self._recommended.setChecked(True)
+        self._everything = QRadioButton("Choose everything myself")
+        self._choices = QButtonGroup(self)
+        for radio, description in (
+            (self._recommended, "Keeps anything you have already set up and uses sensible defaults for "
+                                "the rest. Jarvis only asks for what it is missing."),
+            (self._everything, "Choose the speech model, how the language models run, reply modes, "
+                               "dictation and more."),
+        ):
+            self._choices.addButton(radio)
+            layout.addWidget(_choice_card(radio, description))
+
+        self._status = QLabel("Checking this computer…")
+        self._status.setObjectName("hint")
+        self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._status.hide()
+        layout.addWidget(self._status)
+        layout.addStretch()
+        self.setLayout(layout)
+
+        self._recommended.toggled.connect(lambda _: self.completeChanged.emit())
+
+    def recommended_chosen(self) -> bool:
+        return self._recommended.isChecked()
+
+    def choose(self, *, recommended: bool):
+        (self._recommended if recommended else self._everything).setChecked(True)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        wizard = self.wizard()
+        if (self._checking is None and isinstance(wizard, SetupWizard)
+                and wizard.ollama_status is None and not _uses_openai_compatible()):
+            self._checking = StatusCheckWorker()
+            self._checking.status_ready.connect(self._on_checked)
+            self._status.show()
+            self._checking.start()
+            self.completeChanged.emit()
+
+    def _on_checked(self, status: OllamaStatus):
+        self._checking = None
+        self._status.hide()
+        wizard = self.wizard()
+        if isinstance(wizard, SetupWizard):
+            wizard.ollama_status = status
+        self.completeChanged.emit()
+
+    def isComplete(self) -> bool:
+        # The recommended route depends on what the check finds.
+        return not (self.recommended_chosen() and self._checking is not None)
+
+    def nextId(self) -> int:
+        wizard = self.wizard()
+        if not isinstance(wizard, SetupWizard):
+            return super().nextId()
+        if not self.recommended_chosen():
+            return wizard.mlx_whisper_page_id
+        return wizard.recommended_page_after(wizard.start_page_id)
+
+
+class _OllamaStepPage(ScrollableWizardPage):
+    """An Ollama requirement. The recommended route checks again once it is met."""
+
+    _rechecking = False
+
+    def _recheck_for_recommended(self):
+        wizard = self.wizard()
+        if self._rechecking or not (isinstance(wizard, SetupWizard) and wizard.recommended):
+            return
+        self._rechecking = True
+        self._recheck_worker = StatusCheckWorker()
+        self._recheck_worker.status_ready.connect(self._on_rechecked)
+        self._recheck_worker.start()
+
+    def _on_rechecked(self, status: OllamaStatus):
+        self._rechecking = False
+        wizard = self.wizard()
+        if isinstance(wizard, SetupWizard):
+            wizard.ollama_status = status
+        self.completeChanged.emit()
 
 
 class WelcomePage(ScrollableWizardPage):
@@ -937,7 +1149,7 @@ class ProviderChoicePage(ScrollableWizardPage):
         self._ollama_radio = QRadioButton("Ollama (recommended)")
         self._ollama_radio.setChecked(True)
         self._button_group.addButton(self._ollama_radio)
-        ollama_card = self._provider_card(
+        ollama_card = _choice_card(
             self._ollama_radio,
             "Runs open models locally on this machine. The wizard installs "
             "Ollama and downloads the models for you. Best if you have no "
@@ -947,7 +1159,7 @@ class ProviderChoicePage(ScrollableWizardPage):
 
         self._openai_radio = QRadioButton("OpenAI-compatible server")
         self._button_group.addButton(self._openai_radio)
-        openai_card = self._provider_card(
+        openai_card = _choice_card(
             self._openai_radio,
             "Point Jarvis at a server that speaks the OpenAI API. This is "
             "usually another local app (LM Studio, oMLX, llama.cpp, vLLM, "
@@ -964,28 +1176,6 @@ class ProviderChoicePage(ScrollableWizardPage):
         self.setLayout(layout)
 
         self._preselect_from_config()
-
-    def _provider_card(self, radio, desc_text):
-        card = QFrame()
-        card.setObjectName("card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(6)
-        radio.setObjectName("heading_large")
-        card_layout.addWidget(radio)
-        desc = QLabel(desc_text)
-        desc.setWordWrap(True)
-        desc.setObjectName("description")
-        card_layout.addWidget(desc)
-        card_layout.addStretch()
-        def update_selection():
-            card.setProperty("selected", radio.isChecked())
-            card.style().unpolish(card)
-            card.style().polish(card)
-            card.update()
-        radio.toggled.connect(update_selection)
-        update_selection()
-        return card
 
     def _preselect_from_config(self):
         try:
@@ -1642,7 +1832,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         address and kick off auto-discovery of running local servers."""
         try:
             from jarvis.config import default_config_path, _move_secrets_to_store
-            with _edit_config(default_config_path(), only_changes=True) as config:
+            with _edit_config(default_config_path()) as config:
                 _move_secrets_to_store(config)
         except Exception:
             _save_failed(self)
@@ -1779,7 +1969,7 @@ class OpenAICompatiblePage(ScrollableWizardPage):
         return super().nextId()
 
 
-class OllamaInstallPage(ScrollableWizardPage):
+class OllamaInstallPage(_OllamaStepPage):
     """Page for installing Ollama CLI."""
 
     setup_stage: int = 1
@@ -1889,6 +2079,7 @@ class OllamaInstallPage(ScrollableWizardPage):
             if isinstance(wizard, SetupWizard) and wizard.ollama_status:
                 wizard.ollama_status.is_cli_installed = True
                 wizard.ollama_status.cli_path = path
+            self._recheck_for_recommended()
         else:
             self._is_installed = False
             self.status_label.setText("Ollama not found. Please install it and try again.")
@@ -1900,7 +2091,7 @@ class OllamaInstallPage(ScrollableWizardPage):
 
     def isComplete(self) -> bool:
         """Page is complete when Ollama is installed."""
-        return self._is_installed
+        return self._is_installed and not self._rechecking
 
     def initializePage(self):
         """Check installation status when page is shown."""
@@ -1910,6 +2101,7 @@ class OllamaInstallPage(ScrollableWizardPage):
         if is_installed:
             self.status_label.setText(f"Ollama is already installed at: {path}")
             set_role(self.status_label, "status-success")
+            self._recheck_for_recommended()
         else:
             self.status_label.setText("")
 
@@ -1919,11 +2111,13 @@ class OllamaInstallPage(ScrollableWizardPage):
         """Go to server page next."""
         wizard = self.wizard()
         if isinstance(wizard, SetupWizard):
+            if wizard.recommended:
+                return wizard.recommended_page_after(wizard.ollama_install_page_id)
             return wizard.ollama_server_page_id
         return super().nextId()
 
 
-class OllamaServerPage(ScrollableWizardPage):
+class OllamaServerPage(_OllamaStepPage):
     """Page for starting Ollama server."""
 
     setup_stage: int = 1
@@ -2084,6 +2278,7 @@ class OllamaServerPage(ScrollableWizardPage):
             if isinstance(wizard, SetupWizard) and wizard.ollama_status:
                 wizard.ollama_status.is_server_running = True
                 wizard.ollama_status.server_version = version
+            self._recheck_for_recommended()
         else:
             self._is_running = False
             self.status_label.setText("Server not responding. Please try starting it again.")
@@ -2097,7 +2292,7 @@ class OllamaServerPage(ScrollableWizardPage):
 
     def isComplete(self) -> bool:
         """Page is complete when server is running."""
-        return self._is_running
+        return self._is_running and not self._rechecking
 
     def initializePage(self):
         """Check server status when page is shown."""
@@ -2107,6 +2302,7 @@ class OllamaServerPage(ScrollableWizardPage):
         if is_running:
             self.status_label.setText(f"Ollama server is already running (version {version})")
             set_role(self.status_label, "status-success")
+            self._recheck_for_recommended()
         else:
             self.status_label.setText("")
 
@@ -2116,6 +2312,8 @@ class OllamaServerPage(ScrollableWizardPage):
         """Go to models page next."""
         wizard = self.wizard()
         if isinstance(wizard, SetupWizard):
+            if wizard.recommended:
+                return wizard.recommended_page_after(wizard.ollama_server_page_id)
             return wizard.models_page_id
         return super().nextId()
 
@@ -2481,12 +2679,15 @@ class ModelsPage(ScrollableWizardPage):
             self.skip_btn.setVisible(False)
         self.completeChanged.emit()
 
-    def _save_model_to_config(self):
+    def _save_model_to_config(self, *, pin=False):
+        """Save the chosen models. ``pin`` records them even when they are the defaults, because
+        they are about to be downloaded."""
         try:
             with _edit_config(default_config_path()) as config:
-                config["ollama_chat_model"] = self._chat_model
+                save = dict.__setitem__ if pin else _set_if_changed
+                save(config, "ollama_chat_model", self._chat_model)
                 if config.get("fast_model") != "" or self._fast_model != self._initial_fast_model:
-                    config["fast_model"] = self._fast_model
+                    save(config, "fast_model", self._fast_model)
             return True
         except Exception:
             return False
@@ -2518,7 +2719,7 @@ class ModelsPage(ScrollableWizardPage):
     def _install_models(self):
         if self._pulling:
             return
-        if not self._save_model_to_config():
+        if not self._save_model_to_config(pin=True):
             self.status_label.setText("Could not save the model selection. Check config.json.")
             set_role(self.status_label, "status-warning")
             return
@@ -2589,7 +2790,7 @@ class ModelsPage(ScrollableWizardPage):
     def nextId(self):
         w = self.wizard()
         if isinstance(w, SetupWizard):
-            return w.cloud_modes_page_id
+            return w.about_you_page_id if w.recommended else w.cloud_modes_page_id
         return super().nextId()
 
 
@@ -2689,7 +2890,7 @@ class _SliderScale(QWidget):
 class WhisperSetupPage(ScrollableWizardPage):
     """Page for setting up Whisper speech recognition (all platforms)."""
 
-    setup_stage: int = 0
+    setup_stage: int = 1
 
     # Multilingual models - support ~99 languages
     # File sizes from HuggingFace (Systran/faster-whisper-*), VRAM from OpenAI
@@ -3035,7 +3236,7 @@ class WhisperSetupPage(ScrollableWizardPage):
         """Save the selected whisper model to config file."""
         try:
             with _edit_config(default_config_path()) as config:
-                config["whisper_model"] = self._selected_whisper_model
+                _set_if_changed(config, "whisper_model", self._selected_whisper_model)
             return True
         except Exception:
             return False
@@ -3216,7 +3417,7 @@ class WhisperSetupPage(ScrollableWizardPage):
 class LocationPage(ScrollableWizardPage):
     """Page for configuring location detection."""
 
-    setup_stage: int = 2
+    setup_stage: int = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3486,10 +3687,10 @@ class LocationPage(ScrollableWizardPage):
         return True
 
     def nextId(self) -> int:
-        """Go to complete page next."""
+        """Go to the personal pages next."""
         wizard = self.wizard()
         if isinstance(wizard, SetupWizard):
-            return wizard.complete_page_id
+            return wizard.about_you_page_id
         return super().nextId()
 
 
@@ -3690,12 +3891,12 @@ class CloudModesPage(ScrollableWizardPage):
         """Write only the ``<mode>_enabled`` permissions; ``reply_mode`` is never touched."""
         try:
             from jarvis.config import default_config_path
-            with _edit_config(default_config_path(), only_changes=True) as config:
+            with _edit_config(default_config_path()) as config:
                 for mode, switch in self._switches.items():
                     if switch.isChecked():
                         config[f"{mode}_enabled"] = True
-                    else:
-                        config.pop(f"{mode}_enabled", None)
+                    elif config.get(f"{mode}_enabled") is True:
+                        del config[f"{mode}_enabled"]
         except Exception:
             return _save_failed(self)
         return True
@@ -3710,7 +3911,7 @@ class CloudModesPage(ScrollableWizardPage):
 class DictationPage(ScrollableWizardPage):
     """Page for configuring dictation (hold-to-dictate) settings."""
 
-    setup_stage: int = 2
+    setup_stage: int = 1
 
     @staticmethod
     def _hotkey_options():
@@ -3754,7 +3955,7 @@ class DictationPage(ScrollableWizardPage):
 
         # Enabled checkbox
         self._enabled_check = QCheckBox("  Enable dictation mode")
-        self._enabled_check.setChecked(True)
+        self._enabled_check.setChecked(self._load_current_enabled())
         self._enabled_check.setObjectName("option")
         layout.addWidget(self._enabled_check)
 
@@ -3801,9 +4002,10 @@ class DictationPage(ScrollableWizardPage):
 
         # Pre-select the current/default hotkey
         current_hotkey = self._load_current_hotkey()
-        idx = self._hotkey_combo.findData(current_hotkey)
-        if idx >= 0:
-            self._hotkey_combo.setCurrentIndex(idx)
+        if self._hotkey_combo.findData(current_hotkey) < 0:
+            from jarvis.dictation.dictation_engine import format_hotkey_display
+            self._hotkey_combo.addItem(f"{format_hotkey_display(current_hotkey)} (current)", current_hotkey)
+        self._hotkey_combo.setCurrentIndex(self._hotkey_combo.findData(current_hotkey))
 
         hotkey_layout.addWidget(self._hotkey_combo)
         layout.addWidget(hotkey_card)
@@ -3831,6 +4033,11 @@ class DictationPage(ScrollableWizardPage):
         layout.addWidget(tips_card)
         layout.addStretch()
         self.setLayout(layout)
+
+    def _load_current_enabled(self) -> bool:
+        from jarvis.config import default_config_path, _load_json
+        default = get_default_config()["dictation_enabled"]
+        return bool(_load_json(default_config_path()).get("dictation_enabled", default))
 
     def _load_current_filler_removal(self) -> bool:
         """Load the current filler removal setting from config, defaulting to False."""
@@ -3865,10 +4072,10 @@ class DictationPage(ScrollableWizardPage):
                 hotkey = self._hotkey_combo.currentData()
                 filler_removal = self._filler_check.isChecked()
 
-                config["dictation_enabled"] = enabled
+                _set_if_changed(config, "dictation_enabled", enabled)
                 if hotkey:
-                    config["dictation_hotkey"] = hotkey
-                config["dictation_filler_removal"] = filler_removal
+                    _set_if_changed(config, "dictation_hotkey", hotkey)
+                _set_if_changed(config, "dictation_filler_removal", filler_removal)
         except Exception:
             return _save_failed(self)
         return True
@@ -3886,7 +4093,7 @@ class DictationPage(ScrollableWizardPage):
 class MCPPage(ScrollableWizardPage):
     """Page for selecting popular MCP servers to enable."""
 
-    setup_stage: int = 2
+    setup_stage: int = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -4089,9 +4296,9 @@ class MCPPage(ScrollableWizardPage):
         try:
             from jarvis.config import default_config_path
             with _edit_config(default_config_path()) as config:
-                mcps = config.get("mcps", {})
-                if not isinstance(mcps, dict):
-                    mcps = {}
+                saved = config.get("mcps")
+                saved = saved if isinstance(saved, dict) else {}
+                mcps = dict(saved)
 
                 for entry in get_wizard_entries():
                     cb = self._checkboxes.get(entry.name)
@@ -4100,10 +4307,11 @@ class MCPPage(ScrollableWizardPage):
                     elif cb and not cb.isChecked() and entry.name in mcps:
                         del mcps[entry.name]
 
-                if mcps:
-                    config["mcps"] = mcps
-                else:
-                    config.pop("mcps", None)
+                if mcps != saved:
+                    if mcps:
+                        config["mcps"] = mcps
+                    else:
+                        config.pop("mcps", None)
         except Exception:
             return _save_failed(self)
         return True
@@ -4128,7 +4336,7 @@ class SearchProvidersPage(ScrollableWizardPage):
     before they start using it.
     """
 
-    setup_stage: int = 2
+    setup_stage: int = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -4264,10 +4472,11 @@ class SearchProvidersPage(ScrollableWizardPage):
 
                 wiki_on = bool(self._wiki_check.isChecked())
                 # Default is True; only persist when the user diverges from it.
-                if not wiki_on:
-                    config["wikipedia_fallback_enabled"] = False
-                else:
-                    config.pop("wikipedia_fallback_enabled", None)
+                if wiki_on != bool(config.get("wikipedia_fallback_enabled", True)):
+                    if wiki_on:
+                        config.pop("wikipedia_fallback_enabled", None)
+                    else:
+                        config["wikipedia_fallback_enabled"] = False
         except Exception:
             return _save_failed(self)
         return True
@@ -4280,7 +4489,7 @@ class SearchProvidersPage(ScrollableWizardPage):
         if isinstance(wizard, SetupWizard):
             if not wizard.is_location_working():
                 return wizard.location_page_id
-            return wizard.complete_page_id
+            return wizard.about_you_page_id
         return super().nextId()
 
 
@@ -4310,13 +4519,13 @@ class CompletePage(ScrollableWizardPage):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
 
-        subtitle = QLabel("Jarvis is ready to use. Click 'Start Jarvis' to launch the voice assistant.")
+        subtitle = QLabel("Setup is done. Press Start Jarvis to begin.")
         subtitle.setObjectName("subtitle")
         subtitle.setWordWrap(True)
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(subtitle)
 
-        layout.addSpacing(40)
+        layout.addSpacing(24)
 
         # Tips card
         card = QFrame()
@@ -4331,11 +4540,9 @@ class CompletePage(ScrollableWizardPage):
         card_layout.addSpacing(8)
 
         tips = QLabel(
-            "• Say your wake word (e.g. 'Jarvis') anywhere in your sentence to activate the assistant\n"
-            "• After Jarvis replies, speak your follow-up; no need to repeat the wake word\n"
-            "• Jarvis will appear in your system tray (menu bar on macOS)\n"
-            "• Right-click the tray icon to access settings and controls\n"
-            "• Open Help > Logs in the tray menu to see startup details"
+            "• After Jarvis replies, carry straight on: no need to say its name again\n"
+            "• Jarvis lives in your system tray (menu bar on macOS)\n"
+            "• Right-click the tray icon for settings and controls"
         )
         tips.setWordWrap(True)
         card_layout.addWidget(tips)
@@ -4351,12 +4558,6 @@ class CompletePage(ScrollableWizardPage):
         layout.addStretch()
 
         self.setLayout(layout)
-
-    def initializePage(self):
-        """Hide Cancel button on final page - user can use window close if needed."""
-        wizard = self.wizard()
-        if wizard:
-            wizard.button(QWizard.WizardButton.CancelButton).setVisible(False)
 
     def nextId(self) -> int:
         """No next page."""
