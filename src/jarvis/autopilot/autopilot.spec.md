@@ -12,6 +12,7 @@ Off by default (`autopilot_enabled`) and Windows only. The model that decides is
 | File | Responsibility |
 |---|---|
 | `session.py` | `AutopilotService`: starting, ending, changing level, answering a request, watching the screen and giving the next step |
+| `diagnostics.py`, `trace.py` | Private session files, their timeline and the evidence each request can record |
 | `live.py` | A spoken request, its changing words, early look, progress and cancellation |
 | `loop.py` | `ControlLoop`: look, decide, act, look again; questions, pauses and the end of a request |
 | `control.py` | How safe an action is, and doing it (`Executor`); everything it needs from Windows (`Hands`) |
@@ -82,7 +83,7 @@ Model and effort defaults come from the original `evals/test_autopilot_control.p
 - With fewer than five named controls, or when the model asks (`look`), the window is captured, read by offline Windows OCR, and its text lines join the targets. The picture goes to the chat model only if that model takes images. `screen_awareness_enabled` off means no captures at all. Password fields are blacked out of every capture; when the control tree could not be read whole, so that one might be missed, there is no capture.
 - An application in `autopilot_excluded_apps` is never read, even as a dialog of another application. Every covering window is masked, including untitled, owned and unidentified windows. Only the intended window has a known map of password fields. Check the window, bounds, covering regions and complete protection map again after capture. Discard the image on any mismatch or uncertainty, before OCR or encoding. Refuse elevated windows and unknown elevation even when Jarvis itself runs as administrator.
 - A **glance** includes the window, its rectangle, control positions, states and availability, and the same bounded static texts. This detects progress such as a loading message changing even without pictures. Guide adds a small grey picture for a window that lists little. It glances only while marks are shown or a next step is expected, at most once a second and for at most half the time. Control also requests a small grey picture while checking the result, subject to the same capture restrictions.
-- Everything stays in memory for the step that needed it. Logs hold counts, kinds and error types, never names, text, titles or requests.
+- The screen stays in memory for the step that needs it. Ordinary logs hold counts, kinds and error types. The private session file below is the sole exception for names, window titles, requests and replies.
 
 ## Deciding
 
@@ -146,6 +147,16 @@ With a brain on this PC nothing leaves it. With any other, the redacted controls
 
 Every screen-derived turn, including an approval result or announcement, carries the private source `autopilot`. It stays out of console output, the diary, later model contexts and the speech intent judge, including delayed playback. The desktop may display the live text from memory. The chat database and phone receive only a placeholder.
 
+### Local session logs
+
+`autopilot_diagnostics` accepts `true`, `false` or `"auto"` (default). Automatic logging applies to development builds and source runs only, excluding tests. The desktop, bundled daemon and subprocess use the same build stamp from `jarvis.get_version()`. A change ends the current session. Logging does not depend on voice debug.
+
+- Each visible session has one UTF-8 JSON Lines file in `autopilot-logs` beside the configured database. Each event identifies UTC time, elapsed milliseconds, session and request. Request zero covers the session. The header records version, level, brain, model, effort and permission flags. Switching levels keeps the file.
+- Record live readings and corrections, whether addressed, final wording, timing and result of each look and checked decision, action kinds and targets, the safety tier, rule and reason, questions and their outcomes, input pauses, replies and why work ends. A failed model answer contributes shape and reason only. Exceptions give types and stack locations without messages, source or local values.
+- Keep only the application, cached root caption, counts and capture status from a look and the name and type of chosen controls. The caption is never added to model input. No pictures, OCR lines, password fields, control lists, excluded windows, audio or raw model answers. Record the length of text sent to a field. Hold Control wording in memory until the request ends so typed values can be withheld from it. Scrub secrets and truncate strings, keeping only hosts from URLs. These files never feed Logs, reports, history, memory or model input.
+- A bounded queue hands writing to a worker. Each line is readable immediately. Stop queues the final record and the worker drains and closes without holding up Stop. A write failure or queue overflow disables logging for that session and issues one debug notice without content. Each logged session removes logs older than 14 days, then the oldest first to keep at most 50 MB including its own file. Deletion only targets session filenames in this folder.
+- Settings opens the folder and offers confirmed deletion. `python -m jarvis.autopilot.diagnostics` shows the latest timeline and skips an incomplete final line.
+
 ## Live speech
 
 The microphone callback pins every block to the visible session and level at capture. The first block after a change starts with fresh detector and utterance state. Old queued audio cannot enter a new session or cross back into ordinary listening. In Guide and Control you can give instructions without the wake word, even during a decision, an action or speech. Anyone within earshot can give routine instructions when speaker verification is off. Starting Control, including changing level from Guide, still requires the name or recognised owner speech. Only a finished answer from the authorised speaker, recorded after the question and addressed by name or inside the real follow-up window, can approve. A bare configured stop always works.
@@ -154,7 +165,7 @@ The microphone callback pins every block to the visible session and level at cap
 - The listener sends redacted words agreed by two local passes to the session planner, without the intent judge. The planner decides whether the first instruction is complete. An unfinished, ambiguous or paused instruction waits. Only a Guide mark or one routine Control action can start on a partial reading. The normal central judgement refuses every other tier on that path, without creating a question. The finished reading gets its own decision and judgement.
 - One decision runs while further words replace the queued reading of that utterance. Changed words invalidate the decision. A new instruction supersedes an older one and can refer to the preceding spoken request and recent steps. Only the current instruction names a launch. Completed actions travel with the utterance and cannot be replayed by the final reading, even after a control changes state or listing id. A verified result or an identical Guide step can be said when the words are final. Record completed patterns, input and launches at dispatch return, before cancellation can discard a tool result. An uncertain outcome ends the entire instruction and is reported once even if the words have changed.
 - A visible session alone gives no access to ordinary fast commands or other models. Authorised side questions go on to the ordinary reply once. The live request takes the query lock for at most ten seconds of waiting. Mouse or keyboard takeover pauses a step for up to a minute. Each stage lasting about two seconds shows what is taking time. Only one spoken progress line is allowed per instruction across stages, revised words and ordinary reply waits. It requires a quiet microphone and idle playback, goes into no history and is withdrawn on Stop or answer. An unavailable model or failed look says why, but never while the user is still speaking: a reading that fails waits, and the finished sentence is tried afresh. The same failure is said once and then only shown in the overlay, until a request is answered or the user addresses Jarvis by name.
-- The overlay displays the latest redacted words over the private pipe. They stay out of logs, the ambient buffer and history on disk. With a permitted remote brain, live requests go to that brain under the same sharing rules as finished requests. The microphone audio stays local. See [Listening](../listening/listening.spec.md) and `evals/measure_autopilot_live.py`.
+- The overlay displays the latest redacted words over the private pipe. They stay out of ordinary logs, the ambient buffer and history on disk. Only the private session file can hold those words. With a permitted remote brain, live requests go to that brain under the same sharing rules as finished requests. The microphone audio stays local. See [Listening](../listening/listening.spec.md) and `evals/measure_autopilot_live.py`.
 
 ## Settings
 
@@ -163,6 +174,7 @@ The microphone callback pins every block to the visible session and level at cap
 | `autopilot_enabled` | `false` | read when Jarvis starts |
 | `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | read when Jarvis starts |
 | `autopilot_excluded_apps`, `autopilot_idle_minutes`, `autopilot_max_steps` | empty, 5, 25 | read when Jarvis starts |
+| `autopilot_diagnostics` | `"auto"` | live, changing it ends a running session |
 | `autopilot_brain` | `follow` | |
 | `autopilot_local_model` | empty | the chat model |
 | `autopilot_codex_model`, `autopilot_codex_effort`, `autopilot_codex_fast` | `gpt-6.1-terra`, `low`, `false` | |

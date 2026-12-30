@@ -56,6 +56,19 @@ def tier(args, tool='localFiles'):
     return evaluate_safety(tool, args, Cfg(), tool=BUILTIN_TOOLS[tool], language='en').tier
 
 
+@pytest.mark.parametrize("operation", ["read", "copy", "move", "rename"])
+def test_autopilot_session_contents_cannot_reach_a_model(home, operation, monkeypatch):
+    monkeypatch.setattr(Cfg, "db_path", str(home / "custom.db"), raising=False)
+    logs = home / "autopilot-logs"
+    logs.mkdir()
+    file = logs / "session-20261001T120000-abcdef123456.jsonl"
+    file.write_text("private details")
+    args = dict(operation=operation, path=str(file), destination="Downloads", new_name="copy.txt")
+    result = run(args)
+    assert not result.success and "private details" not in (result.reply_text or "")
+    assert file.exists() and not (home / "Downloads" / "copy.txt").exists()
+
+
 # --- 1. list escapes the home boundary through its glob ---------------------------------------
 
 def test_list_glob_cannot_reach_outside_the_home_folder(home, tmp_path):

@@ -691,6 +691,9 @@ def _run_tool(db, cfg, tool_name, tool_args, system_prompt, original_prompt, red
         language=language,
     )
 
+    if name == "autopilotAction":
+        from ..autopilot.trace import central
+        central(safety_req)
     check_cancelled()
     if safety_req.tier == SafetyTier.DENY:
         debug_log(f"Tool '{name}' denied by safety policy", "safety")

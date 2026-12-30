@@ -402,10 +402,19 @@ The [Autopilot evaluation](AUTOPILOT_ROADMAP.md) reports results for Terra at lo
 | `autopilot_hotkey`, `autopilot_hotkey_level` | empty, `guide` | A key such as `ctrl+alt+g`, and whether it starts `guide` or `control` |
 | `autopilot_idle_minutes` | `5` | Ends it after this long without a request or a new step |
 | `autopilot_max_steps` | `25` | Looks and decisions per request |
+| `autopilot_diagnostics` | `"auto"` | Keep Autopilot Logs. On for development builds and source runs, off for stable releases and tests. `true` or `false` overrides the default. Changing it ends the session |
 
 Control pauses when you move the mouse or press a key. It looks again after the pause. Control uses ordinary menus, links and named controls without asking. It can also open an app or site you name. It asks before sending, buying, deleting, opening something you did not name, pressing a key that might submit something or clicking an unidentified target. Control marks a proposed click before asking. Each approval covers one action. Answer a voice question by voice and a desktop chat question in desktop chat. Use the PC for a confirmation dialog. If the target, focus or dialog changes, Jarvis looks again. An unrelated message or a ticking clock can update without cancelling an approval. A click Jarvis cannot identify also needs a matching picture around the point. It refuses password fields, administrator windows and Jarvis's own windows. It will not type, press keys, drag or right-click in a terminal or script console.
 
-With a local model everything stays on your PC. With another, the window in front goes to that provider while Autopilot is on. Screen details stay out of the log, diary and saved chats. The desktop can show the live reply while it is still in memory. A phone or a reopened chat shows a private placeholder. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name, and Control needs the name on each spoken instruction and approval, even during a follow-up. Anyone can say "stop".
+With a local model everything stays on your PC. With another, the window in front goes to that provider while Autopilot is on. Screen details stay out of the normal Logs window, diary and saved chats. The desktop can show the live reply while it is still in memory. A phone or a reopened chat shows a private placeholder. With **Screen Awareness** off it works from the window's own list of controls and takes no pictures. Unless you have enrolled your voice, anyone in the room can ask Guide things without saying Jarvis's name, and Control needs the name on each spoken instruction and approval, even during a follow-up. Anyone can say "stop".
+
+#### Autopilot logs
+
+To find out why Jarvis asked for permission or stopped, go to **Settings → Computer control → Autopilot → Open folder**. Each logged session has one `.jsonl` file in `autopilot-logs` beside the Jarvis database. From a source checkout, `python -m jarvis.autopilot.diagnostics` prints the latest timeline.
+
+**Keep Autopilot Logs** saves requests, including unfinished speech, app and window titles, chosen control names, decisions, safety checks, answers, timings and replies. These can contain personal details even after redaction. These files stay on this PC and are never included in issue reports or sent to a model. Jarvis omits screenshots, OCR text, password fields and excluded windows. It keeps only the host of a link and the length of text it types into a field.
+
+When logging starts, Jarvis removes logs older than 14 days. It keeps up to 50 MB, removing the oldest first. Switching logging off leaves existing files in place. End Autopilot and choose **Delete logs** to remove them after confirmation.
 
 ### Gesture snapping
 

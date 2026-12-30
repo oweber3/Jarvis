@@ -145,7 +145,7 @@ LIVE_ASSISTANT_KEYS = frozenset({
     "api_enabled", "api_base_url", "api_display_name", "api_model", "api_reasoning_effort",
     "autopilot_brain", "autopilot_local_model", "autopilot_codex_model", "autopilot_codex_effort",
     "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort", "autopilot_share_with_cloud",
-    "autopilot_input_enabled", "autopilot_resume_ms",
+    "autopilot_input_enabled", "autopilot_resume_ms", "autopilot_diagnostics",
 })
 
 
@@ -541,6 +541,7 @@ class Settings:
     autopilot_share_with_cloud: bool = False
     autopilot_input_enabled: bool = False
     autopilot_resume_ms: int = 1500
+    autopilot_diagnostics: bool | str = "auto"
     # Gesture snapping (see src/jarvis/gestures/gestures.spec.md, Gesture snapping): offers gestureControl, which
     # turns the webcam on only when asked. Gestures are counted raised fingers; the finger thresholds are curl
     # ratios (wrist-to-tip over wrist-to-middle-joint distance): up above finger_up, down below finger_down.
@@ -730,6 +731,8 @@ def _autopilot_model_settings(merged: Dict[str, Any], defaults: Dict[str, Any]) 
         "autopilot_claude_model": _text(merged.get("autopilot_claude_model"), defaults["autopilot_claude_model"]),
         "autopilot_claude_effort": choice("autopilot_claude_effort", efforts),
         "autopilot_share_with_cloud": merged.get("autopilot_share_with_cloud") is True,
+        "autopilot_diagnostics": (merged["autopilot_diagnostics"]
+                                  if type(merged.get("autopilot_diagnostics")) is bool else "auto"),
         "autopilot_input_enabled": merged.get("autopilot_input_enabled") is True,
         "autopilot_resume_ms": _within(merged.get("autopilot_resume_ms"), 1500, 300, 10000, int),
     }
@@ -1334,6 +1337,7 @@ def get_default_config() -> Dict[str, Any]:
         "autopilot_share_with_cloud": False,
         # Control may use the real mouse and keyboard where a control offers no other way
         "autopilot_input_enabled": False,
+        "autopilot_diagnostics": "auto",
         "autopilot_resume_ms": 1500,  # Control goes on this long after the user's last input
         "gesture_snap_enabled": False,
         "gesture_snap_camera": 0,

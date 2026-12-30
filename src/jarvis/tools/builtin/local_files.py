@@ -69,6 +69,16 @@ DELETE_OFF = ("File deletion is turned off, so no file was deleted. It can be tu
               "Privacy, Screen and files, Allow File Deletion.")
 
 
+def _private_log(path: Path, cfg: Any) -> bool:
+    """A diagnostic file must never become tool output, even through a copy."""
+    from ...autopilot.diagnostics import folder
+    db_path = getattr(cfg, "db_path", None)
+    if not db_path or db_path == ":memory:" or is_network_or_device_path(db_path):
+        return False
+    logs = folder(db_path).resolve()
+    return path == logs or logs in path.parents or path in logs.parents and logs.exists()
+
+
 def _delete_allowed(cfg: Any) -> bool:
     """Deleting needs ``file_delete_enabled`` to be exactly true; anything else keeps it off."""
     return getattr(cfg, 'file_delete_enabled', False) is True
@@ -301,6 +311,8 @@ class LocalFilesTool(Tool):
             except (OSError, ValueError):
                 # Refused by run before anything changes; the target still lets the central policy look.
                 return request(action=f'{operation} file', target=str(args.get('path') or ''), mutates=True)
+            if _private_log(source, cfg):
+                return request(SafetyTier.DENY, reason="Autopilot logs are private.")
             changed = [final] if operation == 'copy' else [source, final]
             important = any(is_system_or_important_location(str(path)) for path in changed)
             target = str(final if operation == 'copy' else source)
@@ -334,6 +346,8 @@ class LocalFilesTool(Tool):
                 return request(SafetyTier.CONFIRM_VOICE, "overwrite file", str(target_path), mutates=True,
                                consequence="The existing file will be overwritten with new content.")
             return request(action="write file", target=str(target_path), mutates=True)
+        if operation == "read" and not refused and _private_log(target_path, cfg):
+            return request(SafetyTier.DENY, reason="Autopilot logs are private.")
         if operation == "read" and _is_sensitive_read_location(target_path):
             return request(SafetyTier.CONFIRM_DIALOG, "read sensitive file", str(target_path),
                            consequence="This file may contain passwords, keys or saved sign-ins.")
@@ -420,6 +434,8 @@ class LocalFilesTool(Tool):
 
             # read
             if operation == "read":
+                if _private_log(target, context.cfg):
+                    raise PermissionError("Autopilot logs are private.")
                 if not target.exists() or not target.is_file():
                     return ToolExecutionResult(success=False, reply_text=f"File not found: {target}")
                 try:
@@ -518,6 +534,8 @@ class LocalFilesTool(Tool):
     def _transfer(self, operation: str, args: Dict[str, Any], context: ToolContext) -> ToolExecutionResult:
         try:
             source, final = _plan(operation, args)
+            if _private_log(source, context.cfg):
+                raise PermissionError("Autopilot logs are private.")
             kind = 'folder' if source.is_dir() else 'file'
             same_drive = _same_drive(source, final.parent)
             if operation == 'copy' or not same_drive:

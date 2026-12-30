@@ -7,13 +7,14 @@ keyboard when ``autopilot_input_enabled`` allows. ``Hands`` is everything this n
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
 from .observer import Observation, Target, overlaps
+from .trace import recheck
 
 CLICKS = {"click": ("left", 1), "double": ("left", 2), "right": ("right", 1)}
 APP, SITE, WAIT = "app", "site", "wait"
@@ -87,6 +88,7 @@ class Judgement:
     destination: Any = None
     proposed: Optional[Act] = None
     contextual: bool = False     # a general acceptance depends on what the dialog offers
+    rule: str = field(default="", compare=False)  # diagnostics only, never part of an approval
 
 
 class Hands:
@@ -333,7 +335,8 @@ class Executor:
                 return refused
             ends = [self._activation(act, observation, h, "drag", where) for h in (hit, destination)]
             judgement = Judgement(DIALOG if any(j.tier == DIALOG for j in ends) else CONFIRM,
-                                  f'drag "{_clip(hit.chain[0].name)}" onto "{_clip(destination.chain[0].name)}"{where}')
+                                  f'drag "{_clip(hit.chain[0].name)}" onto "{_clip(destination.chain[0].name)}"{where}',
+                                  rule="drag")
         else:
             judgement = Judgement(SAFE)
         return replace(judgement, hit=hit, destination=destination, proposed=act)
@@ -357,19 +360,19 @@ class Executor:
                 if risk == effect:
                     return Judgement(tier, f'{verb} "{_clip(receiver.name or name)}"{where}'
                                      + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""),
-                                     contextual=generic)
+                                     contextual=generic, rule="dialog_consequence" if generic else "control_effect")
         program = _runs_program(names)
         if program:
-            return Judgement(CONFIRM, f'{verb} "{_clip(program)}"{where}')
+            return Judgement(CONFIRM, f'{verb} "{_clip(program)}"{where}', rule="program_launch")
         # The edit itself can lack a label. Its focusing click may still press an unnamed parent.
         if act.kind == "type" and (not act.point or all(e.name.strip() for e in _receivers(hit)[1:])):
             return Judgement(SAFE)
         if act.kind == "key" and _search_field(hit):
             return Judgement(SAFE)
         if unidentified(hit):
-            return Judgement(CONFIRM, f"{verb} something I cannot identify{where}")
+            return Judgement(CONFIRM, f"{verb} something I cannot identify{where}", rule="unidentified_control")
         if act.kind == "double":
-            return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}')
+            return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}', rule="double_click")
         return Judgement(SAFE)
 
     def _judge_key(self, act: Act, observation: Observation, hit: Any, where: str) -> Judgement:
@@ -388,11 +391,11 @@ class Executor:
             if risk.tier != SAFE:
                 return risk
             if "enter" in keys and _stem(hit.process) in _SYSTEM_SEARCH:
-                return Judgement(CONFIRM, verb + where)
+                return Judgement(CONFIRM, verb + where, rule="search_can_launch")
             if plain == {"space"} or plain == {"enter"} and (
                     focus.kind in _BUTTONS or _native_document(hit) or _search_field(hit)):
                 return Judgement(SAFE)
-            return Judgement(CONFIRM, verb + where)
+            return Judgement(CONFIRM, verb + where, rule="key_can_submit")
         single = next(iter(plain)) if len(plain) == 1 else ""
         routine = (single in _PLAIN_KEYS
                    or len(single) == 1 and _field(hit) is not None
@@ -402,7 +405,7 @@ class Executor:
         if routine and not input_control.is_destructive(chord):
             return Judgement(SAFE)
         risk = self._activation(act, observation, hit, verb + " on", where)
-        return risk if risk.tier != SAFE else Judgement(CONFIRM, verb + where)
+        return risk if risk.tier != SAFE else Judgement(CONFIRM, verb + where, rule="uncertain_chord")
 
     # -- acting ---------------------------------------------------------------------------------------------------
 
@@ -414,7 +417,7 @@ class Executor:
     def perform(self, act: Act, observation: Observation, judged: Judgement, stop: Any) -> str:
         """Check the immutable judgement again, including at every physical dispatch boundary."""
         def verify():
-            if judged.tier == DENY or self._judge_now(act, observation) != judged:
+            if judged.tier == DENY or recheck(stop, self._judge_now(act, observation)) != judged:
                 raise Changed()
 
         _check(stop)

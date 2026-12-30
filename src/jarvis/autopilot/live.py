@@ -9,6 +9,7 @@ from ..llm.errors import RequestCancelled
 from ..reply.cancellation import Progress
 from ..utils.redact import redact
 from .session import AnyCancel, NO_MODEL
+from .trace import Trace
 
 
 def words(text):
@@ -21,6 +22,7 @@ class Speech:
     def __init__(self, service, session, valid):
         self.service, self.session, self.valid = service, session, valid
         self.number = session.utterances
+        self.trace = Trace(session.log)
         self.level = session.level
         self.cancel = threading.Event()
         self.progress = Progress()
@@ -53,8 +55,8 @@ class Speech:
                 return
             session.brain.prepare(service._planner.system(self.level))
             started = service._clock()
-            seen = service._observer.look(capture=False, read_text=not session.loop or not session.brain.sees_images,
-                                          cancel=self)
+            seen = self.trace.look(service._observer, capture=False, cancel=self,
+                                   read_text=not session.loop or not session.brain.sees_images)
             if not self.is_set() and not self.steps:
                 self._first = started, seen
         except RequestCancelled:
@@ -81,6 +83,7 @@ class Speech:
             if not self.service.claim_speech(self):
                 self.cancel.set()
                 return
+            self.trace.request(text, final=final, addressed=self.addressed, control=bool(self.session.loop))
             self._finished = final
             deciding = words(self._deciding)
             if deciding and current[:len(deciding)] != deciding:
@@ -113,6 +116,9 @@ class Speech:
                         if task and task.voice is self and service._is_current(self.session, task):
                             task.partial = False
                             self.progress.stop()
+                            self.trace.event("reply", say=self.shown[1])
+                            if not task.following:
+                                self.trace.finish("verified partial step")
                             service._deliver_text(self.shown[1])
                     continue
                 with query_lock(timeout=10), request_scope("voice", text):
@@ -127,11 +133,16 @@ class Speech:
             except RequestCancelled:
                 continue
             except TimeoutError:
+                if final:
+                    self.trace.finish("query lock timeout")
                 self.failed = True
                 if final and not signal.is_set():
                     self.progress.stop()
                     service.answer_speech(self, "Another request is still running. Please try again in a moment.")
             except Exception as exc:
+                self.trace.exception(exc)
+                if final:
+                    self.trace.finish("speech failed")
                 debug_log(f"speech step failed ({type(exc).__name__})", "autopilot")
                 self.failed = True
                 if final and not signal.is_set():
@@ -141,4 +152,6 @@ class Speech:
                 if self.uncertain and not self.is_set():
                     from ..tools.types import OUTCOME_UNKNOWN_REPLY
                     self.progress.stop()
+                    self.trace.event("reply", say=OUTCOME_UNKNOWN_REPLY)
+                    self.trace.finish("unknown outcome")
                     service._deliver_text(OUTCOME_UNKNOWN_REPLY)

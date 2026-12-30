@@ -42,6 +42,8 @@ Appearance applies immediately. Keep a footer in the available work area, outsid
 
 Under Autopilot's Model Used, check the saved selection, provider permission, screen sharing and Custom API configuration, including the address-bound key. Whoever answers me follows the saved reply mode even while the user inspects another provider. Check Codex and Claude sign-in off the GUI thread. Allow a recheck without opening a session or sending a model request. Distinguish a configured connection from a tested one. Where possible, offer one click to switch Autopilot to the permitted reply provider or local model. Never change permissions or the reply mode for this.
 
+Under Computer control, **Keep Autopilot Logs** shows the effective `autopilot_diagnostics` value. The switch saves an explicit boolean immediately. Reset restores the build default. Explain what is recorded, that it stays on this PC, that changing the switch ends the session, and the 14-day and 50 MB limits. **Open folder** and **Delete logs** remain available with Autopilot off. Deletion asks first with No selected, touches only Autopilot session files and reports failures in place.
+
 Reset to defaults requires confirmation. It resets the displayed configuration and clears MCP servers, retaining unknown and platform-hidden settings, connected accounts, stored credentials, files and history.
 
 ## Special controls
