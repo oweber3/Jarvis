@@ -52,6 +52,7 @@ class OpenWindow:
     title: str = field(default="", repr=False)
     state: str = ""
     monitor: str = ""
+    dialog: int = 0         # the dialog that holds it up, or -1 for one Control may not touch
     display: str = ""       # the number of its monitor, as the model may use it
 
 
@@ -69,6 +70,7 @@ class Observation:
 
     title: str = field(default="", repr=False, compare=False)  # local diagnostics only
     windows: tuple[OpenWindow, ...] = ()
+    unreadable: str = ""     # why nothing in front can be read; only ``windows`` can then be used
 
     def target(self, ident: str) -> Optional[Target]:
         return next((t for t in self.targets if t.id == ident), None)

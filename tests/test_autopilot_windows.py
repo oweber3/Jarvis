@@ -317,3 +317,72 @@ def test_two_windows_of_one_application_are_told_apart_by_display(desktop):
     d.rig.service.instruct("bring Chrome forward")
     rows = [line for line in d.prompts[0].splitlines() if "Google Chrome |" in line]
     assert len(rows) == 2 and [row.split(" | ")[3] for row in rows] == ["1", "2"]
+
+
+@pytest.mark.parametrize("front", ["none", "excluded", "minimised"])
+def test_another_window_is_reached_when_the_one_in_front_cannot_be_read(desktop, front):
+    from jarvis.autopilot.observer import Observer
+
+    d, look = desktop, desktop.rig.screen.look
+    if front == "excluded":
+        d.rig.cfg.autopilot_excluded_apps = ["editor"]
+    at = None if front == "none" else dict(hwnd=7, application="Editor", process="editor")
+    blind = Observer(d.rig.cfg, SimpleNamespace(front=lambda: at, bounds=lambda hwnd: None))
+    d.rig.screen.look = lambda **k: (look if d.rig.screen.hwnd == 8 else blind.look)(**k)
+    glance = d.rig.screen.glance
+    d.rig.screen.glance = lambda **k: glance(**k) if d.rig.screen.hwnd == 8 else None
+    d.answers.append({"a": "window", "t": "w1", "op": "switch"})  # the match leads when nothing is in front
+    d.rig.service.instruct("switch to Chrome")
+    wait(lambda: d.rig.said)
+    assert d.actions == [("switch", 8)] and d.rig.said == ["Finished."] and not d.rig.opened
+    if front == "excluded":
+        assert "Editor" not in d.prompts[0]
+
+
+@pytest.mark.parametrize("item", [{"a": "key", "k": "enter"}, {"a": "type", "text": "hello"}])
+def test_nothing_is_pressed_or_typed_into_a_window_that_cannot_be_read(desktop, item):
+    from jarvis.autopilot.observer import CannotLook
+
+    d = desktop
+    d.rig.cfg.autopilot_input_enabled = True
+
+    def look(**_):
+        raise CannotLook("The window is minimised.")
+    d.rig.screen.look = look
+    d.answers += [item] * 2
+    d.rig.service.instruct("press enter")
+    assert not d.rig.hands.done and not d.actions
+
+
+def test_asking_to_look_at_an_unreadable_window_ends_with_the_reason(desktop):
+    from jarvis.autopilot.observer import CannotLook
+
+    d = desktop
+
+    def look(**_):
+        raise CannotLook("The window is minimised.")
+    d.rig.screen.look = look
+    d.answers += [{"kind": "look"}] * 9
+    try:
+        words = d.rig.service.instruct("what does it say?")
+    except CannotLook as exc:
+        words = str(exc)
+    assert "minimised" in words and len(d.prompts) == 1
+
+
+@pytest.mark.parametrize("dialog,process,reached", [(80, "chrome", True), (999, "chrome", False), (5, "vault", False)])
+@pytest.mark.parametrize("answer", [{"a": "app", "name": "Chrome"}, {"a": "window", "t": "w2", "op": "switch"},
+                                    {"a": "window", "t": "w2", "op": "left"}])
+def test_an_application_showing_a_dialog_is_reached_and_never_launched_again(desktop, monkeypatch, dialog, process,
+                                                                             reached, answer):
+    d = desktop
+    d.rig.cfg.autopilot_excluded_apps = ["vault"]
+    pid_of, facts = ui._window_pid_of, ui.window_facts
+    monkeypatch.setattr(ui, "_window_pid_of", lambda h: dialog if h == 18 else pid_of(h))
+    monkeypatch.setattr(ui, "window_facts", lambda h: dict(facts(8), process=process) if h == 18 else facts(h))
+    monkeypatch.setattr(ui, "resolve_hwnd", lambda h: 18 if int(h) == 8 else int(h))
+    d.answers.append(answer)
+    d.rig.service.instruct("switch to Chrome")
+    wait(lambda: len(d.prompts) > 1)
+    assert "showing a dialog" in d.prompts[0] and not d.rig.opened
+    assert d.actions == ([("switch", 18)] if reached and answer.get("op") != "left" else [])

@@ -154,9 +154,9 @@ def _same_focus(before: Any, after: Any, previous: Act) -> bool:
                                  (new.kind, new.name, new.rect, new.state)))
 
 
-def _verified(step: Step, before: Glance, after: Optional[Glance]) -> bool:
+def _verified(step: Step, before: Optional[Glance], after: Optional[Glance]) -> bool:
     """Finish locally only for a single visible state change on the intended control."""
-    if after is None or not before.same_place(after) or before.texts != after.texts or len(step.actions) != 1:
+    if before is None or after is None or not before.same_place(after) or before.texts != after.texts or len(step.actions) != 1:
         return False
     act = step.actions[0]
     target = act.target
@@ -335,10 +335,16 @@ class ControlLoop:
             if first and first[0] > self._user_at:
                 looked, seen = first
             else:
-                seen = task.trace.look(self._observer, capture=work.capture, read_text=not sees, cancel=signal)
+                try:
+                    seen = task.trace.look(self._observer, capture=work.capture, read_text=not sees, cancel=signal)
+                except CannotLook as exc:
+                    # Another window can still be brought forward, and it may be all the user wants.
+                    seen = Observation(0, "", (0, 0, 0, 0), (), unreadable=str(exc))
             check()
             windows = self._executor.hands.windows(self._service.cfg, seen.hwnd,
                                                     task.instruction if task.own_words else "")
+            if seen.unreadable and not windows:
+                raise CannotLook(seen.unreadable)
             seen = replace(seen, windows=windows)
             check()
             self._service._phase(session, "thinking")
@@ -360,6 +366,8 @@ class ControlLoop:
                         step = replace(step, actions=(*step.actions[:-1], switch))
             if step is None or step.kind != "look":
                 return step, seen, looked
+            if seen.unreadable:
+                raise CannotLook(seen.unreadable)
             if seen.captured or not self._observer.captures_allowed:
                 return None, seen, looked
             work.capture = True
@@ -374,7 +382,7 @@ class ControlLoop:
                 work.history.append(f"Jarvis said (context only, never approval): {step.say}")
             return step.say or LOST
         before = self._observer.glance(picture=True, cancel=signal)
-        if before is None or before.hwnd != seen.hwnd or before.rect != seen.rect:
+        if not seen.unreadable and (before is None or before.hwnd != seen.hwnd or before.rect != seen.rect):
             task.trace.event("outcome", outcome="changed", reason="window changed")
             work.history.append("the window changed before anything was done")
             return self._stuck(work)
@@ -475,7 +483,7 @@ class ControlLoop:
         work.idle += 1
         return NO_PROGRESS if work.idle >= MAX_IDLE else None
 
-    def _settle(self, before: Glance, signal: Any, check: Callable[[], None], kind: str
+    def _settle(self, before: Optional[Glance], signal: Any, check: Callable[[], None], kind: str
                 ) -> Tuple[bool, Optional[Glance]]:
         """Report progress and the settled screen. An animation at the deadline proves no outcome."""
         first_change = _WINDOW_SEC if kind in (APP, SITE) else _FIRST_CHANGE_SEC

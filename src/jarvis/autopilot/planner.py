@@ -151,9 +151,10 @@ def describe(observation: Observation) -> str:
         windows.append("Open windows (id | app | state | display | matching title):")
         for w in observation.windows:
             front = " (front)" if w.hwnd == observation.hwnd else ""
-            windows.append(f"{w.id}{front} | {redact(w.application, MAX_NAME_CHARS)} | {w.state} | {w.display or '?'}"
+            windows.append(f"{w.id}{front} | {redact(w.application, MAX_NAME_CHARS)} | {w.state}{', showing a dialog' if w.dialog else ''} | {w.display or '?'}"
                            + (f" | {redact(w.title, 120)}" if w.title else ""))
-    parts = [f"Application: {observation.application or 'unknown'}", *windows,
+    parts = windows if observation.unreadable else [
+             f"Application: {observation.application or 'unknown'}", *windows,
              "Targets (id | centre x,y from top left as % of window | type | name | state):",
              *lines]
     content = scrub_secrets("\n".join(" ".join(part.split()) for part in parts))
@@ -237,6 +238,8 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
         value = item.get(key)
         return value if isinstance(value, str) else ""
 
+    if observation.unreadable and kind not in (APP, SITE, WINDOW):
+        return None
     if kind == WAIT:
         return Act(WAIT)
     if kind == WINDOW:
@@ -396,7 +399,11 @@ class Planner:
             # What was done names controls, whose names come from the screen.
             parts.append(f"Done so far, oldest first:\n{FENCE_BEGIN}\n"
                          + neutralised(redact("\n".join(f"- {h}" for h in history))) + f"\n{FENCE_END}")
-        if observation.captured or not can_look:
+        if observation.unreadable:
+            parts.append(f"The window in front cannot be used: {observation.unreadable} You can only switch to or "
+                         "arrange an open window, or open an app or site. If the request needs the window in front, say "
+                         "why you cannot do it.")
+        if observation.captured or observation.unreadable or not can_look:
             parts.append("Do not answer \"look\": there is no more to see than this.")
         parts.append(f"Language code for \"say\": {language}.")
         parts.append(f"The user's request: {instruction}")

@@ -24,7 +24,22 @@ def _words(value):
 
 
 def _allowed(cfg, own, hwnd, pid, process):
-    """Check before reading a caption, and again before using the window."""
+    """Check before reading a caption, and again before using the window. ``dialog`` is what holds it up."""
+    facts = _permitted(cfg, own, hwnd, pid, process)
+    if not facts:
+        return None
+    try:
+        popup = ui.resolve_hwnd(str(hwnd))
+        if popup == hwnd:
+            return {**facts, "dialog": 0}
+        its = ui._window_pid_of(popup)
+        safe = its and _permitted(cfg, own, popup, its, ui.window_facts(popup)["process"])
+        return {**facts, "dialog": popup if safe else -1}
+    except Exception:  # A window can disappear during any lookup.
+        return None
+
+
+def _permitted(cfg, own, hwnd, pid, process):
     excluded = {_app_key(n) for n in getattr(cfg, "autopilot_excluded_apps", ()) or ()}
     if not pid or pid in own or not process or _app_key(process) in SECURITY | excluded:
         return None
@@ -36,7 +51,7 @@ def _allowed(cfg, own, hwnd, pid, process):
             return None
         facts = ui.window_facts(hwnd)
         if (_app_key(facts["application"]) in excluded or _app_key(facts["process"]) != _app_key(process)
-                or ui.resolve_hwnd(str(hwnd)) != hwnd or ui._window_pid_of(hwnd) != pid):
+                or ui._window_pid_of(hwnd) != pid):
             return None
         return facts
     except Exception:  # A window can disappear during any lookup.
@@ -62,7 +77,8 @@ def _read(cfg, front, words):
         info = facts[w.hwnd]
         title = redact(w.title, 120) if wanted and wanted & _words(w.title) else ""
         rows.append(OpenWindow("", w.hwnd, w.pid, w.process, info["application"] or w.process, title,
-                               info["state"], info["monitor"], displays.display_number(info["monitor"], monitors)))
+                               info["state"], info["monitor"], info["dialog"],
+                               displays.display_number(info["monitor"], monitors)))
     # Keep the front and matching windows even on a crowded desktop. Preserve Z order within each group.
     rows.sort(key=lambda w: (w.hwnd != front, not bool(w.title), not bool(_words(w.application) & wanted)))
     return tuple(replace(w, id=f"w{i}") for i, w in enumerate(rows[:MAX_WINDOWS], 1))
@@ -148,8 +164,11 @@ def perform(act, cfg, stop):
             raise CannotAct("I cannot identify that display. Please specify a connected screen.") from None
         info = _allowed(cfg, ui._own_pids(), w.hwnd, w.pid, w.process)
         if (not info or info["monitor"] != w.monitor or info["state"] != w.state
-                or (info["application"] or w.process) != w.application):
+                or info["dialog"] != w.dialog or (info["application"] or w.process) != w.application):
             raise Changed()
+        if w.dialog and (w.dialog < 0 or act.text != "switch"):
+            raise CannotAct("That window is waiting for an answer to a dialog"
+                            + (" that I may not use. Please answer it yourself." if w.dialog < 0 else "."))
         number = displays.display_number(monitor.device, monitors) if monitor else ""
         if act.text == "move" and monitor == current:
             return f"already on display {number}, nothing left to move"
@@ -157,7 +176,7 @@ def perform(act, cfg, stop):
             if monitor:
                 wm.place_window(w.hwnd, *_placement(act, monitor), deadline=deadline, before=before)
             elif act.text == "switch":
-                if not wm._focus_window(w.hwnd, before):
+                if not wm._focus_window(w.dialog or w.hwnd, before):
                     raise CannotAct("Windows did not let me switch to that window.")
             else:
                 before()
