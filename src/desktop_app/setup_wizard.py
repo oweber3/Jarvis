@@ -524,8 +524,13 @@ def _save_failed(page):
     return False
 
 
+SETUP_STAGES = ("Voice", "Intelligence", "Capabilities", "Ready")
+
+
 class ScrollableWizardPage(QWizardPage):
     """Keep page content at its minimum usable size inside a scroll viewport."""
+
+    setup_stage: int
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -539,22 +544,14 @@ class ScrollableWizardPage(QWizardPage):
     def setLayout(self, layout):
         has_scroll = any(isinstance(layout.itemAt(i).widget(), QScrollArea)
                          for i in range(layout.count()))
-        stage = {
-            "WhisperSetupPage": 0, "ProviderChoicePage": 1,
-            "WelcomePage": 1, "OpenAICompatiblePage": 1,
-            "OllamaInstallPage": 1, "OllamaServerPage": 1, "ModelsPage": 1,
-            "CloudModesPage": 1,
-            "DictationPage": 2, "MCPPage": 2, "SearchProvidersPage": 2,
-            "LocationPage": 2, "CompletePage": 3,
-        }[type(self).__name__]
         header = QHBoxLayout()
         if has_scroll and layout.contentsMargins().left() == 0:
             header.setContentsMargins(28, 20, 28, 0)
         header.addStretch()
-        for index, name in enumerate(("Voice", "Intelligence", "Capabilities", "Ready")):
+        for index, name in enumerate(SETUP_STAGES):
             label = QLabel(f"{index + 1:02}  {name}")
             label.setObjectName("setupStage")
-            label.setProperty("active", index == stage)
+            label.setProperty("active", index == self.setup_stage)
             header.addWidget(label)
         layout.insertLayout(0, header)
         # Pages with a dedicated scroll area already provide overflow handling.
@@ -679,6 +676,8 @@ class SetupWizard(QWizard):
 
 class WelcomePage(ScrollableWizardPage):
     """Welcome page with status overview."""
+
+    setup_stage: int = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -901,6 +900,8 @@ class ProviderChoicePage(ScrollableWizardPage):
     OpenAI-compatible jumps to a connection-config page and skips the
     Ollama-specific pages entirely."""
 
+    setup_stage: int = 1
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTitle("")
@@ -1098,6 +1099,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
     Ollama-embeddings fallback when the server can't embed. Power users can
     still type any base URL or model id by hand.
     """
+
+    setup_stage: int = 1
 
     _DEFAULT_BASE_URL = "http://localhost:1234/v1"  # LM Studio default
 
@@ -1779,6 +1782,8 @@ class OpenAICompatiblePage(ScrollableWizardPage):
 class OllamaInstallPage(ScrollableWizardPage):
     """Page for installing Ollama CLI."""
 
+    setup_stage: int = 1
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTitle("")
@@ -1920,6 +1925,8 @@ class OllamaInstallPage(ScrollableWizardPage):
 
 class OllamaServerPage(ScrollableWizardPage):
     """Page for starting Ollama server."""
+
+    setup_stage: int = 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2115,6 +2122,8 @@ class OllamaServerPage(ScrollableWizardPage):
 
 class ModelsPage(ScrollableWizardPage):
     """Page for installing required AI models — dual-category (fast + chat)."""
+
+    setup_stage: int = 1
 
     MODEL_OPTIONS = SUPPORTED_CHAT_MODELS
     _ALL_MODELS = MODEL_OPTIONS
@@ -2680,6 +2689,8 @@ class _SliderScale(QWidget):
 class WhisperSetupPage(ScrollableWizardPage):
     """Page for setting up Whisper speech recognition (all platforms)."""
 
+    setup_stage: int = 0
+
     # Multilingual models - support ~99 languages
     # File sizes from HuggingFace (Systran/faster-whisper-*), VRAM from OpenAI
     # (id, name, file_size, vram_required, description)
@@ -3205,6 +3216,8 @@ class WhisperSetupPage(ScrollableWizardPage):
 class LocationPage(ScrollableWizardPage):
     """Page for configuring location detection."""
 
+    setup_stage: int = 2
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTitle("")
@@ -3506,6 +3519,8 @@ class CloudModesPage(ScrollableWizardPage):
     installed and signed in, and how to fix it when it is not.
     """
 
+    setup_stage: int = 1
+
     MODES = {
         "claude": ("Allow Claude Mode", "Claude Code",
                    "Lets you switch Jarvis to Claude. In Claude mode, your requests, the context you "
@@ -3695,6 +3710,8 @@ class CloudModesPage(ScrollableWizardPage):
 class DictationPage(ScrollableWizardPage):
     """Page for configuring dictation (hold-to-dictate) settings."""
 
+    setup_stage: int = 2
+
     @staticmethod
     def _hotkey_options():
         from jarvis.dictation.dictation_engine import format_hotkey_display
@@ -3868,6 +3885,8 @@ class DictationPage(ScrollableWizardPage):
 
 class MCPPage(ScrollableWizardPage):
     """Page for selecting popular MCP servers to enable."""
+
+    setup_stage: int = 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -4109,6 +4128,8 @@ class SearchProvidersPage(ScrollableWizardPage):
     before they start using it.
     """
 
+    setup_stage: int = 2
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTitle("")
@@ -4265,6 +4286,8 @@ class SearchProvidersPage(ScrollableWizardPage):
 
 class CompletePage(ScrollableWizardPage):
     """Final page showing setup is complete."""
+
+    setup_stage: int = 3
 
     def __init__(self, parent=None):
         super().__init__(parent)
