@@ -62,8 +62,10 @@ class ChatBrain:
     """A model behind Jarvis's own chat backend: Ollama, an OpenAI-compatible server or the API connection."""
 
     def __init__(self, backend: Any, model: str, *, name: str = "", structured: bool = False,
-                 effort: str = "", sees_images: Optional[bool] = None):
+                 effort: str = "", sees_images: Optional[bool] = None,
+                 connect: Optional[Callable[[], Any]] = None):
         self.name = name
+        self._connect = connect  # the backend with the key saved now, for a connection that needs one
         self._backend, self._model, self._structured, self._effort = backend, model, structured, effort
         self._sees = sees_images
         self._warm_at = float("-inf")
@@ -117,6 +119,8 @@ class ChatBrain:
         return self._chat(messages, cancel, options)
 
     def _chat(self, messages: list, cancel: Any, options: dict) -> str:
+        if self._connect is not None:
+            self._backend = self._connect()
         try:
             response = self._backend.chat_cancellable(self._model, messages, cancel, timeout_sec=ANSWER_TIMEOUT_SEC,
                                                       extra_options=options, thinking=False)
@@ -653,10 +657,13 @@ def create(cfg: Any, which: str) -> Any:
         address, model = base_address(getattr(cfg, "api_base_url", "")), getattr(cfg, "api_model", "")
         if getattr(cfg, "api_enabled", False) is not True or not address or not model:
             raise BrainError("the API connection is not set up in Settings")
-        key = read_key(address)
-        if not key:
-            raise BrainError("save a key for this address in Settings under Assistant, Custom API")
-        brain = ChatBrain(OpenAICompatibleBackend(address, key), model,
+
+        def connect() -> Any:
+            key = read_key(address)
+            if not key:
+                raise BrainError("save a key for this address in Settings under Assistant, Custom API")
+            return OpenAICompatibleBackend(address, key)
+        brain = ChatBrain(connect(), model, connect=connect,
                           name=getattr(cfg, "api_display_name", "") or "API", sees_images=True,
                           effort=getattr(cfg, "api_reasoning_effort", ""))
     else:

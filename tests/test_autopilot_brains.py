@@ -68,6 +68,31 @@ def test_an_api_connection_needs_to_be_set_up_and_shared():
         brains.create(cfg(api_enabled=False, api_base_url="https://api.example.com/v1", api_model="m"), "api")
 
 
+def test_a_removed_or_replaced_api_key_counts_from_the_next_request(monkeypatch):
+    from contextlib import contextmanager
+
+    import requests
+
+    from jarvis import api_connection
+    from jarvis.llm import backend as transport
+
+    saved, sent = ["first"], []
+
+    @contextmanager
+    def post(_url, _payload, headers, *_):
+        sent.append(headers.get("Authorization"))
+        raise requests.ConnectionError()
+        yield
+    monkeypatch.setattr(api_connection, "read_key", lambda _address: saved[0])
+    monkeypatch.setattr(transport, "_post", post)
+    brain = brains.create(cfg(api_enabled=True, api_base_url="https://api.example.com/v1", api_model="m"), "api")
+    for key, said in (("first", "connect"), ("second", "connect"), ("", "key")):
+        saved[0] = key
+        with pytest.raises(BrainError, match=said):
+            brain.ask("s", "the screen", cancel=threading.Event())
+    assert sent == ["Bearer first", "Bearer second"], "nothing goes out without a saved key"
+
+
 # -- a chat server ---------------------------------------------------------------------------------------------
 
 class Backend:
