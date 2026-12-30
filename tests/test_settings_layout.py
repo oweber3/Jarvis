@@ -182,3 +182,334 @@ def test_numbers_show_as_many_decimals_as_their_step(window_with, monkeypatch):
     assert win._widgets["llm_chat_timeout_sec"].text() == "45 s"
     assert win._widgets["voice_wake_wait_seconds"].text() == "4.5 s"
     assert win._widgets["gesture_snap_speed_response"].text() == "0.005"
+
+
+def _make_settings_with_orb(qapp, tmp_path, monkeypatch, appearance="light"):
+    from types import SimpleNamespace
+    from desktop_app import face_widget, themes
+    from desktop_app.settings_window import SettingsWindow
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"_config_version": 6, "appearance": appearance}), encoding="utf-8")
+    monkeypatch.setattr("desktop_app.settings_window.default_config_path", lambda: cfg)
+    monkeypatch.setenv("JARVIS_CONFIG_PATH", str(cfg))
+    monkeypatch.setattr(face_widget, "_get_jarvis_state_file", lambda: str(tmp_path / "jarvis_state"))
+    monkeypatch.setattr(face_widget, "_jarvis_state_instance", None)
+    themes.apply_application_theme(qapp)
+    themes.set_appearance(appearance)
+    face = face_widget.FaceWindow()
+    win = SettingsWindow(daemon_owner=SimpleNamespace(face_window=face), running=True)
+    return win, face
+
+
+def _assert_list_rows_laid_out(list_widget):
+    assert list_widget.count() > 0
+    fm_height = list_widget.fontMetrics().height()
+    prev_bottom = -1
+    for i in range(list_widget.count()):
+        item = list_widget.item(i)
+        rect = list_widget.visualItemRect(item)
+        hint_h = list_widget.sizeHintForRow(i)
+        assert rect.height() > fm_height, (item.text(), rect.height(), fm_height)
+        assert rect.height() >= hint_h, (item.text(), rect.height(), hint_h)
+        assert rect.y() > prev_bottom, (item.text(), rect.y(), prev_bottom)
+        prev_bottom = rect.bottom()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("initial_theme,next_theme", [("light", "dark"), ("dark", "light")])
+def test_sidebar_rows_fit_text_without_overlap_even_after_early_query_and_live_switch(
+    qapp, tmp_path, monkeypatch, initial_theme, next_theme
+):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = win2 = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, initial_theme)
+        sb = win._sidebar
+        # Query layout before show (matches accessibility/UI Automation probing before polish).
+        _ = sb.visualItemRect(sb.item(0))
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.show()
+        QTest.qWait(40)
+        _assert_list_rows_laid_out(sb)
+
+        # Live theme switch keeps non-overlapping row pitch.
+        themes.set_appearance(next_theme)
+        QTest.qWait(40)
+        _assert_list_rows_laid_out(sb)
+
+        # Larger font on the sidebar re-lays out to fit the new font height.
+        bigger = sb.font()
+        bigger.setPointSizeF(max(14.0, bigger.pointSizeF() + 5.0))
+        sb.setFont(bigger)
+        QTest.qWait(40)
+        _assert_list_rows_laid_out(sb)
+
+        # Reopening Settings produces properly spaced rows.
+        win.close()
+        win2, face2 = _make_settings_with_orb(qapp, tmp_path, monkeypatch, next_theme)
+        try:
+            _ = win2._sidebar.visualItemRect(win2._sidebar.item(0))
+            win2.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            win2.show()
+            QTest.qWait(40)
+            _assert_list_rows_laid_out(win2._sidebar)
+        finally:
+            win2.close()
+            face2.close()
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("query", ["voice", "share"])
+def test_search_results_wrap_inside_viewport_without_clipping(qapp, tmp_path, monkeypatch, query):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QStyle, QStyleOptionViewItem
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, "light")
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.show()
+        QTest.qWait(40)
+        win.search.setText(query)
+        QTest.qWait(40)
+        res = win.results
+        _assert_list_rows_laid_out(res)
+        vp_w = res.viewport().width()
+        for i in range(min(res.count(), 15)):
+            item = res.item(i)
+            rect = res.visualItemRect(item)
+            opt = QStyleOptionViewItem()
+            opt.initFrom(res)
+            opt.rect = rect
+            opt.text = item.text()
+            text_rect = res.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, res)
+            avail = max(1, min(vp_w, rect.width()) - (rect.width() - text_rect.width()))
+            needed = res.fontMetrics().boundingRect(
+                0, 0, avail, 10000, Qt.TextFlag.TextWordWrap, item.text()
+            ).height()
+            row_pad = rect.height() - text_rect.height()
+            assert rect.height() >= needed + max(0, row_pad - 2), (
+                item.text(), rect.height(), needed, row_pad, avail
+            )
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("theme_name", ["light", "dark"])
+def test_orb_size_spinbox_buttons_sit_inside_rounded_frame(qapp, tmp_path, monkeypatch, theme_name):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtWidgets import QStyle, QStyleOptionSpinBox
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, theme_name)
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.resize(940, 690)
+        win.show()
+        QTest.qWait(40)
+        spin = win._widgets["orb_size"]
+        opt = QStyleOptionSpinBox()
+        spin.initStyleOption(opt)
+        st = spin.style()
+        up = st.subControlRect(QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxUp, spin)
+        dn = st.subControlRect(QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxDown, spin)
+        ed = st.subControlRect(QStyle.ComplexControl.CC_SpinBox, opt, QStyle.SubControl.SC_SpinBoxEditField, spin)
+        assert ed.right() < up.left()
+        assert up.left() == dn.left()
+        assert up.width() == dn.width()
+        # QSS subControlRect returns the margin box; verify the painted corners and frame directly.
+        img = spin.grab().toImage()
+        btn_fill = QColor(themes.PALETTES[theme_name]["bg_tertiary"])
+        border_colour = QColor(themes.PALETTES[theme_name]["border"])
+        assert img.pixelColor(spin.width() - 1, 0) != btn_fill
+        assert img.pixelColor(spin.width() - 2, 1) != btn_fill
+        assert img.pixelColor(spin.width() - 2, spin.height() - 2) != btn_fill
+        assert img.pixelColor(spin.width() - 1, spin.height() // 2) == border_colour
+        assert img.pixelColor(spin.width() // 2, 0) == border_colour
+        assert img.pixelColor(spin.width() // 2, spin.height() - 1) == border_colour
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("expanded", [False, True])
+def test_more_options_has_gap_above_divider(qapp, tmp_path, monkeypatch, expanded):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, "light")
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.resize(940, 690)
+        win.show()
+        QTest.qWait(40)
+        more = win._more["web_chat_port"]
+        if expanded:
+            more.setChecked(True)
+            QTest.qWait(40)
+        page = win._pages.currentWidget().widget()
+        more_bottom = more.mapTo(page, QPoint(0, more.height())).y()
+        next_row = win._rows["web_chat_port"] if expanded else win._rows["wake_overlay_enabled"]
+        next_top = next_row.mapTo(page, QPoint(0, 0)).y()
+        assert next_top - more_bottom >= 6, (expanded, more_bottom, next_top)
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
+
+
+def _button_text_left(button):
+    from PyQt6.QtWidgets import QStyle, QStyleOptionButton
+    opt = QStyleOptionButton()
+    button.initStyleOption(opt)
+    opt.rect = button.rect()
+    return button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, opt, button).left()
+
+
+@pytest.mark.unit
+def test_disclosure_buttons_align_with_setting_text(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtWidgets import QPushButton
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, "light")
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.resize(940, 690)
+        win.show()
+        QTest.qWait(40)
+        page = win._pages.currentWidget().widget()
+        title = win._rows["open_logs_on_startup"].findChild(object, "settingName")
+        learn = next(b for b in win._rows["open_logs_on_startup"].findChildren(QPushButton)
+                     if b.objectName() == "disclosure")
+        more = win._more["web_chat_port"]
+        title_x = title.mapTo(page, QPoint(0, 0)).x() + title.contentsRect().left()
+        learn_x = learn.mapTo(page, QPoint(0, 0)).x() + _button_text_left(learn)
+        more_x = more.mapTo(page, QPoint(0, 0)).x() + _button_text_left(more)
+        assert abs(learn_x - title_x) <= 1, (learn_x, title_x)
+        assert abs(more_x - title_x) <= 1, (more_x, title_x)
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
+
+
+@pytest.mark.unit
+def test_footer_is_separated_from_scroll_area_and_aligned_with_page_text(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtWidgets import QFrame
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, "light")
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.resize(940, 690)
+        win.show()
+        QTest.qWait(40)
+        pages_bottom = win._pages.mapTo(win, QPoint(0, win._pages.height())).y()
+        status_top = win.save_status.mapTo(win, QPoint(0, 0)).y()
+        separators = [
+            f for f in win.findChildren(QFrame, "divider")
+            if f.isVisible()
+            and pages_bottom - 2 <= f.mapTo(win, QPoint(0, 0)).y() <= status_top
+            and f.width() >= win._pages.width() - 4
+        ]
+        assert separators, (pages_bottom, status_top)
+
+        title = win._rows["appearance"].findChild(object, "settingName")
+        title_x = title.mapTo(win, QPoint(0, 0)).x()
+        status_x = win.save_status.mapTo(win, QPoint(0, 0)).x()
+        assert status_x == title_x, (status_x, title_x)
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
+
+
+@pytest.mark.unit
+def test_unfocused_list_widget_does_not_show_focus_border(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor
+    from PyQt6.QtTest import QTest
+    from desktop_app import themes
+
+    orig_qss = qapp.styleSheet()
+    orig_themed = getattr(qapp, "_jarvis_themed", False)
+    win = face = None
+    try:
+        win, face = _make_settings_with_orb(qapp, tmp_path, monkeypatch, "light")
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.show()
+        win._sidebar.setCurrentRow(4)
+        QTest.qWait(40)
+        assert not win._mcp_list.hasFocus()
+        img = win._mcp_list.grab().toImage()
+        assert img.pixelColor(20, 0) != QColor(themes.PALETTES["light"]["focus"])
+    finally:
+        if win is not None:
+            win.close()
+        if face is not None:
+            face.close()
+        themes.set_appearance("dark")
+        qapp.setStyleSheet(orig_qss)
+        qapp._jarvis_themed = orig_themed
