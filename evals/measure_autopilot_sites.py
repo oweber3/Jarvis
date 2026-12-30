@@ -1,6 +1,6 @@
 """Time a whole everyday request on real websites, and say where the time went.
 
-Run with PYTHONPATH=src python -m evals.measure_autopilot_sites [codex|claude] [--say "..."] [--runs N].
+Run with PYTHONPATH=src python -m evals.measure_autopilot_sites [codex|claude] [--say "..." --expect "..."] [--runs N].
 
 Opens YouTube and Google Docs in a temporary Chrome profile, signed in to nothing. Only windows of that profile reach
 the model, the window list or an action. Stops when the user touches the mouse or keyboard.
@@ -69,7 +69,7 @@ class Clock:
                           for part, seconds in sorted(self.spent.items(), key=lambda item: -item[1]))
 
 
-def run(cfg, folder, listing, pid, request, blank):
+def run(cfg, listing, pid, request, blank, expect=""):
     class OwnScreen(Screen):
         def front(self):
             hwnd = ui._foreground_hwnd()
@@ -138,10 +138,14 @@ def run(cfg, folder, listing, pid, request, blank):
                 if w.hwnd != blank and wm._window_state(w.hwnd) != "minimised" and wm._close_to(
                         wm._visible_rect(w.hwnd), displays.zone_rectangle(monitor, (x, 0, .5, 1)), 12):
                     sides[side] = w.title
-        ok = "YouTube" in sides.get("left", "") and "Google" in sides.get("right", "")
+        titles = [w.title for w in listing()]
+        ok = (any(expect.casefold() in title.casefold() for title in titles) if expect else
+              "YouTube" in sides.get("left", "") and "Google" in sides.get("right", ""))
         print(f"{'✅' if ok else '❌'} {took:.1f} s   {len(clock.steps)} model calls   windows opened at "
               f"{', '.join(f'{t:.1f}' for t in opened.values()) or 'never'} s\n   ⏱️ {clock}\n   💬 {' / '.join(said) or 'no answer'}",
               flush=True)
+        if expect:
+            print(f"   🪟 {' / '.join(titles)}", flush=True)
         for step in clock.steps:
             print(f"      {step}", flush=True)
         return ok
@@ -155,6 +159,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("brain", nargs="?", choices=("codex", "claude"), default="claude")
     parser.add_argument("--say", default=REQUEST)
+    parser.add_argument("--expect", default="", help="words the title of a window must hold at the end, for another request")
     parser.add_argument("--runs", type=int, default=1)
     args = parser.parse_args()
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY"):
@@ -187,7 +192,7 @@ def main():
                     patch.dict(registry.BUILTIN_TOOLS, appControl=desktop_control.AppControlTool()):
                 results = []
                 for _ in range(args.runs):
-                    results.append(run(config(args.brain), folder, listing, browser.pid, args.say, blank))
+                    results.append(run(config(args.brain), listing, browser.pid, args.say, blank, args.expect))
                     for w in listing():
                         if w.hwnd != blank:
                             wm._close_window(w.hwnd)

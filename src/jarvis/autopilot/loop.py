@@ -37,6 +37,8 @@ _POLL_SEC = 0.03
 _FIRST_CHANGE_SEC = 0.6      # how long an action may take to show at all
 _SETTLE_SEC = 2.5
 _CALM_SEC = 0.4             # controls that stand still this long are ready, although a picture may play on
+_LATE_SEC = 6.0             # how long something the brain named may take to come up
+_ABSENT_SEC = 1.2           # it is not coming when the controls have stood still this long without it
 _FOCUS_SEC = 0.6            # how long a shortcut may take to put the cursor in its field
 _WINDOW_SEC = 6.0            # how long an application or website may take to come to the front
 _WAIT_SEC = 1.0
@@ -619,6 +621,20 @@ class ControlLoop:
                     break
                 act = replace(act, window=fresh)
                 judged_on = replace(seen, windows=(fresh,))
+            elif act.name or index and act.kind == "type" and step.actions[index - 1].kind in (APP, SITE):
+                opened = index and step.actions[index - 1].kind in (APP, SITE)
+                came = not opened or not watched or self._appeared(before, signal, check)
+                found = self._awaited(act, check, signal) if came else None
+                if found is None:
+                    what = f'"{act.name}"' if act.name else "its text field"
+                    task.trace.event("outcome", outcome="changed", reason="named control not found")
+                    work.history.append(f"{told(act)}: not done, no single {what} came up")
+                    complete = False
+                    break
+                act, judged_on, looked = found
+                seen, batch_hits = judged_on, {}
+                before = current = seen.baseline or self._observer.glance(cancel=signal)
+                focus = hands.focused()
             elif index and act.kind not in DESKTOP:
                 # Only an unidentified point needs a local picture for a possible approval.
                 picture = any(unidentified(batch_hits[p]) for p in (act.point, act.end) if batch_hits.get(p))
@@ -723,6 +739,46 @@ class ControlLoop:
         if complete and step.actions[-1].kind != WAIT:
             work.history.append("nothing changed on the screen after that")
         return self._stuck(work)
+
+    def _awaited(self, act: Act, check: Callable[[], None], signal: Any) -> Optional[tuple]:
+        """The action on the one control of its name once that is on the screen and stands still, with that look, or
+        ``None``. Without a name: once the cursor is in a text field."""
+        fields = ("edit", "document", "combobox")
+        wanted = " ".join(act.name.casefold().split())
+        began = still_since = found_at = time.monotonic()
+        last = place = None
+        while True:
+            looked = self._clock()
+            try:
+                view = self._observer.look(controls_only=True, cancel=signal)
+            except CannotLook:  # a window that is still opening
+                view = None
+            check()
+            now = time.monotonic()
+            controls = view and view.targets
+            if view is None or controls != last:
+                last, still_since = controls, now
+            chosen = None
+            if view is not None and wanted:
+                named = [t for t in view.targets if t.kind in fields] if act.kind == "type" else [
+                    t for t in view.targets if t.kind not in ("text", "edit", "document")]
+                same = [t for t in named if " ".join(t.name.casefold().split()) == wanted]
+                chosen = same[0] if len(same) == 1 and "disabled" not in same[0].state else None
+            elif view is not None:
+                focus = self._executor.hands.focused()
+                chosen = (focus.chain[0] if focus and focus.chain and focus.hwnd == view.hwnd
+                          and focus.chain[0].kind in fields else None)
+            where = chosen and (view.hwnd, chosen.kind, tuple(chosen.rect))
+            if where != place:
+                place, found_at = where, now
+            if chosen and now - found_at >= _CALM_SEC / 2:
+                if not wanted:
+                    return act, view, looked
+                left, top, right, bottom = chosen.rect
+                return replace(act, target=chosen, point=((left + right) // 2, (top + bottom) // 2)), view, looked
+            if now - began >= _LATE_SEC or not chosen and now - still_since >= _ABSENT_SEC:
+                return None
+            self._closed.wait(_POLL_SEC)
 
     def _field_ready(self, now: Any, before: Any, check: Callable[[], None]) -> Any:
         """The focus once a shortcut has put the cursor in a field of the window itself, not of the page, or ``None``."""

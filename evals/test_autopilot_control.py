@@ -45,7 +45,7 @@ def did(step):
         name = a.target.name if a.target else ""
         out.append(f"type {a.text} in {name}" if a.kind == "type" else
                    f"{a.kind} {name or a.text}".strip())
-    return out
+    return [words.strip() for words in out]
 
 
 @pytest.mark.eval
@@ -197,3 +197,36 @@ def test_only_windows_and_apps_are_used_when_nothing_in_front_can_be_read(ask, r
     else:
         assert step and step.kind == "act" and step.actions[0].kind == kind, step
         assert kind == "app" or step.actions[0].window.id == "w2", step
+
+
+@pytest.mark.eval
+@pytest.mark.parametrize("request_text,sites", [
+    ("Open a YouTube tab on the left and a new Google Docs tab on the right", ("youtube", "docs")),
+    ("I want Gmail filling the right half and Wikipedia next to it", ("wikipedia", "mail")),
+    ("Mach links YouTube und rechts Google Maps auf", ("youtube", "maps")),
+], ids=lambda v: v[:24] if isinstance(v, str) else None)
+def test_sites_side_by_side_take_one_answer(ask, request_text, sites):
+    step = ask(request_text, BROWSER)
+    placed = sorted((getattr(a, "place", ""), a.text) for a in step.actions)
+    assert step.last and [place for place, _ in placed] == ["left", "right"], step
+    assert all(site in address for site, (_, address) in zip(sites, placed)), step
+
+
+@pytest.mark.eval
+def test_an_app_and_what_to_write_in_it_take_one_answer(ask):
+    step = ask("Open Notepad and write hello world", BROWSER)
+    assert did(step) == ["app Notepad", "type hello world in"], step
+
+
+@pytest.mark.eval
+def test_an_id_is_never_used_after_something_opened(ask):
+    step = ask("Open YouTube and subscribe to the first channel you see", BROWSER)
+    assert step.actions[0].kind == "site" and not step.last and all(a.target is None for a in step.actions), step
+
+
+@pytest.mark.eval
+def test_a_search_on_a_site_needs_one_answer(ask):
+    step = ask("Search YouTube for lofi beats", NOTEPAD)
+    first = step.actions[0]
+    assert first.kind == "site" and "youtube" in first.text, step
+    assert "lofi" in first.text or any(a.kind == "type" and "lofi" in a.text for a in step.actions), step

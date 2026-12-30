@@ -853,8 +853,11 @@ def _build_field_metadata() -> List[FieldMeta]:
       "computer", "choice", choices=speeds + [("", "Model default")], shown_when=brain_is("claude"))
     f("autopilot_input_enabled", "Use the Real Mouse and Keyboard",
       "Control tries Windows controls first and returns the pointer unless you move it. Your input pauses it. "
-      "Without this it can still arrange windows, open apps and sites, and use accessible controls. Sending, buying "
-      "and deleting still need approval.", "computer", "bool", shown_when=autopilot)
+      "Without this it can still arrange windows, open apps and sites, and use accessible controls. ", "computer", "bool", shown_when=autopilot)
+    f("autopilot_ask_first", "Ask Before Risky Steps",
+      "Control asks before it sends, buys, deletes, installs or runs something. Off, it does these at once, also when "
+      "it misheard you or a page misled it. Password fields and administrator windows stay yours either way.",
+      "computer", "bool", shown_when=autopilot)
     f("autopilot_resume_ms", "Go On After Your Input",
       "How long Control waits after you last used the mouse or keyboard.",
       "computer", "int", min_val=300, max_val=10000, suffix="ms", advanced=True, shown_when=autopilot)

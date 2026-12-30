@@ -52,11 +52,6 @@ def test_sites_and_windows_can_follow_one_another_in_one_answer():
     assert [(a.kind, a.place) for a in step.actions] == [("site", "left"), ("app", "right")] and step.last
 
 
-def test_nothing_but_another_opening_or_window_may_follow_one():
-    step = answer({"a": "site", "url": YOUTUBE}, {"a": "click", "t": "e1"}, last=True, say="Done.")
-    assert [a.kind for a in step.actions] == ["site"] and not step.last
-
-
 @pytest.mark.parametrize("place", ["middle", 3, ""])
 def test_an_unknown_place_is_refused(place):
     assert answer({"a": "site", "url": YOUTUBE, "place": place}) is None
@@ -259,3 +254,92 @@ def test_a_site_is_known_by_its_name_or_address(name, host):
 @pytest.mark.parametrize("name", ["birchwood", "", "my notes", "file:x", "you tube videos", "report.pdf x"])
 def test_an_unknown_name_is_never_turned_into_an_address(name):
     assert websites.known_site(name) is None
+
+
+# -- something that is not on the screen yet ----------------------------------------------------------------------
+
+def test_a_request_can_go_on_in_what_it_opens():
+    step = answer({"a": "app", "name": "Notepad"}, {"a": "click", "name": "File"}, {"a": "type", "name": "Search",
+                  "text": "trains\n"}, last=True, say="Done.")
+    assert [(a.kind, a.name or a.text) for a in step.actions] == [
+        ("app", "Notepad"), ("click", "File"), ("type", "Search"), ("key", "enter")] and step.last
+
+
+def test_text_can_go_straight_into_an_app_that_opens():
+    step = answer({"a": "app", "name": "Notepad"}, {"a": "type", "text": "hi"}, last=True, say="Done.")
+    assert [a.kind for a in step.actions] == ["app", "type"] and step.last
+
+
+@pytest.mark.parametrize("item", [{"a": "click", "t": "e1"}, {"a": "click", "x": 5, "y": 5}, {"a": "key", "k": "delete"},
+                                  {"a": "click", "name": ""}, {"a": "click", "name": 3}])
+def test_a_control_of_the_old_screen_never_follows_something_that_opens(item):
+    step = answer({"a": "app", "name": "Notepad"}, item, last=True, say="Done.")
+    assert [a.kind for a in step.actions] == ["app"] and not step.last
+
+
+def appears(rig, *targets, after=3):
+    """The named controls come up only some looks after the site opened."""
+    looks, look = [], rig.screen.look
+
+    def later(**kw):
+        if rig.opened:
+            looks.append(1)
+        if len(looks) > after:
+            rig.screen.targets = targets
+        return look(**kw)
+    rig.screen.look = later
+
+
+def test_a_button_of_a_page_that_is_still_loading_is_waited_for(rig, monkeypatch):
+    monkeypatch.setattr(loops, "_LATE_SEC", 2.)
+    monkeypatch.setattr(loops, "_CALM_SEC", .01)
+    monkeypatch.setattr(loops, "_ABSENT_SEC", 1.)
+    appears(rig, target("Save"))
+    rig.screen.targets = (target("Loading", "text"),)
+    rig.planner.steps = [act(Act("site", text="https://example.org"), Act("click", name="save")), Step("done", "Saved.")]
+    rig.service.instruct("open example and save")
+    wait(lambda: rig.said)
+    assert rig.hands.done == [("click", "Save")] and len(rig.planner.asked) == 2
+
+
+@pytest.mark.parametrize("found", [(target("Loading", "text"),), (target("Save"), target("Save", ident="e2"))])
+def test_a_name_that_is_missing_or_double_presses_nothing(rig, monkeypatch, found):
+    monkeypatch.setattr(loops, "_LATE_SEC", .1)
+    monkeypatch.setattr(loops, "_CALM_SEC", .01)
+    rig.screen.targets = found
+    rig.planner.steps = [act(Act("site", text="https://example.org"), Act("click", name="Save"), last=True, say="Saved."),
+                         Step("say", "I cannot find it.")]
+    rig.service.instruct("open example and save")
+    wait(lambda: rig.said)
+    assert not rig.hands.done and "Save" in rig.planner.asked[1].history[-1]
+
+
+def test_a_named_button_that_sends_still_asks(rig, monkeypatch):
+    monkeypatch.setattr(loops, "_CALM_SEC", .01)
+    rig.screen.targets = (target("Send"),)
+    rig.hands.at = hit(element("button", "Send"))
+    rig.planner.steps = [act(Act("site", text="https://example.org"), Act("click", name="Send"))]
+    rig.service.instruct("open example and send it")
+    assert not rig.hands.done and rig.overlay.last("phase")["phase"] == "asking"
+
+
+# -- the user's own choice about being asked ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("ask,done", [(True, []), (False, [("click", "Send")])])
+def test_questions_can_be_switched_off(rig, ask, done):
+    rig.cfg.autopilot_ask_first = ask
+    rig.screen.targets = (target("Send"),)
+    rig.hands.at = hit(element("button", "Send"))
+    rig.planner.steps = [act(Act("click", (35, 20), target("Send"))), Step("done", "Sent.")]
+    rig.service.instruct("send it")
+    wait(lambda: rig.hands.done == done)
+
+
+def test_a_password_field_is_refused_even_without_questions(rig):
+    rig.cfg.autopilot_ask_first = False
+    rig.hands.at = rig.hands.focus = hit(element("edit", "Password", password=True))
+    rig.screen.targets = (target("Password", "edit"),)
+    rig.planner.steps = [act(Act("type", (35, 20), target("Password", "edit"), "x")), Step("say", "Please fill it in.")]
+    rig.service.instruct("log in")
+    wait(lambda: rig.said or rig.planner.asked)
+    assert not rig.hands.done

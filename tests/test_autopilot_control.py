@@ -143,8 +143,8 @@ def test_a_batch_ends_before_what_cannot_be_done_and_is_then_not_the_last(bad):
     assert len(step.actions) == 1 and not step.last
 
 
-def test_nothing_follows_the_opening_of_an_app():
-    step = answer({"a": "app", "name": "Notepad"}, {"a": "type", "text": "hi"}, last=True, say="Done.")
+def test_no_listed_control_follows_the_opening_of_an_app():
+    step = answer({"a": "app", "name": "Notepad"}, {"a": "type", "t": "e2", "text": "hi"}, last=True, say="Done.")
     assert [a.kind for a in step.actions] == ["app"] and not step.last
 
 

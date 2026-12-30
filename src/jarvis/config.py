@@ -145,7 +145,7 @@ LIVE_ASSISTANT_KEYS = frozenset({
     "api_enabled", "api_base_url", "api_display_name", "api_model", "api_reasoning_effort",
     "autopilot_brain", "autopilot_local_model", "autopilot_codex_model", "autopilot_codex_effort",
     "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort", "autopilot_share_with_cloud",
-    "autopilot_input_enabled", "autopilot_resume_ms", "autopilot_diagnostics",
+    "autopilot_input_enabled", "autopilot_ask_first", "autopilot_resume_ms", "autopilot_diagnostics",
 })
 
 
@@ -540,6 +540,7 @@ class Settings:
     autopilot_claude_effort: str = "low"
     autopilot_share_with_cloud: bool = False
     autopilot_input_enabled: bool = False
+    autopilot_ask_first: bool = True
     autopilot_resume_ms: int = 1500
     autopilot_diagnostics: bool | str = "auto"
     # Gesture snapping (see src/jarvis/gestures/gestures.spec.md, Gesture snapping): offers gestureControl, which
@@ -734,6 +735,7 @@ def _autopilot_model_settings(merged: Dict[str, Any], defaults: Dict[str, Any]) 
         "autopilot_diagnostics": (merged["autopilot_diagnostics"]
                                   if type(merged.get("autopilot_diagnostics")) is bool else "auto"),
         "autopilot_input_enabled": merged.get("autopilot_input_enabled") is True,
+        "autopilot_ask_first": merged.get("autopilot_ask_first") is not False,
         "autopilot_resume_ms": _within(merged.get("autopilot_resume_ms"), 1500, 300, 10000, int),
     }
 
@@ -1343,6 +1345,7 @@ def get_default_config() -> Dict[str, Any]:
         "autopilot_share_with_cloud": False,
         # Control may use the real mouse and keyboard where a control offers no other way
         "autopilot_input_enabled": False,
+        "autopilot_ask_first": True,  # before sending, buying, deleting and the like in Control
         "autopilot_diagnostics": "auto",
         "autopilot_resume_ms": 1500,  # Control goes on this long after the user's last input
         "gesture_snap_enabled": False,

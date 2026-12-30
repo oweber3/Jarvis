@@ -72,6 +72,7 @@ class Act:
     window: Optional[OpenWindow] = None
     monitor: str = ""
     place: str = ""                               # the part of the display a newly opened app or site goes to
+    name: str = ""                                # of a control that is not on the screen yet, instead of a target
     submit: bool = False                          # Enter follows the text, so the focus must really be in the field
     new: bool = False                             # an explicitly requested new app window
     tab_move: Optional[windows.TabMove] = None     # local only, never supplied by the planner

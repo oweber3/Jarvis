@@ -178,6 +178,7 @@
   "autopilot_claude_effort": "low",
   "autopilot_share_with_cloud": false,
   "autopilot_input_enabled": false,
+  "autopilot_ask_first": true,
   "autopilot_diagnostics": "auto",
   "autopilot_resume_ms": 1500,
   "autopilot_diagnostics": "auto",

@@ -75,7 +75,7 @@ CONTROL_PROMPT = """You are Jarvis, operating the user's Windows PC for them. Ea
 Answer with one JSON object and nothing else, as short as possible:
 {{"do": [{{"a": "click", "t": "ID"}}], "kind": "act", "last": false, "say": ""}}
 
-"do" lists up to {max_actions} actions, done in order without looking in between. Put every action you are sure of in one answer, and stop the list where the screen will change into something you have not seen yet.
+"do" lists up to {max_actions} actions, done in order without looking in between. Put every action you are sure of in one answer, and stop where the screen will change into something you do not know.
 - {{"a": "click", "t": "ID"}} also "double" and "right". ID is the id of the target you mean, copied exactly from the start of its line in the list. Only if what you need is not listed and there is a picture, give its place in the picture in pixels instead: {{"a": "click", "x": 640, "y": 360}}
 - {{"a": "type", "t": "ID", "text": "..."}} clicks the field, then types. Leave "t" out to type where the cursor is. "clear": true replaces what the field holds. A line break at the end presses Enter afterwards. Text with line breaks inside needs "clear": true, except in a text editor.
 - {{"a": "key", "k": "ctrl+t"}} one key or combination, such as enter, esc, tab, down, ctrl+s.
@@ -84,7 +84,8 @@ Answer with one JSON object and nothing else, as short as possible:
 - {{"a":"window","t":"w2","op":"move","monitor":"other"}} moves that exact window, even in the background. Monitor is other, primary, left, right or a number. Other ops: left or right (half of its current or specified monitor), maximise, minimise, restore, switch (bring to front).
 - Prefer an open window. Switch to it yourself to use its controls. For a possible browser tab, switch to the open browser, find and select the tab, then act. Never ask the user to click or bring a window forward.
 - {{"a":"app","name":"Notepad"}} opens or switches to an app. Add "new":true only for an explicitly requested new window. {{"a":"site","url":"https://example.com"}} opens a site by itself, so never click or type to open one. Either can say where its window goes: "place" is left, right or maximise, "monitor" as above. Sites side by side need "place" on each.
-- After a window, app or site action, only more of those three may follow in the same answer. Give them all at once and set "last": opening YouTube on the left and Notepad on the right is {{"do":[{{"a":"site","url":"https://www.youtube.com","place":"left"}},{{"a":"app","name":"Notepad","place":"right"}}],"kind":"act","last":true,"say":"They are side by side."}}
+- What is not on the screen yet has no id. Give the exact name it will have instead, and Jarvis waits for it: {{"a":"click","name":"Downloads"}} or {{"a":"type","name":"Search","text":"trains\\n"}}. Go on this way after a menu, app or site you know well opens, so that the request fits in one answer. Into an app that opens with its text field ready, {{"a":"type","text":"..."}} types directly.
+- After a window, app or site action, ids no longer hold: only more of those three, or names, may follow. Arrange several windows in one answer and set "last": opening YouTube on the left and Notepad on the right is {{"do":[{{"a":"site","url":"https://www.youtube.com","place":"left"}},{{"a":"app","name":"Notepad","place":"right"}}],"kind":"act","last":true,"say":"They are side by side."}}
 - {{"a": "wait"}} when something is still loading.
 
 "kind" is one of:
@@ -266,6 +267,11 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
     if kind == "key":
         return Act(kind, text=words("k").strip().lower()) if words("k").strip() else None
     target = point = None
+    late = ""
+    if kind in ("click", "type") and "name" in item and not {"t", "x", "y"} & set(item):
+        late = " ".join(words("name").split())
+        if not 0 < len(late) <= MAX_NAME_CHARS:
+            return None
     if "t" in item:
         target = observation.target(words("t").strip())
         if target is None:
@@ -277,12 +283,12 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
         if point is None:
             return None
     if kind in CLICKS:
-        return Act(kind, point, target) if point else None
+        return Act(kind, point, target, name=late) if point or late else None
     if kind == "type":
         if len(words("text")) > MAX_TEXT or not isinstance(item.get("clear", False), bool):
             return None
         text = words("text").replace("\r\n", "\n").replace("\r", "\n")
-        return Act(kind, point, target, text, clear=item.get("clear") is True) if text else None
+        return Act(kind, point, target, text, name=late, clear=item.get("clear") is True) if text else None
     if kind == "scroll":
         amount = item.get("n", 3)
         if type(amount) is not int or not 0 < abs(amount) <= MAX_NOTCHES:
@@ -292,6 +298,16 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
         end = observation.on_screen(item.get("x2"), item.get("y2"))
         return Act(kind, point, target, end=end) if point and end else None
     return None
+
+
+def _follows(act: Act, actions: List[Act]) -> bool:
+    """Whether an action still means something after the ones before it. The look says nothing about what opens."""
+    if act.name or act.kind in DESKTOP or not any(a.kind in DESKTOP for a in actions):
+        return True
+    before = actions[-1]
+    if act.kind == "type":
+        return act.point is None and before.kind in (APP, SITE)
+    return act.kind == "key" and act.text == "enter" and before.kind == "type"
 
 
 def parse_control(text: str, observation: Observation) -> Optional[Step]:
@@ -311,7 +327,7 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
     for item in items[:MAX_ACTIONS]:
         act = _act(item, observation)
         if (act is None or len(actions) >= MAX_ACTIONS
-                or actions and actions[-1].kind in DESKTOP and act.kind not in DESKTOP):
+                or not _follows(act, actions)):
             whole = False
             break
         if act.kind == "type" and act.text.endswith("\n") and act.text.strip("\n"):
@@ -335,7 +351,8 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
 
 def told(act: Act) -> str:
     """An action as the model reads it again under "Done so far"."""
-    name = f' "{" ".join(act.target.name.split())[:MAX_NAME_CHARS]}"' if act.target and act.target.name else ""
+    called = act.target.name if act.target else act.name
+    name = f' "{" ".join(called.split())[:MAX_NAME_CHARS]}"' if called else ""
     if act.kind == "type":
         text = act.text if len(act.text) <= MAX_NAME_CHARS else act.text[:MAX_NAME_CHARS] + "…"
         return f"type {text!r}" + (f" in{name}" if name else "")
