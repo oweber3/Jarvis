@@ -8,6 +8,7 @@ Run directly: python -m desktop_app.memory_viewer
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ from jarvis.memory.db import delete_summary_rows
 from jarvis.memory.diary_lock import current_diary_row, diary_writer, graph_writer
 from jarvis.memory.graph import FIXED_BRANCH_IDS, GraphMemoryStore
 from jarvis.utils.local_guard import refusal
+from jarvis.webchat import identity
 
 
 app = Flask(__name__)
@@ -68,6 +70,16 @@ def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────────────────
 # API Routes
 # ─────────────────────────────────────────────────────────────────────────────
+
+@app.route("/api/identity")
+def get_identity():
+    """Prove to the desktop app that this is Jarvis's server (``jarvis.webchat.identity``)."""
+    key = app.config.get("IDENTITY_KEY")
+    nonce = request.args.get("nonce")
+    if not key or not identity.is_valid_nonce(nonce):
+        return Response("Not found", status=404)
+    return jsonify({"proof": identity.proof(key, nonce)})
+
 
 @app.route("/api/memories")
 def get_memories() -> Response:
@@ -3964,6 +3976,7 @@ def main() -> None:
     import sys
 
     quiet_request_log()
+    app.config["IDENTITY_KEY"] = os.environ.get("JARVIS_MEMORY_VIEWER_KEY")
 
     port = 5050
     if len(sys.argv) > 1:

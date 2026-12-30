@@ -1784,10 +1784,33 @@ def configured_web_chat_port() -> int:
         return get_default_config()["web_chat_port"]
 
 
+class _MemoryServerWorker(KeepAliveWorker):
+    """Worker thread that starts the memory viewer server and waits for it to answer."""
+
+    check_done = pyqtSignal(bool)
+
+    def __init__(self, start_server):
+        super().__init__()
+        self._start_server = start_server
+
+    def run(self):
+        ready = False
+        try:
+            ready = self._start_server()
+        except Exception as exc:
+            debug_log(f"memory viewer start failed: {type(exc).__name__}", "desktop")
+        finally:
+            # The window waits for this signal, so it is sent whatever happened.
+            self.check_done.emit(ready)
+
+
 class MemoryViewerWindow(QMainWindow):
     """Window for viewing Jarvis memory using embedded web view."""
 
     MEMORY_VIEWER_PORT = 5050
+    START_TIMEOUT_SEC = 10
+    _START_FAILED = ("The memory viewer server failed to start. "
+                     "Check the console output for details.")
 
     def __init__(self):
         super().__init__()
@@ -1802,6 +1825,12 @@ class MemoryViewerWindow(QMainWindow):
         self.server_log_path: Optional[Path] = None
         self.server_thread: Optional[threading.Thread] = None
         self.is_server_running = False
+        # The start runs on a worker thread; these are what it shares with the window.
+        self._server_worker: Optional[_MemoryServerWorker] = None
+        self._cancel_start = threading.Event()
+        self._start_error = self._START_FAILED
+        self._loading = False
+        self._status_label: Optional[QLabel] = None
 
         # Create central widget and layout
         central_widget = QWidget()
@@ -1855,6 +1884,8 @@ class MemoryViewerWindow(QMainWindow):
             message_label.setObjectName("subtitle")
             message_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             fallback_layout.addWidget(message_label)
+            self._status_label = message_label
+            self._browser_message = fallback_message
 
             layout.addWidget(fallback_container)
 
@@ -1862,27 +1893,72 @@ class MemoryViewerWindow(QMainWindow):
         """Command line of the source-run server child."""
         return [sys.executable, "-m", "desktop_app.memory_viewer", str(self.MEMORY_VIEWER_PORT)]
 
-    def start_server(self) -> bool:
-        """Start the memory viewer Flask server."""
-        if self.is_server_running:
-            debug_log("memory viewer server already running (skipping start)", "desktop")
-            return True
+    def _identity_key(self) -> str:
+        """The secret this user's memory viewer server proves it holds (``/api/identity``).
 
+        Kept in the log directory, so a server left over from an earlier run still counts as Jarvis's.
+        """
+        from desktop_app.paths import get_log_dir
+        from jarvis.webchat import identity
+
+        path = get_log_dir() / "memory_viewer.key"
+        try:
+            key = path.read_text(encoding="ascii").strip()
+            if len(key) == 64:
+                return key
+        except (OSError, UnicodeError):
+            pass
+        key = identity.new_token()
+        try:
+            path.write_text(key, encoding="ascii")
+        except OSError as exc:
+            debug_log(f"memory viewer key not saved: {type(exc).__name__}", "desktop")
+        return key
+
+    def _port_owner(self, key: str) -> Optional[str]:
+        """Who listens on the port: ``None`` for nobody, else the verdict of the identity check."""
+        import http.client
+        import socket
+        from desktop_app.web_chat_window import FOREIGN, verify_web_chat
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1)
+            if sock.connect_ex(('127.0.0.1', self.MEMORY_VIEWER_PORT)) != 0:
+                return None
+        try:
+            return verify_web_chat(self.MEMORY_VIEWER_PORT, key, what="memory viewer")
+        except http.client.HTTPException:
+            return FOREIGN
+
+    def start_server(self) -> bool:
+        """Start the memory viewer Flask server and wait until it answers as Jarvis's own.
+
+        Blocks for as long as the server takes, so the window calls it from a worker thread.
+        """
+        from desktop_app.web_chat_window import JARVIS
+
+        self._start_error = self._START_FAILED
         print("🧠 Starting memory viewer server...", flush=True)
 
         try:
-            # Check if server is already running on the port
-            import socket
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            result = sock.connect_ex(('localhost', self.MEMORY_VIEWER_PORT))
-            sock.close()
-
-            if result == 0:
-                # Port is already in use, assume server is running
+            key = self._identity_key()
+            owner = self._port_owner(key)
+            if owner == JARVIS:
                 self.is_server_running = True
                 print(f"   ✓ Server already running on port {self.MEMORY_VIEWER_PORT}", flush=True)
                 debug_log(f"memory viewer server already running on port {self.MEMORY_VIEWER_PORT}", "desktop")
                 return True
+            self.is_server_running = False
+            if owner is not None:
+                self._start_error = (
+                    f"Port {self.MEMORY_VIEWER_PORT} is in use by another program, "
+                    "so the memory viewer cannot start."
+                )
+                print(f"   ✗ Port {self.MEMORY_VIEWER_PORT} is in use by another program", flush=True)
+                debug_log("memory viewer port is held by another program", "desktop")
+                return False
+            if self._cancel_start.is_set():
+                return False
 
             # Check if we're running as a frozen/bundled app
             is_frozen = getattr(sys, 'frozen', False)
@@ -1895,6 +1971,8 @@ class MemoryViewerWindow(QMainWindow):
                 except Exception as import_err:
                     debug_log(f"failed to import memory_viewer: {import_err}", "desktop")
                     return False
+
+                flask_app.config["IDENTITY_KEY"] = key
 
                 def run_flask_server():
                     try:
@@ -1912,16 +1990,10 @@ class MemoryViewerWindow(QMainWindow):
                     except Exception as server_err:
                         debug_log(f"memory viewer server error: {server_err}", "desktop")
 
-                self.server_thread = threading.Thread(target=run_flask_server, daemon=True)
-                self.server_thread.start()
-                debug_log("memory viewer server started in thread (bundled mode)", "desktop")
-
-                # For bundled mode, use simple wait - Flask thread starts quickly
-                # The complex socket polling below is for subprocess mode reliability
-                import time
-                time.sleep(1)
-                self.is_server_running = True
-                return True
+                if self.server_thread is None or not self.server_thread.is_alive():
+                    self.server_thread = threading.Thread(target=run_flask_server, daemon=True)
+                    self.server_thread.start()
+                    debug_log("memory viewer server started in thread (bundled mode)", "desktop")
             else:
                 # Development: start server in subprocess
                 python_exe = sys.executable
@@ -1936,6 +2008,7 @@ class MemoryViewerWindow(QMainWindow):
 
                 # Ensure UTF-8 encoding for subprocess (Windows cp1252 can't handle emojis)
                 env["PYTHONIOENCODING"] = "utf-8"
+                env["JARVIS_MEMORY_VIEWER_KEY"] = key
 
                 # Use creationflags to prevent console window popup on Windows
                 creationflags = 0
@@ -1957,13 +2030,12 @@ class MemoryViewerWindow(QMainWindow):
 
             # Wait for server to actually start (with verification)
             import time
-            import socket
-            max_wait = 5  # seconds
+            max_wait = self.START_TIMEOUT_SEC
             start_time = time.time()
 
             print(f"   → Waiting for server (max {max_wait}s)...", flush=True)
 
-            while time.time() - start_time < max_wait:
+            while time.time() - start_time < max_wait and not self._cancel_start.is_set():
                 # Check if subprocess died
                 if self.server_process and self.server_process.poll() is not None:
                     # Process exited - show what it printed
@@ -1975,18 +2047,17 @@ class MemoryViewerWindow(QMainWindow):
                     self.server_process = None
                     return False
 
-                # Check if server is listening
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                result = sock.connect_ex(('127.0.0.1', self.MEMORY_VIEWER_PORT))
-                sock.close()
+                if not self.server_process and self.server_thread and not self.server_thread.is_alive():
+                    debug_log("memory viewer server thread ended before it listened", "desktop")
+                    return False
 
-                if result == 0:
+                if self._port_owner(key) == JARVIS:
                     self.is_server_running = True
                     print(f"   ✓ Server running on port {self.MEMORY_VIEWER_PORT}", flush=True)
                     debug_log(f"memory viewer server confirmed running on port {self.MEMORY_VIEWER_PORT}", "desktop")
                     return True
 
-                time.sleep(0.2)
+                self._cancel_start.wait(0.1)
 
             # Timeout - server didn't start
             print(f"   ✗ Server failed to start within {max_wait}s", flush=True)
@@ -2013,7 +2084,10 @@ class MemoryViewerWindow(QMainWindow):
             return False
 
     def stop_server(self) -> None:
-        """Stop the memory viewer Flask server."""
+        """Stop the memory viewer Flask server, ending a start that is still under way."""
+        self._cancel_start.set()
+        if self._server_worker is not None:
+            self._server_worker.wait(15000)
         if self.server_process:
             try:
                 self.server_process.terminate()
@@ -2035,14 +2109,18 @@ class MemoryViewerWindow(QMainWindow):
     def refresh_appearance(self, previous):
         if self._memory_error is not None:
             self._show_error_page(self._memory_error)
+        elif self._loading:
+            self._show_loading()
         elif self.web_view:
             from desktop_app.themes import current_appearance
             self.web_view.page().runJavaScript(f"window.applyAppearance?.('{current_appearance()}')")
 
     def _show_error_page(self, message: str) -> None:
-        """Show an error page in the web view."""
+        """Show an error in place of the page."""
+        self._memory_error = message
+        if self._status_label is not None:
+            self._status_label.setText(message)
         if self.web_view:
-            self._memory_error = message
             error_html = f"""
             <html>
             <head><style>
@@ -2063,31 +2141,57 @@ class MemoryViewerWindow(QMainWindow):
             """
             self.web_view.setHtml(error_html)
 
+    def _show_loading(self) -> None:
+        """Say the server is starting while a worker thread waits for it."""
+        self._loading = True
+        message = "Starting the memory viewer..."
+        if self._status_label is not None:
+            self._status_label.setText(message)
+        if self.web_view:
+            self.web_view.setHtml(
+                f"<html><body style=\"background: {HUD_COLORS['bg_secondary']}; "
+                f"color: {HUD_COLORS['text_muted']}; font-family: system-ui; display: flex; "
+                "justify-content: center; align-items: center; height: 100vh; margin: 0;\">"
+                f"<p>{message}</p></body></html>"
+            )
+
     def showEvent(self, event) -> None:
         """Called when window is shown."""
         super().showEvent(event)
 
-        try:
-            # Start server when window opens
-            if self.start_server():
-                if self.web_view:
-                    # Set URL and load (URL is set here, not in __init__, to avoid WebEngine crash)
-                    self._memory_error = None
-                    self.web_view.setUrl(QUrl(f"http://localhost:{self.MEMORY_VIEWER_PORT}"))
-                else:
-                    # Open in system browser as fallback
-                    import webbrowser
-                    webbrowser.open(f"http://localhost:{self.MEMORY_VIEWER_PORT}")
-            else:
-                # Server failed to start - show error message
-                debug_log("memory viewer server failed to start", "desktop")
-                self._show_error_page(
-                    "The memory viewer server failed to start. "
-                    "Check the console output for details."
-                )
-        except Exception as e:
-            debug_log(f"error in memory viewer showEvent: {e}", "desktop")
-            self._show_error_page(f"Error: {e}")
+        if self._server_worker is not None:
+            debug_log("memory viewer server check already under way", "desktop")
+            return
+        self._cancel_start.clear()
+        self._memory_error = None
+        if not self.is_server_running:
+            self._show_loading()
+        self._server_worker = _MemoryServerWorker(self.start_server)
+        self._server_worker.check_done.connect(self._on_server_checked)
+        self._server_worker.start()
+
+    def _on_server_checked(self, ready: bool) -> None:
+        """Load the page or show why it cannot be loaded (GUI thread)."""
+        self._server_worker = None
+        self._loading = False
+        if self._cancel_start.is_set():
+            return
+        if not ready:
+            debug_log("memory viewer server failed to start", "desktop")
+            self._show_error_page(self._start_error)
+            return
+        if not self.isVisible():
+            debug_log("memory viewer closed before its server was ready", "desktop")
+            return
+        url = f"http://localhost:{self.MEMORY_VIEWER_PORT}"
+        if self._status_label is not None:
+            self._status_label.setText(self._browser_message)
+        if self.web_view:
+            # The URL is set here, not in __init__, to avoid a WebEngine crash.
+            self.web_view.setUrl(QUrl(url))
+        else:
+            import webbrowser
+            webbrowser.open(url)
 
     def closeEvent(self, event) -> None:
         """Called when window is closed."""
@@ -3219,7 +3323,12 @@ class JarvisSystemTray:
             window.set_server_port(self._web_chat_port)
 
     def start_daemon(self) -> None:
-        """Start the Jarvis daemon."""
+        """Start the Jarvis daemon, unless the previous one has not ended yet or the app is quitting."""
+        previous = getattr(self, "daemon_thread", None)
+        if (getattr(self, "_stop_in_progress", False) or getattr(self, "_quit_requested", False)
+                or (previous is not None and not previous.isFinished())):
+            debug_log("start_daemon ignored: stopping, quitting or the old daemon is still running", "desktop")
+            return
         self._daemon_stop_expected = False
         self._notifications.reset_downloads()
         self._settings_baseline = None
@@ -3547,16 +3656,15 @@ class JarvisSystemTray:
                     # Clear callbacks
                     set_diary_update_callbacks()
                 else:
-                    # No dialog - simple wait
-                    # Note: We avoid QThread.terminate() as it can corrupt state
+                    # No dialog: the wait runs on a worker so the app stays responsive.
                     from jarvis.daemon import request_stop
                     request_stop()
 
-                    if not thread.wait(shutdown_wait_timeout_sec * 1000):
+                    def on_slow():
                         self.log_signals.new_log.emit("⚠️ Daemon taking longer than expected...\n")
                         debug_log("daemon thread not responding to stop request", "desktop")
-                        # Wait up to 3x timeout total before giving up
-                        thread.wait(shutdown_wait_timeout_sec * 2000)
+
+                    _wait_for_daemon_stop_async(thread, shutdown_wait_timeout_sec, on_slow)
 
                 if not thread.isFinished():
                     # Keep ownership until finished arrives. Starting a second
@@ -3708,6 +3816,11 @@ class JarvisSystemTray:
             # Ensure dialog is closed
             if diary_dialog:
                 diary_dialog.close()
+            # A Quit clicked during the wait runs now that the daemon is dealt with.
+            skip_diary = getattr(self, "_quit_after_stop", None)
+            if skip_diary is not None:
+                self._quit_after_stop = None
+                QTimer.singleShot(0, lambda: self.quit_app(skip_diary=skip_diary))
 
     def check_daemon_status(self) -> None:
         """Check if the daemon process/thread is still running.
@@ -3751,6 +3864,13 @@ class JarvisSystemTray:
             skip_diary: If True, skips the diary dialog during shutdown.
                        Used when quitting for an update to allow faster exit.
         """
+        self._quit_requested = True
+        if getattr(self, "_stop_in_progress", False):
+            # Quitting now would cut the running stop short; it quits when it has finished.
+            debug_log("quit deferred until the daemon has stopped", "desktop")
+            self._quit_after_stop = skip_diary
+            return
+
         # Stop daemon if running
         if self.is_listening:
             self.stop_daemon(show_diary_dialog=not skip_diary)
@@ -4065,6 +4185,44 @@ class ModelCheckWorker(KeepAliveWorker):
             debug_log(f"model check failed: {type(e).__name__}", "desktop")
             required = []
         self.check_done.emit(required, installed)
+
+
+class _DaemonStopWorker(KeepAliveWorker):
+    """Worker thread that waits for the bundled daemon's thread to end after a stop request."""
+
+    slow = pyqtSignal()
+    check_done = pyqtSignal()
+
+    def __init__(self, thread, timeout_sec: int):
+        super().__init__()
+        self._thread = thread
+        self._timeout_ms = timeout_sec * 1000
+
+    def run(self):
+        try:
+            # Never QThread.terminate(): it can corrupt state. Three times the timeout in all.
+            if not self._thread.wait(self._timeout_ms):
+                self.slow.emit()
+                self._thread.wait(self._timeout_ms * 2)
+        except Exception as exc:
+            debug_log(f"waiting for the daemon failed: {type(exc).__name__}", "desktop")
+        finally:
+            # The stop waits for this signal, so it is sent whatever happened.
+            self.check_done.emit()
+
+
+def _wait_for_daemon_stop_async(thread, timeout_sec: int, on_slow) -> None:
+    """Run ``_DaemonStopWorker`` while keeping the Qt event loop responsive."""
+    from PyQt6.QtCore import QEventLoop
+
+    worker = _DaemonStopWorker(thread, timeout_sec)
+    loop = QEventLoop()
+    worker.slow.connect(on_slow)
+    worker.check_done.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    # A loop refuses to run while Qt is exiting; callers still need the daemon to have ended.
+    worker.wait()
 
 
 def _check_ollama_server_async() -> tuple[bool, object]:
