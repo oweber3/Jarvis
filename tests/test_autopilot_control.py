@@ -66,7 +66,7 @@ class Hands:
             self.done.append((action, name) if text is None else (action, name, text))
         return self.pattern
 
-    def bring_front(self, hwnd):
+    def bring_front(self, hwnd, stop=None):
         pass
 
     def window_class(self, hwnd):

@@ -7,8 +7,10 @@ import pytest
 
 from jarvis.autopilot import planner
 from jarvis.autopilot.control import Hands
+from jarvis.llm.errors import RequestCancelled
 from jarvis.platform.windows import apps, displays, ui_automation as ui, windows_mgmt as wm
 from jarvis.tools.confirmation import get_confirmation_store
+from jarvis.tools.types import OUTCOME_UNKNOWN_REPLY
 from tests.test_autopilot_control import element, hit, rig as rig, target, wait
 
 
@@ -29,14 +31,16 @@ def desktop(rig, monkeypatch):
         return dict(application=names.get(w.process, w.process), process=w.process,
                     state="normal", monitor=current.get(hwnd, "display1"))
 
-    def focus(hwnd):
+    def focus(hwnd, before=lambda: None):
+        before()
         actions.append(("switch", hwnd))
         rig.screen.hwnd = hwnd
         rig.screen.targets = (target("Mistral", "tabitem"),)
         rig.hands.at = rig.hands.focus = hit(element("tabitem", "Mistral"), hwnd=hwnd, pid=80, process="chrome")
         return True
 
-    def place(hwnd, monitor, rectangle=None, state="restore", **kwargs):
+    def place(hwnd, monitor, rectangle=None, state="restore", *, before=lambda: None, **kwargs):
+        before()
         actions.append(("place", hwnd, monitor.device, rectangle))
         current[hwnd] = monitor.device
         return {"state": state}
@@ -181,3 +185,98 @@ def test_live_move_never_replays_when_ids_change(desktop):
 def test_no_close_raw_handle_or_malformed_action(item):
     from tests.test_autopilot_control import seen
     assert planner.parse_control(json.dumps({"kind": "act", "do": [item]}), seen()) is None
+
+
+REAL_PLACE, REAL_FOCUS = wm.place_window, wm._focus_window
+
+
+@pytest.fixture
+def moving(desktop, monkeypatch):
+    """The real placement over a small fake window manager. ``at`` runs after each step it takes."""
+    d = desktop
+    fake = SimpleNamespace(rect=(10, 20, 410, 320), state="maximised", device="display1", steps=[], at={})
+
+    def took(step):
+        fake.steps.append(step)
+        fake.at.get(step, lambda: None)()
+
+    def move(hwnd, rect):
+        fake.rect, fake.device = rect, d.monitors[rect[0] >= 800].device
+        took("move")
+
+    def show(hwnd, kind):
+        fake.state = {"restore": "normal", "maximise": "maximised", "minimise": "minimised"}[kind]
+        if kind == "maximise":
+            fake.rect = next(m.work_area for m in d.monitors if m.device == fake.device)
+        took(kind)
+    listed = ui.window_facts
+    monkeypatch.setattr(ui, "window_facts", lambda h: dict(listed(h), state=fake.state, monitor=fake.device)
+                        if h == 8 else listed(h))
+    from contextlib import nullcontext
+    monkeypatch.setattr(displays, "per_monitor_dpi", nullcontext)
+    for name, value in (("place_window", REAL_PLACE), ("_move_outer", move), ("_show_window", show),
+                        ("_window_state", lambda h: fake.state), ("_window_monitor", lambda h: fake.device),
+                        ("_outer_rect", lambda h: fake.rect), ("_visible_rect", lambda h: fake.rect)):
+        monkeypatch.setattr(wm, name, value)
+    fake.d = d
+    return fake
+
+
+INTERRUPTIONS = {
+    "stop": lambda d: d.rig.service.handle_request({"type": "stop"}),
+    "takeover": lambda d: d.rig.hands.on_user(),
+    "recycled": lambda d: d.windows.__setitem__(1, replace(d.windows[1], pid=81)),
+}
+
+
+@pytest.mark.parametrize("last", ["restore", "move"])
+@pytest.mark.parametrize("why", INTERRUPTIONS)
+def test_an_interrupted_move_takes_no_further_step(moving, why, last):
+    d = moving.d
+    moving.at[last] = lambda: INTERRUPTIONS[why](d)
+    d.answers += [{"a": "window", "t": "w2", "op": "move", "monitor": "other"}] * 2
+    try:
+        d.rig.service.instruct("move Chrome to the other screen")
+    except RequestCancelled:
+        pass
+    assert moving.steps == ["restore", "move"][:1 + (last == "move")]
+    assert len(d.prompts) == 1 and "Finished." not in d.rig.said
+
+
+def test_an_undisturbed_maximised_window_moves_and_fills_the_other_screen(moving):
+    moving.d.answers.append({"a": "window", "t": "w2", "op": "move", "monitor": "other"})
+    moving.d.rig.service.instruct("move Chrome to the other screen")
+    wait(lambda: moving.d.rig.said)
+    assert moving.steps == ["restore", "move", "maximise"] and moving.device == "display2"
+
+
+def test_a_window_that_refuses_its_place_is_not_moved_again(moving, monkeypatch):
+    d = moving.d
+    monkeypatch.setattr(wm, "_move_outer", lambda h, rect: moving.steps.append("move"))
+    monkeypatch.setattr(wm, "_SETTLE_SEC", 0)
+    d.answers += [{"a": "window", "t": "w2", "op": "left"}] * 2
+    reply = d.rig.service.instruct("put Chrome on the left")
+    assert len(d.prompts) == 1 and OUTCOME_UNKNOWN_REPLY in " ".join([reply or "", *d.rig.said])
+
+
+@pytest.mark.parametrize("stopped_after", ["restore", "refused"])
+def test_a_stop_between_the_steps_of_bringing_a_window_forward_ends_there(monkeypatch, stopped_after):
+    calls, stopped = [], []
+
+    class User:
+        def IsIconic(self, hwnd): return stopped_after == "restore"
+        def SetForegroundWindow(self, hwnd): calls.append("front"); stopped.append(1); return 0
+        def BringWindowToTop(self, hwnd): calls.append("top")
+        def GetForegroundWindow(self): return 0
+        def GetWindowThreadProcessId(self, hwnd, _): return 0
+        def AttachThreadInput(self, *_): return True
+
+    def before():
+        if stopped:
+            raise RequestCancelled()
+    monkeypatch.setattr(wm, "_user32", User)
+    monkeypatch.setattr(wm, "_check_window", lambda *_: None)
+    monkeypatch.setattr(wm, "_show_window", lambda h, kind: (calls.append(kind), stopped.append(1)))
+    with pytest.raises(RequestCancelled):
+        REAL_FOCUS(8, before)
+    assert calls == (["restore"] if stopped_after == "restore" else ["front"])

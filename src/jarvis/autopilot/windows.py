@@ -6,8 +6,9 @@ import time
 import unicodedata
 
 from ..debug import debug_log
+from ..llm.errors import RequestCancelled
 from ..platform.windows import apps, displays, ui_automation as ui, windows_mgmt as wm
-from ..platform.windows._bounded import run_bounded
+from ..platform.windows._bounded import ActionOutcomeUnknown, run_bounded
 from ..utils.redact import redact
 from .observer import OpenWindow, _app_key
 
@@ -105,7 +106,15 @@ def perform(act, cfg, stop):
     """Never look a disappeared handle up by name, or let its operation reach a replacement process."""
     from .control import CannotAct, Changed, _check
     w = act.window
-    deadline = time.monotonic() + 10
+    deadline, steps = time.monotonic() + 10, 0
+
+    def before():
+        """Ahead of every step: the request still stands, and the handle is still this window's."""
+        nonlocal steps
+        _check(stop)
+        if time.monotonic() >= deadline or ui._window_pid_of(w.hwnd) != w.pid:
+            raise Changed()
+        steps += 1
 
     def run():
         _check(stop)
@@ -117,18 +126,20 @@ def perform(act, cfg, stop):
         if (not info or info["monitor"] != w.monitor or info["state"] != w.state
                 or (info["application"] or w.process) != w.application):
             raise Changed()
-        _check(stop)
-        if time.monotonic() >= deadline or ui._window_pid_of(w.hwnd) != w.pid:
-            raise Changed()
         try:
             if placement:
-                wm.place_window(w.hwnd, *placement, deadline=deadline)
+                wm.place_window(w.hwnd, *placement, deadline=deadline, before=before)
             elif act.text == "switch":
-                if not wm._focus_window(w.hwnd):
+                if not wm._focus_window(w.hwnd, before):
                     raise CannotAct("Windows did not let me switch to that window.")
             else:
+                before()
                 wm._show_window(w.hwnd, act.text)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RequestCancelled, Changed) as exc:
+            if steps:
+                raise ActionOutcomeUnknown("The window was only partly arranged.") from exc
+            if isinstance(exc, (RequestCancelled, Changed)):
+                raise
             if ui._window_pid_of(w.hwnd) != w.pid:
                 raise Changed() from None
             raise CannotAct("Windows could not verify that window arrangement.") from None

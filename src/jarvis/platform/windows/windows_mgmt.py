@@ -220,11 +220,18 @@ def _show_window(hwnd: int, action: str):
     raise OSError('The application did not reach the requested window state.')
 
 
-def _focus_window(hwnd: int) -> bool:
+def _go_ahead() -> None:
+    """The default for ``before``: nothing can call the operation off."""
+
+
+def _focus_window(hwnd: int, before: Callable[[], None] = _go_ahead) -> bool:
+    """Bring a window to the front. ``before`` runs ahead of every step and raises to call off the rest."""
     user = _user32()
     _check_window(user, hwnd)
     if user.IsIconic(hwnd):
+        before()
         _show_window(hwnd, 'restore')
+    before()
     if not user.SetForegroundWindow(hwnd):
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         kernel.GetCurrentThreadId.restype = wintypes.DWORD
@@ -238,6 +245,7 @@ def _focus_window(hwnd: int) -> bool:
                 if thread and thread != current and thread not in attached and user.AttachThreadInput(current, thread, True):
                     attached.append(thread)
             _check_window(user, hwnd)
+            before()
             user.BringWindowToTop(hwnd)
             user.SetForegroundWindow(hwnd)
         finally:
@@ -374,7 +382,8 @@ def _wait_until(condition, deadline: float, limit: float = _SETTLE_SEC) -> bool:
         time.sleep(0.02)
 
 
-def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float) -> displays.Rectangle:
+def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float,
+               before: Callable[[], None] = _go_ahead) -> displays.Rectangle:
     """Move the visible frame onto ``target``, compensating for invisible borders.
 
     A move between monitors of different DPI makes the window rescale and change
@@ -386,6 +395,7 @@ def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float) -> displa
         visible, outer = _visible_rect(hwnd), _outer_rect(hwnd)
         left, top = visible[0] - outer[0], visible[1] - outer[1]
         right, bottom = outer[2] - visible[2], outer[3] - visible[3]
+        before()
         _move_outer(hwnd, (target[0] - left, target[1] - top, target[2] + right, target[3] + bottom))
         _wait_until(lambda: _close_to(_visible_rect(hwnd), target), deadline)
         actual = _visible_rect(hwnd)
@@ -401,12 +411,14 @@ def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float) -> displa
 
 
 def place_window(hwnd: int, monitor: displays.Monitor, rectangle: displays.Rectangle | None = None,
-                 state: str = 'restore', *, deadline: float | None = None) -> dict:
+                 state: str = 'restore', *, deadline: float | None = None,
+                 before: Callable[[], None] = _go_ahead) -> dict:
     """Move a window onto ``monitor`` and verify where it actually ended up.
 
     ``rectangle`` is the visible frame in physical pixels inside the work area; without it the
     window keeps its size, clamped into the work area. ``state='maximise'`` fills the work area
-    of ``monitor``. ``deadline`` is a ``time.monotonic()`` instant shared with the caller.
+    of ``monitor``. ``deadline`` is a ``time.monotonic()`` instant shared with the caller. ``before``
+    runs ahead of every restore, move, retry and maximise, and raises to call off the rest.
     """
     state = normalise_window_word(state)
     target = validate_placement(monitor, rectangle, state)
@@ -414,9 +426,11 @@ def place_window(hwnd: int, monitor: displays.Monitor, rectangle: displays.Recta
         deadline = time.monotonic() + _PLACEMENT_BUDGET_SEC
     with displays.per_monitor_dpi():
         if _window_state(hwnd) != 'normal':
+            before()
             _show_window(hwnd, 'restore')
-        landed = _settle_on(hwnd, target or _preserved_rectangle(hwnd, monitor), deadline)
+        landed = _settle_on(hwnd, target or _preserved_rectangle(hwnd, monitor), deadline, before)
         if state == 'maximise':
+            before()
             _show_window(hwnd, 'maximise')
             if not _wait_until(lambda: _close_to(_visible_rect(hwnd), monitor.work_area), deadline):
                 raise OSError('The application did not fill the destination display.')

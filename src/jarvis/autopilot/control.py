@@ -119,12 +119,12 @@ class Hands:
         from ..platform.windows import control_actions
         return control_actions.act(x, y, expected, kind, name, action, text, stop)
 
-    def bring_front(self, hwnd: int) -> None:
+    def bring_front(self, hwnd: int, stop: Any = None) -> None:
         """Give the window the focus when one of Jarvis's own has it, as after a request typed in the chat."""
         from ..platform.windows import ui_automation, windows_mgmt
         front = ui_automation._foreground_hwnd()
         if front != hwnd and ui_automation._window_pid_of(front) in self.own_processes():
-            windows_mgmt._focus_window(hwnd)
+            windows_mgmt._focus_window(hwnd, lambda: _check(stop))
 
     def window_class(self, hwnd: int) -> str:
         import win32gui
@@ -328,7 +328,7 @@ class Executor:
             raise Changed()
         return None
 
-    def judge(self, act: Act, observation: Observation) -> Judgement:
+    def judge(self, act: Act, observation: Observation, stop: Any = None) -> Judgement:
         """How safe ``act`` is on the screen as it is now. Raises ``Changed`` when the screen is another one."""
         if act.kind == WAIT:
             return Judgement(SAFE)
@@ -337,7 +337,7 @@ class Executor:
                 raise Changed()
             return Judgement(SAFE, proposed=act)
         if act.point is None:
-            self.hands.bring_front(observation.hwnd)
+            self.hands.bring_front(observation.hwnd, stop)
         return self._judge_now(act, observation)
 
     def _judge_now(self, act: Act, observation: Observation) -> Judgement:
@@ -451,7 +451,7 @@ class Executor:
                 approved: Any = None) -> str:
         """Check the immutable judgement again, including at every physical dispatch boundary."""
         if act.kind == WINDOW:
-            if judged.tier != SAFE or judged != self.judge(act, observation):
+            if judged.tier != SAFE or judged != self.judge(act, observation, stop):
                 raise Changed()
             return windows.perform(act, self._cfg, stop)
 

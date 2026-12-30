@@ -575,7 +575,14 @@ class ControlLoop:
             if act.kind in (APP, SITE):
                 judgement = self._launch_judgement(act, pending.task)
             else:
-                judgement = self._executor.judge(act, pending.seen)
+                signal, _ = self._checker(pending.session, pending.task)
+                stop = _ActionStop(signal, self, pending.looked, pending.task.trace)
+                try:
+                    judgement = self._executor.judge(act, pending.seen, stop)
+                except RequestCancelled:
+                    if signal.is_set():
+                        raise
+                    raise Changed() from None  # the user took over
                 for point, hit in ((act.point, judgement.hit), (act.end, judgement.destination)):
                     if point in pending.batch_hits and pending.batch_hits[point] != hit:
                         raise Changed()
