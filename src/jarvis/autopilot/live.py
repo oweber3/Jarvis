@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
@@ -17,14 +18,16 @@ def words(text):
 
 
 class Speech:
-    """One decision in flight. More words replace the queued prefix, never the action record."""
+    """One decision in flight. More words replace the queued prefix. Control acts on the full reading alone."""
 
     def __init__(self, service, session, valid):
         self.service, self.session, self.valid = service, session, valid
         self.number = session.utterances
+        self.began = time.monotonic()
         self.trace = Trace(session.log)
         self.level = session.level
         self.cancel = threading.Event()
+        self.settled = threading.Event()  # it has words that replaced the request before it, or none came
         self.progress = Progress()
         self.idle = threading.Event()
         self.idle.set()
@@ -36,12 +39,12 @@ class Speech:
         self.previous = ""
         self.cut = False
         self._finished = False
-        self.history, self.done = [], []
+        self.history = []
         self.steps = 0
+        self.prepared = None     # Control's decision on a partial reading: words, step, look and its time
         self.shown = None
         self.failed = False      # the last reading could not be answered; the finished sentence may try again
         self.addressed = False   # the user said Jarvis's name
-        self.uncertain = False
         threading.Thread(target=self._prepare, daemon=True, name="autopilot-look").start()
 
     def is_set(self):
@@ -76,7 +79,7 @@ class Speech:
             return
         with self._lock:
             current = words(text)
-            if self._finished or self.uncertain or not final and self.failed:
+            if self._finished or not final and self.failed:
                 return
             if not final and words(self._last)[:len(current)] == current:
                 return
@@ -85,9 +88,10 @@ class Speech:
                 return
             self.trace.request(text, final=final, addressed=self.addressed, control=bool(self.session.loop))
             self._finished = final
+            self.settled.set()
             deciding = words(self._deciding)
-            if deciding and current[:len(deciding)] != deciding:
-                self._revision.set()  # only revisions to words already being acted on invalidate a decision
+            if deciding and (current if final else current[:len(deciding)]) != deciding:
+                self._revision.set()  # those words were taken back, or are not all that was said
                 self._revision = threading.Event()
             self._last = text
             self._next = text, language, final, self._revision
@@ -96,13 +100,26 @@ class Speech:
             self.idle.clear()
         threading.Thread(target=self._run, daemon=True, name="autopilot-speech").start()
 
+    def take(self, text):
+        """The decision already made on exactly these words, once."""
+        ready, self.prepared = self.prepared, None
+        return ready[1:] if ready and words(ready[0]) == words(text) else None
+
+    def close(self):
+        """The full reading is over. Words that never became a finished instruction do and show nothing."""
+        with self._lock:
+            unfinished = not self._finished
+        if unfinished and not self.cancel.is_set():
+            self.service.retire_speech(self)
+        self.settled.set()
+
     def _run(self):
         from ..daemon import query_lock
         from ..tools.request_scope import request_scope
         service = self.service
         while True:
             with self._lock:
-                if self._next is None or self.is_set() or self.uncertain or self.failed and not self._next[2]:
+                if self._next is None or self.is_set() or self.failed and not self._next[2]:
                     self.idle.set()
                     return
                 self.failed = False
@@ -119,12 +136,12 @@ class Speech:
                             self.trace.event("reply", say=self.shown[1])
                             if not task.following:
                                 self.trace.finish("verified partial step")
-                            service._deliver_text(self.shown[1])
+                            service._deliver_text(self.shown[1], self.session)
                     continue
                 with query_lock(timeout=10), request_scope("voice", text):
                     reply = service.instruct(text, language, signal, voice=self, partial=not final)
-                if not self.uncertain and not signal.is_set() and final:
-                    if reply is None and self.aside and not self.done and not self.shown:
+                if not signal.is_set() and final:
+                    if reply is None and self.aside and not self.shown:
                         self.aside(text)
                     else:
                         if reply:
@@ -148,10 +165,3 @@ class Speech:
                 if final and not signal.is_set():
                     self.progress.stop()
                     service.answer_speech(self, NO_MODEL)
-            finally:
-                if self.uncertain and not self.is_set():
-                    from ..tools.types import OUTCOME_UNKNOWN_REPLY
-                    self.progress.stop()
-                    self.trace.event("reply", say=OUTCOME_UNKNOWN_REPLY)
-                    self.trace.finish("unknown outcome")
-                    service._deliver_text(OUTCOME_UNKNOWN_REPLY)

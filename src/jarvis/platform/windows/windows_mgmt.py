@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Callable
 import time
 
 from .apps import name_tokens
@@ -43,6 +44,7 @@ def _user32():
         'GetForegroundWindow': ([], wintypes.HWND),
         'GetShellWindow': ([], wintypes.HWND),
         'GetClassNameW': ([wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+        'BringWindowToTop': ([wintypes.HWND], wintypes.BOOL),
         'SetForegroundWindow': ([wintypes.HWND], wintypes.BOOL),
         'ShowWindowAsync': ([wintypes.HWND, ctypes.c_int], wintypes.BOOL),
         'PostMessageW': ([wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], wintypes.BOOL),
@@ -101,7 +103,7 @@ def _is_desktop(user, hwnd, shell) -> bool:
     return name.value in DESKTOP_WINDOW_CLASSES
 
 
-def list_windows() -> list[Window]:
+def list_windows(*, accept: Callable[[int, int, str], bool] | None = None) -> list[Window]:
     """Visible, unowned, titled, non-cloaked application windows; never the desktop itself."""
     import psutil
     user = _user32()
@@ -117,14 +119,16 @@ def list_windows() -> list[Window]:
         length = user.GetWindowTextLengthW(hwnd)
         if not length:
             return True
-        title = ctypes.create_unicode_buffer(length + 1)
-        user.GetWindowTextW(hwnd, title, len(title))
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         try:
             process = Path(psutil.Process(pid.value).name()).stem
         except (psutil.Error, OSError):
             process = ''
+        if accept is not None and not accept(int(hwnd), pid.value, process):
+            return True  # an excluded window's caption is never copied
+        title = ctypes.create_unicode_buffer(length + 1)
+        user.GetWindowTextW(hwnd, title, len(title))
         windows.append(Window(int(hwnd), title.value, process, pid.value))
         return True
 
@@ -216,23 +220,37 @@ def _show_window(hwnd: int, action: str):
     raise OSError('The application did not reach the requested window state.')
 
 
-def _focus_window(hwnd: int) -> bool:
+def _go_ahead() -> None:
+    """The default for ``before``: nothing can call the operation off."""
+
+
+def _focus_window(hwnd: int, before: Callable[[], None] = _go_ahead) -> bool:
+    """Bring a window to the front. ``before`` runs ahead of every step and raises to call off the rest."""
     user = _user32()
     _check_window(user, hwnd)
     if user.IsIconic(hwnd):
+        before()
         _show_window(hwnd, 'restore')
+    before()
     if not user.SetForegroundWindow(hwnd):
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         kernel.GetCurrentThreadId.restype = wintypes.DWORD
         current = kernel.GetCurrentThreadId()
         foreground = user.GetForegroundWindow()
         other = user.GetWindowThreadProcessId(foreground, None) if foreground else 0
-        attached = bool(other and other != current and user.AttachThreadInput(current, other, True))
+        target = user.GetWindowThreadProcessId(hwnd, None)
+        attached = []
         try:
+            for thread in (other, target):
+                if thread and thread != current and thread not in attached and user.AttachThreadInput(current, thread, True):
+                    attached.append(thread)
+            _check_window(user, hwnd)
+            before()
+            user.BringWindowToTop(hwnd)
             user.SetForegroundWindow(hwnd)
         finally:
-            if attached:
-                user.AttachThreadInput(current, other, False)
+            for thread in reversed(attached):
+                user.AttachThreadInput(current, thread, False)
     deadline = time.monotonic() + 1
     while time.monotonic() < deadline:
         if user.GetForegroundWindow() == hwnd:
@@ -364,7 +382,8 @@ def _wait_until(condition, deadline: float, limit: float = _SETTLE_SEC) -> bool:
         time.sleep(0.02)
 
 
-def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float) -> displays.Rectangle:
+def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float,
+               before: Callable[[], None] = _go_ahead) -> displays.Rectangle:
     """Move the visible frame onto ``target``, compensating for invisible borders.
 
     A move between monitors of different DPI makes the window rescale and change
@@ -376,6 +395,7 @@ def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float) -> displa
         visible, outer = _visible_rect(hwnd), _outer_rect(hwnd)
         left, top = visible[0] - outer[0], visible[1] - outer[1]
         right, bottom = outer[2] - visible[2], outer[3] - visible[3]
+        before()
         _move_outer(hwnd, (target[0] - left, target[1] - top, target[2] + right, target[3] + bottom))
         _wait_until(lambda: _close_to(_visible_rect(hwnd), target), deadline)
         actual = _visible_rect(hwnd)
@@ -391,12 +411,14 @@ def _settle_on(hwnd: int, target: displays.Rectangle, deadline: float) -> displa
 
 
 def place_window(hwnd: int, monitor: displays.Monitor, rectangle: displays.Rectangle | None = None,
-                 state: str = 'restore', *, deadline: float | None = None) -> dict:
+                 state: str = 'restore', *, deadline: float | None = None,
+                 before: Callable[[], None] = _go_ahead) -> dict:
     """Move a window onto ``monitor`` and verify where it actually ended up.
 
     ``rectangle`` is the visible frame in physical pixels inside the work area; without it the
     window keeps its size, clamped into the work area. ``state='maximise'`` fills the work area
-    of ``monitor``. ``deadline`` is a ``time.monotonic()`` instant shared with the caller.
+    of ``monitor``. ``deadline`` is a ``time.monotonic()`` instant shared with the caller. ``before``
+    runs ahead of every restore, move, retry and maximise, and raises to call off the rest.
     """
     state = normalise_window_word(state)
     target = validate_placement(monitor, rectangle, state)
@@ -404,9 +426,11 @@ def place_window(hwnd: int, monitor: displays.Monitor, rectangle: displays.Recta
         deadline = time.monotonic() + _PLACEMENT_BUDGET_SEC
     with displays.per_monitor_dpi():
         if _window_state(hwnd) != 'normal':
+            before()
             _show_window(hwnd, 'restore')
-        landed = _settle_on(hwnd, target or _preserved_rectangle(hwnd, monitor), deadline)
+        landed = _settle_on(hwnd, target or _preserved_rectangle(hwnd, monitor), deadline, before)
         if state == 'maximise':
+            before()
             _show_window(hwnd, 'maximise')
             if not _wait_until(lambda: _close_to(_visible_rect(hwnd), monitor.work_area), deadline):
                 raise OSError('The application did not fill the destination display.')

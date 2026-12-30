@@ -1624,9 +1624,48 @@
         "auto pilot guide",
         "switch to guide",
         "switch to guide mode",
+        "switch back to guide",
+        "switch back to guide mode",
+        "change to guide",
+        "change to guide mode",
         "go back to guide",
+        "go back to guide mode",
+        "go to guide mode",
+        "back to guide",
+        "back to guide mode",
+        "guide mode",
+        "guide only",
+        "guide me instead",
         "just guide me",
+        "only guide me",
         "just show me"
+      ]
+    },
+    {
+      "id": "autopilot.hand_back",
+      "family": "autopilot",
+      "tool": "autopilotControl",
+      "args": {
+        "action": "hand_back"
+      },
+      "reply": null,
+      "phrases": [
+        "stop controlling",
+        "stop controlling my computer",
+        "stop controlling my pc",
+        "stop control mode",
+        "turn off control mode",
+        "exit control mode",
+        "leave control mode",
+        "end control mode",
+        "give me control",
+        "give me back control",
+        "give me control back",
+        "give control back",
+        "hand back control",
+        "let me take over",
+        "i will take over",
+        "ill take over"
       ]
     },
     {

@@ -521,7 +521,7 @@ def test_output_recovery_only_retries_before_playback_and_preserves_capture(audi
         done.set()
 
     try:
-        player.speak('One.', completion_callback=lambda: finish('done'), failure_callback=lambda: finish('failed'))
+        player.speak('One.', completion_callback=lambda: finish('done'), failure_callback=lambda _begun: finish('failed'))
         deadline = time.monotonic() + 3
         while not done.wait(.01) and time.monotonic() < deadline:
             if listener:

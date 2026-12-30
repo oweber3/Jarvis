@@ -13,6 +13,7 @@ from ..types import ToolExecutionResult
 
 _ACTIONS = ["start", "stop", "status"]
 _LEVELS = ["guide", "control"]
+_HAND_BACK = "hand_back"  # from the user's own phrases, not offered to a model
 
 
 def _fail(message: str) -> ToolExecutionResult:
@@ -48,7 +49,7 @@ class AutopilotControlTool(Tool):
         from ...autopilot import session
         from ..request_scope import from_phone, user_command
         action = str((args or {}).get("action") or "").strip().lower()
-        if action not in _ACTIONS:
+        if action not in (*_ACTIONS, _HAND_BACK):
             return _fail(f"Unknown action '{action}'. Use one of: {', '.join(_ACTIONS)}.")
         level = str((args or {}).get("level") or _LEVELS[0]).strip().lower()
         if level not in _LEVELS:
@@ -63,6 +64,10 @@ class AutopilotControlTool(Tool):
         if action == "stop":
             return ToolExecutionResult(True, "Autopilot is off." if service.stop("asked")
                                        else "Autopilot was not on.")
+        if action == _HAND_BACK:
+            if service.level != "control":
+                return ToolExecutionResult(True, "I am not in control.")
+            return ToolExecutionResult(True, service.hand_back())
         if from_phone():
             debug_log("autopilotControl start refused: the request came from a phone", "autopilot")
             return _fail("Autopilot shows things on the PC screen, so it can only be started at the PC.")

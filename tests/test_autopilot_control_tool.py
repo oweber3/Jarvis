@@ -63,6 +63,15 @@ def test_the_phrase_says_which_level(controllable, tool, mock_config, text, leve
     assert controllable.service.level == level
 
 
+@pytest.mark.parametrize("level", ["control", "guide", None])
+def test_giving_control_back_lowers_control_and_starts_nothing(controllable, tool, mock_config, level):
+    from jarvis.fastpath.dispatcher import dispatch, match_command
+    if level:
+        controllable.service.start(level)
+    dispatch(match_command("give me back control", mock_config, "en"), None, mock_config, "", "en", quiet=True)
+    assert controllable.service.level == ("guide" if level else None)
+
+
 @pytest.mark.parametrize("text", ["take control of the meeting", "control my lights", "take over"])
 def test_similar_words_do_not_start_control(text):
     from jarvis.fastpath.matcher import match

@@ -1192,6 +1192,8 @@ def _run_reply_engine(db, cfg, tts, text, dialogue_memory, language, quiet, addr
                         "Action completed." if _exec_res.success else (_exec_res.error_message or "Action failed.")
                     )
             return _deliver_reply(redact(_reply), redacted, cfg, tts, dialogue_memory, quiet)
+        elif _conf_status == VoiceResponseStatus.UNCLEAR:
+            return _deliver_reply("Please answer yes or no.", redacted, cfg, tts, dialogue_memory, quiet)
         elif _conf_status == VoiceResponseStatus.NEGATIVE:
             _reply = "Action cancelled."
             return _deliver_reply(_reply, redacted, cfg, tts, dialogue_memory, quiet)

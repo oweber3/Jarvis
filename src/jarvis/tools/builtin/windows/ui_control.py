@@ -29,7 +29,9 @@ _WORDS_DIR = Path(__file__).resolve().parent / 'control_words'
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
 
 _TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields',
-                'autopilot_dialog', 'autopilot_console')
+                'autopilot_dialog', 'autopilot_console', 'autopilot_delete', 'autopilot_confirm',
+                'autopilot_system', 'autopilot_accept', 'autopilot_buy', 'autopilot_install',
+                'message_fields', 'letter_fields', 'message_to', 'destination_labels', 'amount_labels')
 _TABLE_LOCK = threading.Lock()
 _TABLES: Optional[Dict[str, List[Tuple[str, ...]]]] = None
 
@@ -82,9 +84,70 @@ def autopilot_risk(name: str) -> str:
     tables = _control_words()
     if needs_dialog(name) or _contains_phrase(name, tables['autopilot_dialog']):
         return 'dialog'
-    if is_irreversible(name):
+    if _contains_phrase(name, tables['autopilot_delete']):
+        return 'delete'
+    if _contains_phrase(name, tables['autopilot_confirm']) or buys(name):
         return 'confirm'
     return ''
+
+
+def buys(name: str) -> bool:
+    return _contains_phrase(name, _control_words()['autopilot_buy'])
+
+
+def installs(label: str, *, sentence: bool = False) -> bool:
+    """A button that installs starts or ends with the word. In a question it can stand anywhere."""
+    phrases = _control_words()['autopilot_install']
+    words = tuple(_words(label))
+    return _contains_phrase(label, phrases) if sentence else any(
+        words[:len(phrase)] == phrase or words[-len(phrase):] == phrase for phrase in phrases)
+
+
+def sends_on_enter(field: str, button: bool) -> bool:
+    """A message box, where Enter sends: known by the ``button`` beside it, or by naming whom it writes to.
+    In the body of a letter Enter starts a new line."""
+    tables = _control_words()
+    if is_search_field(field) or _contains_phrase(field, tables['letter_fields']):
+        return False
+    if button:
+        return not _words(field) or _contains_phrase(field, tables['message_fields'])
+    words = tuple(_words(field))
+    return any(len(words) > len(phrase) and words[:len(phrase)] == phrase for phrase in tables['message_fields'])
+
+
+def destination_label(text: str, amounts: bool = False) -> Tuple[str, str]:
+    """The label of a recipient or amount and what follows it: ``("to", "Alex")`` for "To: Alex", ``("to", "")`` for
+    a field called "To", ``("", "")`` for anything else, such as "To do"."""
+    label, colon, rest = str(text or '').partition(':')
+    tables = _control_words()
+    if tuple(_words(label)) not in tables['destination_labels'] + (tables['amount_labels'] if amounts else []):
+        return '', ''
+    return ' '.join(_words(label)), rest.strip() if colon else ''
+
+
+def message_recipient(field: str) -> str:
+    """The person or channel a message box names, as in "Type a message to Alex"."""
+    if is_search_field(field) or _contains_phrase(field, _control_words()['letter_fields']):
+        return ''
+    words = tuple(_words(field))
+    lead = max((p for p in _control_words()['message_to'] if len(words) > len(p) and words[:len(p)] == p),
+               key=len, default=())
+    if not lead:
+        return ''
+    spans = [match.end() for match in _WORD_RE.finditer(field)]
+    return field[spans[len(lead) - 1]:].strip(' :')
+
+
+def access_key(label: str, letter: str) -> bool:
+    return any(word.startswith(letter) for word in _words(label))
+
+
+def autopilot_accept(name: str) -> bool:
+    return is_generic_accept(name) or tuple(_words(name)) in _control_words()['autopilot_accept']
+
+
+def system_location(name: str) -> bool:
+    return _contains_phrase(name, _control_words()['autopilot_system'])
 
 
 def is_search_field(name: str) -> bool:

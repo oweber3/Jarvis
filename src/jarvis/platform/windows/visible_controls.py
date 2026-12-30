@@ -10,7 +10,7 @@ OpenSky contributors, MIT licence; see THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from ...debug import debug_log
 from . import ui_automation as uia
@@ -29,6 +29,7 @@ _CACHED = {  # UIA property ids held by the one cache request
     'offscreen': 30022, 'expand': 30070, 'selected': 30079, 'toggle': 30086, 'can_toggle': 30041,
     **uia.PASSWORD_PROPERTIES,
 }
+_VALUE = 30045
 _FIELDS = frozenset({'edit', 'combobox', 'document'})
 _SELECTABLE = frozenset({'listitem', 'tabitem', 'treeitem', 'radiobutton', 'dataitem'})
 
@@ -44,6 +45,7 @@ class Node:
     password: bool = False
     offscreen: bool = False
     state: str = ''
+    value: str = ''     # what it holds, only for a field the caller asked about
     cut: bool = False   # children were left unread
     children: List['Node'] = field(default_factory=list)
 
@@ -66,6 +68,8 @@ class VisibleControls:
     text_rects: Tuple[Rect, ...] = ()  # in the same order as texts
     dialogs: tuple[tuple[str, Rect], ...] = ()  # nested windows, for local change detection only
     title: str = field(default="", repr=False, compare=False)  # root caption for local diagnostics only
+    # Every visible named element as (kind, name, rect, state, value), past the limits above. Stays on this PC.
+    items: tuple[tuple[str, str, Rect, str, str], ...] = field(default=(), repr=False, compare=False)
 
 
 def _clip(value: object, limit: int) -> str:
@@ -87,6 +91,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     controls: List[Control] = []
     texts: dict[str, Rect] = {}
     dialogs = []
+    items = []
     stack = list(reversed(root.children))
     while stack:
         node = stack.pop()
@@ -100,6 +105,8 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
         if node.offscreen or right <= left or bottom <= top or not (
                 window[0] <= cx < window[2] and window[1] <= cy < window[3]):
             continue
+        if node.name.strip():
+            items.append((node.kind, _clip(node.name, MAX_TEXT), node.rect, node.state, _clip(node.value, MAX_TEXT)))
         if node.kind == 'window':
             dialogs.append((node.automation_id, node.rect))
         if node.kind == 'text':
@@ -115,7 +122,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     names = {control.name for control in controls}
     labels = tuple(text for text in texts if text not in names)
     return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels),
-                           tuple(dialogs), _clip(root.name, 512))
+                           tuple(dialogs), _clip(root.name, 512), tuple(items))
 
 
 def _get(element, prop: str, default=None):
@@ -136,7 +143,14 @@ def _state(element, kind: str) -> str:
     return ''
 
 
-def _node(client, element, depth: int, budget: List[int]) -> Node:
+def _value(element) -> str:
+    try:
+        return str(element.GetCurrentPropertyValue(_VALUE) or '')
+    except Exception:  # noqa: BLE001 - the field does not say
+        return ''
+
+
+def _node(client, element, depth: int, budget: List[int], wants_value: Callable[[str], bool]) -> Node:
     budget[0] -= 1
     box = element.CachedBoundingRectangle
     kind = uia.CONTROL_TYPES.get(int(element.CachedControlType), 'custom')
@@ -146,6 +160,8 @@ def _node(client, element, depth: int, budget: List[int]) -> Node:
                 password=password, offscreen=bool(_get(element, 'offscreen', False)), state=_state(element, kind))
     if password:
         return node
+    if kind in _FIELDS and node.name and wants_value(node.name):
+        node.value = _value(element)
     children = element.GetCachedChildren()
     if depth >= MAX_DEPTH:
         node.cut = bool(children and children.Length)
@@ -154,22 +170,25 @@ def _node(client, element, depth: int, budget: List[int]) -> Node:
         if budget[0] <= 0:
             node.cut = True
             break
-        node.children.append(_node(client, children.GetElement(index), depth + 1, budget))
+        node.children.append(_node(client, children.GetElement(index), depth + 1, budget, wants_value))
     return node
 
 
-def _read(client, hwnd: int, window: Optional[Rect]) -> VisibleControls:
+def _read(client, hwnd: int, window: Optional[Rect],
+          wants_value: Callable[[str], bool] = lambda name: False) -> VisibleControls:
     cache = client.uia.CreateCacheRequest()
     for prop in _CACHED.values():
         cache.AddProperty(prop)
     cache.TreeScope = client.m.TreeScope_Subtree
     cache.TreeFilter = client.uia.ControlViewCondition
-    root = _node(client, client.uia.ElementFromHandleBuildCache(hwnd, cache), 0, [MAX_NODES])
+    root = _node(client, client.uia.ElementFromHandleBuildCache(hwnd, cache), 0, [MAX_NODES], wants_value)
     return flatten(root, window or root.rect)
 
 
-def read(hwnd: int, window: Optional[Rect] = None) -> VisibleControls:
-    """The visible controls of window ``hwnd`` with their rectangles in physical pixels.
+def read(hwnd: int, window: Optional[Rect] = None,
+         wants_value: Callable[[str], bool] = lambda name: False) -> VisibleControls:
+    """The visible controls of window ``hwnd`` with their rectangles in physical pixels. ``wants_value`` picks, by
+    name, the few fields whose content is read too.
 
     Raises ``ValueError`` for a window that runs as administrator and ``OSError`` when UI Automation fails. The
     caller bounds the time (``_bounded.run_bounded``)."""
@@ -183,6 +202,6 @@ def read(hwnd: int, window: Optional[Rect] = None) -> VisibleControls:
     if protected:
         raise ValueError('I cannot verify that this window runs without administrator rights.')
     with displays.per_monitor_dpi():
-        found = uia._with_uia(_read, hwnd, window)
+        found = uia._with_uia(_read, hwnd, window, wants_value)
     debug_log(f'visible controls: {len(found.controls)}, texts: {len(found.texts)}', 'windows')
     return found

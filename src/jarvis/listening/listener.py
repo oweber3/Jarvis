@@ -14,6 +14,7 @@ import queue
 import sys
 import platform
 import re
+import weakref
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -630,6 +631,8 @@ class VoiceListener(threading.Thread):
                 synchronously on the listener thread and must not block;
                 consumers should enqueue work for their own thread if needed.
         """
+        # Cancel flags of what an Autopilot session is saying or has queued
+        self._session_speech: Any = weakref.WeakSet()
         super().__init__(daemon=True)
         self._init_startup_signals()
         self._waits: dict[threading.Event, _ReplyWait] = {}
@@ -928,10 +931,14 @@ class VoiceListener(threading.Thread):
         text_lower = text.strip().lower()
 
         if speaker_rejected:
-            from ..autopilot import session
-            if session.active() and self._is_bare_stop(extract_query_after_wake(
-                    text_lower, getattr(self.cfg, "wake_word", "jarvis"), list(getattr(self.cfg, "wake_aliases", [])))):
-                session.stop("stop phrase")
+            if (service := autopilot.get_service()) is not None and service.active:
+                from .rolling import hand_back
+                query = extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
+                                                 list(getattr(self.cfg, "wake_aliases", [])))
+                if self._is_bare_stop(query):
+                    service.stop("stop phrase")
+                else:
+                    hand_back(service, query, self._last_detected_language)
             debug_log("utterance ignored: not the owner's voice", "voice")
             print("  🔇 Heard another voice (ignored)", flush=True)
             self._wake_timestamp = None
@@ -1005,6 +1012,16 @@ class VoiceListener(threading.Thread):
         from ..autopilot import session as _autopilot
         autopilot_active, controlling = _autopilot.active(), _autopilot.in_control()
         autopilot_on = autopilot_active and (live is not None or not controlling or speaker_accepted)
+
+        if controlling:
+            from ..autopilot.answers import answer
+            query = extract_query_after_wake(text_lower, self.cfg.wake_word, list(self.cfg.wake_aliases))
+            if (not self._is_bare_stop(query)
+                    and answer(self, live, query, onset, utterance_end_time, echo_possible or received_during_tts,
+                               speaker_accepted)):
+                return
+        elif not autopilot_active and self._answer_question(text_lower, onset, utterance_end_time, speaker_accepted):
+            return
 
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
@@ -1162,7 +1179,7 @@ class VoiceListener(threading.Thread):
         # Check hot window expiry
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
-        # Speech that only an Autopilot session engaged answers no confirmation, here or in the reply engine.
+        # A Control answer has its own capture and playback checks above. Keep all other confirmations gated.
         self._speaker_accepted = speaker_accepted
         if (autopilot_active or getattr(self.cfg, "autopilot_enabled", False) is True) and self._wake_timestamp is None:
             # The normal hot window can skip wake detection. It confers no Control authority.
@@ -1234,14 +1251,13 @@ class VoiceListener(threading.Thread):
         # A stop for a running request must not answer an unrelated pending question.
         if live is not None:
             from .rolling import finish
-            finish(self, live, text_lower, utterance_start_time, utterance_end_time)
+            finish(self, live, text_lower, onset, utterance_end_time)
             return
         if controlling and self._session_only:
             self._transcript_buffer.mark_segment_processed(text_lower)
             self._end_own_engagement(engaged_here)
             return
-        if not self._session_only and self._handle_pending_confirmation(
-                text_lower, utterance_start_time, utterance_end_time):
+        if not self._session_only and self._handle_pending_confirmation(text_lower, onset, utterance_end_time):
             return
 
         # A complete routine command reuses normal dispatch, output and query lock.
@@ -1467,6 +1483,24 @@ class VoiceListener(threading.Thread):
             preview = text_lower[:50] + ("..." if len(text_lower) > 50 else "")
             print(f'  ⏳ Heard during TTS (waiting for hot window): "{preview}"', flush=True)
 
+    def _answer_question(self, text_lower: str, onset: float, end: float, speaker_accepted: bool) -> bool:
+        """A plain yes or no to the question Jarvis asked aloud, before any echo check can take it for Jarvis's own."""
+        from ..tools.confirmation import get_confirmation_store
+        if (not get_confirmation_store().has_pending_voice()
+                or self.state_manager.is_collecting() and self.state_manager.get_pending_query()):
+            return False
+        from .spoken_answers import answer
+        name = getattr(self.cfg, "wake_word", "jarvis")
+        aliases = list(getattr(self.cfg, "wake_aliases", []))
+        query = extract_query_after_wake(text_lower, name, aliases)
+        near = is_wake_word_detected(text_lower, name, list({*aliases, name}), float(
+            getattr(self.cfg, "wake_fuzzy_ratio", 0.78))) or self.state_manager.was_speech_during_hot_window(onset, end)
+        if not answer(self, query, onset, end, near=near, speaker_accepted=speaker_accepted):
+            return False
+        self.state_manager.clear_collection()
+        self._transcript_buffer.mark_segment_processed(text_lower)
+        return True
+
     def _handle_pending_confirmation(
         self, text_lower: str, utterance_start_time: float, utterance_end_time: float
     ) -> bool:
@@ -1478,7 +1512,7 @@ class VoiceListener(threading.Thread):
         """
         from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
         store = get_confirmation_store()
-        if not store.has_pending_voice():
+        if not store.has_pending_voice() or autopilot.in_control() and store.autopilot_question() is not None:
             return False
 
         wake_word = getattr(self.cfg, "wake_word", "jarvis")
@@ -1513,6 +1547,10 @@ class VoiceListener(threading.Thread):
             debug_log("Voice confirmation rejected by user", "safety")
             self._deliver_confirmed_result("Action cancelled.", False)
             return True
+        if voice_status == VoiceResponseStatus.UNCLEAR:
+            from .spoken_answers import ask_again
+            ask_again(self, store.get_pending())
+            return True
         # Unrelated speech continues. Control keeps its question until the planner
         # distinguishes a new instruction from a side question.
         debug_log(f"Voice confirmation {voice_status.value.lower()}", "safety")
@@ -1543,10 +1581,66 @@ class VoiceListener(threading.Thread):
         if self._is_engaged() or self._unspoken_replies():
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
-                self.tts.speak(text, first_audio_callback=lambda: self.track_tts_start(text, **options),
-                               completion_callback=lambda: self.echo_detector.track_tts_finish())
+                from ..autopilot.answers import playback
+                flag = threading.Event()
+                self._note_session_speech(flag, private_sources)
+                finished = playback(text, private_sources)
+                playing = None
+
+                def started():
+                    nonlocal playing
+                    self.track_tts_start(text, **options)
+                    playing = self.echo_detector.playback
+
+                def end(played=True, begun=False):
+                    # Another reply may be playing by now; only this speech ends its own tracking.
+                    if playing is not None and self.echo_detector.playback is playing:
+                        self.echo_detector.track_tts_finish()
+                    if finished:
+                        finished(played, begun)
+
+                callbacks = {"first_audio_callback": started, "completion_callback": end}
+                if getattr(self.tts, "reports_playback_failure", False) is True:
+                    callbacks["failure_callback"] = lambda begun=False: end(False, begun)
+                self.tts.speak(text, cancel=flag, **callbacks)
+            else:
+                self._show_silent_question(text, private_sources)
             return
         self._speak_reply(text, **options)
+
+    def _note_session_speech(self, flag: threading.Event, private_sources) -> None:
+        if autopilot.PRIVATE_SOURCE in private_sources:
+            with self._reply_lock:
+                self._session_speech.add(flag)
+
+    def silence_session(self) -> None:
+        """Autopilot has ended: cut off what it is saying or has queued, and open no follow-up window for it.
+        Other speech, such as a reminder, goes on."""
+        with self._reply_lock:
+            flags = set(self._session_speech)
+            latest = self._latest_spoken_reply
+            if (owner := getattr(latest, "capture_owner", None)) is not None and owner.session:
+                flags.add(latest)
+            self._session_speech.clear()
+            for flag in flags:
+                flag.set()
+                if cancel := getattr(self.tts, "cancel_request", None):
+                    cancel(flag)
+            opened = [entry for entry in self._voice_replies if entry[0] in flags]
+            self._voice_replies = tuple(entry for entry in self._voice_replies if entry not in opened)
+            if latest in flags:
+                self._latest_spoken_reply = None
+            playback = self.echo_detector.playback
+            if flags and playback and not playback.finish:
+                self.echo_detector.track_tts_finish()  # the echo tail after the cut is still Jarvis
+        for _flag, reply in opened:
+            reply.interrupt()
+        self.state_manager.cancel_hot_window_activation()
+        self.state_manager.close_hot_window()
+        if (self._latest_spoken_reply is None and not self._pending_replies and not self._is_engaged()
+                and not self.state_manager.is_collecting()):
+            set_state(AssistantState.IDLE)
+        debug_log(f"the session's speech was silenced ({len(flags)})", "voice")
 
     def _prepare_reply(self, text: str, names: list[str]) -> None:
         """Start one opted-in cloud request on the normal serial reply worker."""
@@ -1916,7 +2010,15 @@ class VoiceListener(threading.Thread):
         if self._turn is not None:
             self._turn.mark(stage, duration_ms)
 
-    def _playback_failed(self, spoken: threading.Event) -> None:
+    @staticmethod
+    def _show_silent_question(text, private_sources):
+        from ..autopilot.answers import playback
+        if finished := playback(text, private_sources):
+            finished(False)
+
+    def _playback_failed(self, spoken: threading.Event, begun: bool = False) -> None:
+        if finished := getattr(spoken, "_control_question", None):
+            finished(False, begun)
         from ..tools.confirmation import get_confirmation_store
         get_confirmation_store().voice_question_finished(spoken, False)
         self._stop_waiting(spoken)
@@ -1935,14 +2037,22 @@ class VoiceListener(threading.Thread):
 
         from ..tools.confirmation import get_confirmation_store
 
+        from ..autopilot.answers import playback
+        get_confirmation_store().voice_question_started(spoken, text)
+        finished = playback(text, private_sources)
+        if finished:
+            spoken._control_question = finished
+
         def _on_tts_complete():
             debug_log("TTS completion callback triggered", "voice")
+            if finished and not spoken.is_set():
+                finished()
             get_confirmation_store().voice_question_finished(spoken, True)
             self._stop_waiting(spoken)
             self.activate_hot_window(spoken)
 
-        def _on_tts_failure():
-            self._playback_failed(spoken)
+        def _on_tts_failure(begun=False):
+            self._playback_failed(spoken, begun)
 
         def _on_duration_known(duration: float):
             # Exact timing for the echo detector
@@ -2011,11 +2121,14 @@ class VoiceListener(threading.Thread):
         that job is not counted as a reply that follows this one.
         """
         spoken = reply_flag if reply_flag is not None else threading.Event()
+        self._note_session_speech(spoken, private_sources)
         if reply and self.tts and self.tts.enabled:
             callbacks = self._begin_speech(reply, turn, spoken, private_sources)
             if callbacks is not None:
                 self.tts.speak(reply, cancel=spoken, **callbacks)
         else:
+            if reply and not spoken.is_set():
+                self._show_silent_question(reply, private_sources)
             from ..tools.confirmation import get_confirmation_store
             get_confirmation_store().voice_question_finished(spoken, False)
             self._stop_waiting(spoken)
@@ -2834,6 +2947,8 @@ class VoiceListener(threading.Thread):
             except Exception as exc:
                 # One bad job costs that utterance, never the worker: later speech is still transcribed.
                 debug_log(f"transcription job failed ({type(exc).__name__}); worker continues", "voice")
+                if (live := getattr(job, "live", None)) is not None:
+                    live.close()
             finally:
                 # A job stays pending until its result is queued for the listener.
                 self._transcription_jobs_q.task_done()
@@ -3043,6 +3158,8 @@ class VoiceListener(threading.Thread):
         except Exception as exc:
             self._transcript_failed(exc)
         finally:
+            if getattr(result, "live", None) is not None:
+                result.live.close()
             if self._judging is None:
                 self._resolve_barge_in()
 
@@ -4305,12 +4422,14 @@ class VoiceListener(threading.Thread):
         return True
 
     def _finalize_utterance(self, end_time: Optional[float] = None) -> None:
-        """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
         rolling, self._rolling = self._rolling, None
+        if not self._queue_utterance(rolling, end_time) and rolling:
+            rolling.voice.close()
+
+    def _queue_utterance(self, rolling, end_time: Optional[float]) -> Optional[bool]:
+        """Queue a completed utterance for serial transcription; ``end_time`` is its capture time."""
         playback, self._playback = self._playback, None
         if self._mixed_playback or self._capture_owner is not self._current_owner():
-            if rolling:
-                rolling.voice.cancel.set()
             self._clear_audio_buffers(drain=False)
             return
         self._stability = None
@@ -4400,6 +4519,7 @@ class VoiceListener(threading.Thread):
         )
         try:
             self._transcription_jobs_q.put_nowait(job)
+            return True
         except queue.Full:
             debug_log("transcription backlog full; utterance discarded", "voice")
             print("  ⚠️  Whisper is behind; this utterance was not transcribed.", flush=True)

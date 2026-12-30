@@ -629,6 +629,28 @@ def _send_autopilot_event(event: dict) -> None:
     _write_stdout_line(protocol.encode_event(event, _autopilot_key))
 
 
+def connect_autopilot_speech(service) -> None:
+    """Let a session speak through the normal output, and fall silent when it ends."""
+    from .autopilot import session
+
+    def report_progress(text, progress):
+        listener = _global_voice_listener
+        if listener is not None:
+            listener.speak_progress(text, progress)
+
+    def silence():
+        listener, tts = _global_voice_listener, _global_tts_engine
+        if listener is not None:
+            listener.silence_session()
+        elif tts is not None:
+            tts.interrupt()
+
+    service.set_deliver(lambda text: deliver_announcement(
+        text, private_sources=(session.PRIVATE_SOURCE,), emoji="🧭"))
+    service.set_progress(report_progress)
+    service.set_silence(silence)
+
+
 def start_autopilot(cfg) -> None:
     """Connect Autopilot, when Settings allow it, to the overlay, the voice, the reply mode and its keys. No
     session starts here."""
@@ -640,14 +662,7 @@ def start_autopilot(cfg) -> None:
     service = session.get_service()
     if service is None:
         return
-    service.set_deliver(lambda text: deliver_announcement(
-        text, private_sources=(session.PRIVATE_SOURCE,), emoji="🧭"))
-    def report_progress(text, progress):
-        listener = _global_voice_listener
-        if listener is not None:
-            listener.speak_progress(text, progress)
-
-    service.set_progress(report_progress)
+    connect_autopilot_speech(service)
     reply_modes.add_listener(service.on_reply_mode)
     keys = KeyWatcher(getattr(cfg, "autopilot_hotkey", ""),
                       lambda: service.toggle(getattr(cfg, "autopilot_hotkey_level", session.LEVEL_GUIDE)),

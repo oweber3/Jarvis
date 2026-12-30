@@ -30,6 +30,7 @@ SHOWN_TIMEOUT_SEC = 5.0
 WATCH_SEC = 1.0
 MIN_ADVANCE_SEC = 3.0
 HISTORY_STEPS = 8
+HEAR_OUT_SEC = 1.2           # the longest an action waits for words that have just begun
 BRAIN_TIMEOUT_SEC = 20.0
 
 NO_PLAN = "I could not work out what to show you there. Try asking in another way."
@@ -77,10 +78,11 @@ class _Task:
     following: bool = False                 # further steps come when the screen changes
     cancel: threading.Event = field(default_factory=threading.Event)
     reply_cancel: Any = None                # belongs to the entire instruction, including later approvals
-    own_words: bool = True                  # a model interpretation cannot authorise a launch
+    own_words: bool = True                  # a model interpretation cannot match a window title
     typed: bool = False                     # asked in the text chat, which also gets any question
     voice: Any = None
     partial: bool = False
+    control: bool = False
     progress: Progress = field(default_factory=Progress)
     trace: Trace = field(default_factory=Trace)
 
@@ -89,6 +91,11 @@ class _Task:
         if self.voice and self.voice.previous:
             request = ("Previous spoken request for context only: " + self.voice.previous +
                        "\nCurrent instruction (a correction takes precedence): " + request)
+        if self.partial and self.control:
+            return (request + "\n\nLive speech, perhaps not finished. Your answer counts only if no more words follow, "
+                    "so decide for all of these words. If they are incomplete, ambiguous, paused or corrected, answer "
+                    "with kind say and say 'Waiting' to wait. Never guess missing words or type unfinished text. "
+                    "Respect the latest correction.")
         if self.partial:
             return (request + "\n\nLive speech, still speaking. Take only the first clear, complete "
                     "instruction. If incomplete, ambiguous, paused or corrected, answer with kind say and "
@@ -116,6 +123,7 @@ class _Session:
     detail: str = ""
     slow: bool = False
     speech: Any = None
+    hearing: Any = None                     # the newest utterance, from its first sound
     trouble: str = ""                       # the failure last said to live speech, until something works
     generation: int = 0
     utterances: int = 0
@@ -148,6 +156,7 @@ class AutopilotService:
         self._present_lock = threading.RLock()
         self._deliver: Optional[Callable[[str], None]] = None
         self._progress = None
+        self._silence: Optional[Callable[[], None]] = None
         self._session: Optional[_Session] = None
         self.capture = CaptureOwner()
         self._opening: Optional[_Opening] = None
@@ -164,6 +173,10 @@ class AutopilotService:
     def set_progress(self, announce) -> None:
         """Deliver transient status separately from answers and their history."""
         self._progress = announce
+
+    def set_silence(self, silence: Optional[Callable[[], None]]) -> None:
+        """How to cut off what a session that has ended is still saying."""
+        self._silence = silence
 
     def set_keys(self, keys: Any) -> None:
         self._keys = keys
@@ -259,7 +272,30 @@ class AutopilotService:
                 return None
             generation = session.generation
             session.utterances += 1
-            return Speech(self, session, lambda: session.generation == generation and valid())
+            session.hearing = Speech(self, session, lambda: session.generation == generation and valid())
+            return session.hearing
+
+    def hear_out(self, session: _Session, task: _Task, check: Callable[[], None]) -> None:
+        """Someone has started to speak since this request. Give their words a moment to take it back before acting."""
+        voice = session.hearing
+        while (voice is not None and voice is not task.voice and not voice.is_set()
+               and time.monotonic() - voice.began < HEAR_OUT_SEC and not voice.settled.wait(0.02)):
+            check()
+        check()
+
+    def retire_speech(self, voice: Any) -> None:
+        """An utterance ended without a finished instruction: its mark goes, and nothing decided for it counts."""
+        session = voice.session
+        with self._lock:
+            task = session.task
+            mine = session is self._session and task is not None and task.voice is voice
+        if mine and voice.shown:
+            self._set_marks(session, task, ())
+        voice.cancel.set()
+        voice.progress.stop()
+        if mine:
+            debug_log("speech ended without a finished instruction", "autopilot")
+            self._phase(session, "listening", "")
 
     def claim_speech(self, voice):
         with self._lock:
@@ -432,6 +468,16 @@ class AutopilotService:
         self._phase(session, "listening")
         debug_log(f"session {session.number} changed to {level}", "autopilot")
 
+    def hand_back(self) -> str:
+        """The user no longer wants Jarvis to act. Work in progress ends first. Returns what to say."""
+        try:
+            self.start(LEVEL_GUIDE)
+        except Exception as exc:  # noqa: BLE001 - Control never outlives this request
+            debug_log(f"could not return to Guide ({type(exc).__name__})", "autopilot")
+            self.stop("handed back")
+            return "I have stopped. Autopilot is off."
+        return "You have control. I will only guide you now."
+
     def stop(self, reason: str = "asked") -> bool:
         """End the session at once: nothing more is shown or said for it. Returns whether one was on or appearing."""
         with self._lock:
@@ -457,6 +503,7 @@ class AutopilotService:
             session.loop.close()  # lets go of every key and button first
         with self._present_lock:
             self._send({"type": "close", "session": session.number})
+        self._fall_silent()
         if session.task:
             session.task.trace.finish(reason)
         if session.speech:
@@ -571,7 +618,7 @@ class AutopilotService:
                 if voice is None or before.voice is not voice:
                     before.progress.stop()
             task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel,
-                         own_words=own_words, voice=voice, partial=partial)
+                         own_words=own_words, voice=voice, partial=partial, control=session.loop is not None)
             task.trace = voice.trace if voice is not None else Trace(session.log)
             if voice is None:
                 task.trace.request(text, typed=typed, control=session.loop is not None)
@@ -743,14 +790,24 @@ class AutopilotService:
         else:
             if text:
                 voice.trace.event("reply", say=text)
-            self._deliver_text(text)
+            self._deliver_text(text, session)
 
-    def _deliver_text(self, text: str) -> None:
-        if self._deliver is not None and text:
+    def _deliver_text(self, text: str, session: Optional[_Session] = None) -> None:
+        """Say ``text``. What belongs to a ``session`` is not said once that has ended."""
+        if self._deliver is not None and text and not (session and session.ended.is_set()):
             try:
                 self._deliver(text)
             except Exception as exc:  # noqa: BLE001
                 debug_log(f"step not said ({type(exc).__name__})", "autopilot")
+            if session and session.ended.is_set():
+                self._fall_silent()  # it ended while these words were being queued
+
+    def _fall_silent(self) -> None:
+        if self._silence is not None:
+            try:
+                self._silence()
+            except Exception as exc:  # noqa: BLE001 - the session ends all the same
+                debug_log(f"speech not cut off ({type(exc).__name__})", "autopilot")
 
     # -- watching -------------------------------------------------------------------------------------
 
@@ -796,7 +853,7 @@ class AutopilotService:
                         self._progress(text, task.progress)
                     elif task.progress.claim():
                         task.trace.event("reply", say=text)
-                        self._deliver_text(text)
+                        self._deliver_text(text, session)
         if loop is not None:
             loop.tick(session)
             return
@@ -847,7 +904,7 @@ class AutopilotService:
         task.trace.event("reply", say=step.say)
         if not task.following:
             task.trace.finish(step.kind)
-        self._deliver_text(step.say)
+        self._deliver_text(step.say, session)
 
 
 # Settings a running session was started with.

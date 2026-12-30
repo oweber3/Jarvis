@@ -246,8 +246,8 @@ def test_api_picture_reaches_the_transport_as_a_content_part(monkeypatch):
                           autopilot_share_with_cloud=True)
     brain = brains.create(cfg, "api")
     from jarvis.llm.backend import ChatEnd
-    monkeypatch.setattr(brain._backend, "_read_chat_stream",
-                        lambda response: iter([ChatEnd({"message": {"content": "ok"}})]))
+    monkeypatch.setattr(type(brain._backend), "_read_chat_stream",
+                        lambda self, response: iter([ChatEnd({"message": {"content": "ok"}})]))
     brain.ask("system", "help", image="ZmFrZQ==")
     assert sent == [[{"type": "text", "text": "help"},
                      {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,ZmFrZQ=="}}]]

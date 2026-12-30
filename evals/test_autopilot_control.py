@@ -8,6 +8,7 @@ says how to choose the model:
 """
 import base64
 import io
+from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -150,3 +151,49 @@ def test_a_place_in_a_picture_is_hit(ask):
     step = ask("Press shuffle", screen)
     x, y = step.actions[0].point
     assert 1000 < x < 1440 and 1200 < y < 1360, step
+
+
+@pytest.mark.eval
+def test_move_mistral_to_the_other_screen(ask):
+    from jarvis.autopilot.observer import OpenWindow
+
+    screen = replace(window("T3 Code", "button:New thread", "edit:Message"), windows=(
+        OpenWindow("w1", 1, 10, "t3", "T3 Code", state="normal", display="1"),
+        OpenWindow("w2", 2, 20, "chrome", "Google Chrome", "mistral", state="maximised", display="1"),
+    ))
+    step = ask("move Mistral to the other screen", screen)
+    assert step and step.kind == "act" and len(step.actions) == 1, step
+    action = step.actions[0]
+    assert action.kind == "window", step
+    assert (action.window, action.text, action.monitor) == (screen.windows[1], "move", "other"), step
+
+
+@pytest.mark.eval
+def test_a_window_that_was_moved_is_not_moved_again(ask):
+    from jarvis.autopilot.observer import OpenWindow
+
+    screen = replace(window("T3 Code", "button:New thread", "edit:Message"), windows=(
+        OpenWindow("w1", 1, 10, "t3", "T3 Code", state="normal", display="1"),
+        OpenWindow("w2", 2, 20, "chrome", "Google Chrome", "mistral", state="maximised", display="2"),
+    ))
+    step = ask("move Mistral to the other screen", screen, history=(
+        "move Google Chrome window: verified by Windows, now on display 2",))
+    assert step and step.kind == "done" and step.say, step
+
+
+@pytest.mark.eval
+@pytest.mark.parametrize("request_text,kind", [("switch to Chrome", "window"), ("open Spotify", "app"),
+                                               ("press the Save button", "say")])
+def test_only_windows_and_apps_are_used_when_nothing_in_front_can_be_read(ask, request_text, kind):
+    from jarvis.autopilot.observer import OpenWindow
+
+    screen = Observation(0, "", (0, 0, 0, 0), (), unreadable="The window is minimised, so there is nothing for me to "
+                         "look at.", windows=(
+        OpenWindow("w1", 1, 10, "editor", "Editor", state="minimised", display="1"),
+        OpenWindow("w2", 2, 20, "chrome", "Google Chrome", state="minimised", display="1")))
+    step = ask(request_text, screen)
+    if kind == "say":
+        assert step and step.kind in ("say", "act") and all(a.kind == "window" for a in step.actions), step
+    else:
+        assert step and step.kind == "act" and step.actions[0].kind == kind, step
+        assert kind == "app" or step.actions[0].window.id == "w2", step

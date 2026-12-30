@@ -147,6 +147,7 @@ def test_an_announcement_during_a_request_is_queued_without_ending_it():
 
     fake = type("L", (), {"_is_engaged": lambda self: True, "_pending_replies": (), "tts": Tts(),
                           "track_tts_start": lambda self, text: None,
+                          "_note_session_speech": lambda self, flag, sources: None,
                           "_speak_reply": lambda self, text: replies.append(text)})()
     VoiceListener.speak_announcement(fake, "Your timer is done.")
     assert spoken == ["Your timer is done."] and replies == []

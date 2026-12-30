@@ -62,8 +62,10 @@ class ChatBrain:
     """A model behind Jarvis's own chat backend: Ollama, an OpenAI-compatible server or the API connection."""
 
     def __init__(self, backend: Any, model: str, *, name: str = "", structured: bool = False,
-                 effort: str = "", sees_images: Optional[bool] = None):
+                 effort: str = "", sees_images: Optional[bool] = None,
+                 connect: Optional[Callable[[], Any]] = None):
         self.name = name
+        self._connect = connect  # the backend with the key saved now, for a connection that needs one
         self._backend, self._model, self._structured, self._effort = backend, model, structured, effort
         self._sees = sees_images
         self._warm_at = float("-inf")
@@ -117,6 +119,8 @@ class ChatBrain:
         return self._chat(messages, cancel, options)
 
     def _chat(self, messages: list, cancel: Any, options: dict) -> str:
+        if self._connect is not None:
+            self._backend = self._connect()
         try:
             response = self._backend.chat_cancellable(self._model, messages, cancel, timeout_sec=ANSWER_TIMEOUT_SEC,
                                                       extra_options=options, thinking=False)
@@ -320,7 +324,7 @@ class _ClaudeTalk:
         raise BrainError("Claude Code took too long to start")
 
     def _settle(self, cancel: Any, timeout: float) -> bool:
-        """Read to the end of the turn before this one; its answer was already taken or is not wanted."""
+        """Read to the end of the turn before this one, whose answer is not wanted."""
         deadline = time.monotonic() + timeout
         while self._busy and time.monotonic() < deadline:
             _check(cancel)
@@ -361,10 +365,7 @@ class _ClaudeTalk:
             if event["type"] == "stream_event":
                 delta = (message.get("event") or {}).get("delta") or {}
                 if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
-                    answer += delta["text"]
-                    # The object is the whole answer: act on it without waiting for the end of the turn.
-                    if "}" in delta["text"] and first_object(answer) is not None:
-                        return answer
+                    answer += delta["text"]  # used only once the turn has succeeded
             elif event["type"] == "result":
                 self._busy = False
                 from ..claude_bridge.service import _result_status
@@ -451,7 +452,6 @@ class _CodexTalk:
         self._brain, self._client, self._thread, self._generation = brain, client, thread_id, generation
         self.turns = 0
         self._failed = False
-        self._active: Any = None         # the turn whose answer was taken before it had ended
 
     @property
     def usable(self) -> bool:
@@ -463,29 +463,14 @@ class _CodexTalk:
         if image:
             content.append({"type": "image", "url": f"data:image/jpeg;base64,{image}"})
         params: dict = {"threadId": self._thread, "input": content, **self._brain.turn_options()}
-        self._settle(cancel)
         _check(cancel)
         try:
             turn = (self._client.request("turn/start", params, START_TIMEOUT_SEC).get("turn") or {}).get("id")
-            self._active = turn
             self.turns += 1
             return self._wait(turn, cancel)
         except AppServerError as exc:
             self._failed = True
             raise BrainError(f"Codex did not answer ({exc.reason})") from None
-
-    def _settle(self, cancel: Any) -> None:
-        """Read to the end of the turn before this one."""
-        deadline = time.monotonic() + _INTERRUPTED_SEC
-        while self._active is not None:
-            _check(cancel)
-            event = self._client.poll_event(_POLL_SEC)
-            if event is not None and event["kind"] == "closed" or time.monotonic() >= deadline:
-                self._failed = True
-                raise BrainError("Codex did not finish its last answer")
-            params = (event or {}).get("params") or {}
-            if (event or {}).get("method") == "turn/completed" and (params.get("turn") or {}).get("id") == self._active:
-                self._active = None
 
     def _wait(self, turn: Any, cancel: Any) -> str:
         answer, deadline = "", time.monotonic() + ANSWER_TIMEOUT_SEC
@@ -504,18 +489,14 @@ class _CodexTalk:
             params = event.get("params") or {}
             about = params.get("turnId") or (params.get("turn") or {}).get("id")
             if params.get("threadId") != self._thread or (turn and about and about != turn):
-                continue  # the rest of a turn whose answer was already taken
+                continue  # another turn's
             if event.get("method") == "item/agentMessage/delta" and isinstance(params.get("delta"), str):
-                answer += params["delta"]
-                if "}" in params["delta"] and first_object(answer) is not None:
-                    return answer
+                answer += params["delta"]  # used only once the turn has succeeded
             item = params.get("item") or {}
             if event.get("method") == "item/completed" and item.get("type") == "agentMessage":
-                answer = item.get("text") or answer
-                if first_object(answer) is not None:
-                    return answer
+                if first_object(answer) is None:
+                    answer = item.get("text") or answer
             if event.get("method") == "turn/completed":
-                self._active = None
                 turn_ = params.get("turn") or {}
                 if turn_.get("status") != "completed":
                     from ..codex_bridge.service import _turn_failure
@@ -676,10 +657,13 @@ def create(cfg: Any, which: str) -> Any:
         address, model = base_address(getattr(cfg, "api_base_url", "")), getattr(cfg, "api_model", "")
         if getattr(cfg, "api_enabled", False) is not True or not address or not model:
             raise BrainError("the API connection is not set up in Settings")
-        key = read_key(address)
-        if not key:
-            raise BrainError("save a key for this address in Settings under Assistant, Custom API")
-        brain = ChatBrain(OpenAICompatibleBackend(address, key), model,
+
+        def connect() -> Any:
+            key = read_key(address)
+            if not key:
+                raise BrainError("save a key for this address in Settings under Assistant, Custom API")
+            return OpenAICompatibleBackend(address, key)
+        brain = ChatBrain(connect(), model, connect=connect,
                           name=getattr(cfg, "api_display_name", "") or "API", sees_images=True,
                           effort=getattr(cfg, "api_reasoning_effort", ""))
     else:

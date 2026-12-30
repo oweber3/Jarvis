@@ -249,7 +249,7 @@ class Utterance:
     def __init__(self, engine: _QueuedTTS, completion_callback: Optional[Callable[[], None]],
                  duration_callback: Optional[Callable[[float], None]],
                  first_audio_callback: Optional[Callable[[], None]],
-                 failure_callback: Optional[Callable[[], None]] = None,
+                 failure_callback: Optional[Callable[[bool], None]] = None,
                  request: Optional[threading.Event] = None) -> None:
         self._engine = engine
         self._request = request
@@ -260,6 +260,7 @@ class Utterance:
         self._sentences: deque[str] = deque()
         self._finished = False
         self._done = False
+        self._played_out = False  # the device took the last sample of the last sentence
         self._cancelled = threading.Event()
         self._spoken: list[str] = []
         self._heard_at: list[float] = []
@@ -387,7 +388,7 @@ class _QueuedTTS:
                        duration_callback: Optional[Callable[[float], None]] = None,
                        first_audio_callback: Optional[Callable[[], None]] = None,
                        *, cancel: Optional[threading.Event] = None,
-                       failure_callback: Optional[Callable[[], None]] = None) -> Utterance:
+                       failure_callback: Optional[Callable[[bool], None]] = None) -> Utterance:
         reply = Utterance(self, completion_callback, duration_callback, first_audio_callback, failure_callback, cancel)
         with self._ready:
             if not self.enabled or self._stopping or (cancel is not None and cancel.is_set()):
@@ -406,7 +407,7 @@ class _QueuedTTS:
               duration_callback: Optional[Callable[[float], None]] = None,
               first_audio_callback: Optional[Callable[[], None]] = None,
               *, cancel: Optional[threading.Event] = None,
-              failure_callback: Optional[Callable[[], None]] = None) -> None:
+              failure_callback: Optional[Callable[[bool], None]] = None) -> None:
         if self.enabled and text.strip():
             reply = self.open_utterance(completion_callback, duration_callback, first_audio_callback, cancel=cancel,
                                         failure_callback=failure_callback)
@@ -470,7 +471,7 @@ class _QueuedTTS:
                 if reply._sentences and not reply._cancelled.is_set():
                     set_state(AssistantState.SPEAKING)
                     self._speak_once(reply)
-                    failed = not reply.spoken_text
+                    failed = not (reply.spoken_text and reply._played_out)
             except Exception as exc:
                 failed = True
                 debug_log(f"TTS playback failed ({type(exc).__name__})", "tts")
@@ -480,7 +481,10 @@ class _QueuedTTS:
                     reply._done = reply._finished = True
                     reply._sentences.clear()
                 # Completion can enqueue speech or stop the engine, so never call it under the lock.
-                reply._notify(reply._failure if failed and reply._failure else reply._completion)
+                if failed and reply._failure:
+                    reply._notify(reply._failure, bool(reply.spoken_text))
+                else:
+                    reply._notify(reply._completion)
                 del reply
 
     def is_speaking(self) -> bool:
@@ -608,6 +612,7 @@ class ChatterboxTTS(_QueuedTTS):
                     pygame.mixer.quit()
                 finally:
                     os.unlink(tmp_path)
+        reply._played_out = True
         if duration:
             reply._notify(reply._duration, duration)
 
@@ -735,6 +740,8 @@ class _StreamedAudio:
                     self._offset = 0
             self._taken += written
             exhausted = self._finished and not self._chunks
+            if exhausted and self._reply is not None:
+                self._reply._played_out = True
             target = self._target_gain
             start = self._gain
             self._gain = target

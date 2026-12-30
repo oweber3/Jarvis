@@ -166,15 +166,35 @@ def test_spoken_cancellation_is_reported_as_cancelled(held_tool, results, answer
 
 
 @pytest.mark.parametrize("answer", ["yes delete the other one", "yes but rename it first", "sure maybe"])
-def test_unclear_answer_is_not_approval(held_tool, results, answer):
+def test_unclear_answer_is_asked_again(held_tool, results, answer):
     listener = _listener()
     _hold(held_tool)
 
-    listener._handle_pending_confirmation(answer.lower(), time.time() + .5, time.time() + 1)
+    assert listener._handle_pending_confirmation(answer.lower(), time.time() + .5, time.time() + 1)
     time.sleep(0.2)
 
     assert held_tool.runs == []
-    assert not get_confirmation_store().has_pending()
+    assert get_confirmation_store().has_pending()
+    assert "again" in listener.tts.speak.call_args[0][0]
+    assert listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1)
+    assert results.event.wait(5) and held_tool.runs == ["report.pdf"]
+
+
+@pytest.mark.parametrize("answer", ["yes, delete it", "yes delete file report", "ok delete that please"])
+def test_repeating_the_question_after_yes_is_still_yes(held_tool, results, answer):
+    listener = _listener()
+    _hold(held_tool)
+    assert listener._handle_pending_confirmation(answer, time.time() + .5, time.time() + 1)
+    assert results.event.wait(5) and held_tool.runs == ["report.pdf"]
+
+
+@pytest.mark.parametrize("answer", ["no, don't delete file report please", "yes delete it no wait", "no, delete the other one"])
+def test_a_no_is_never_overruled_by_the_words_after_it(held_tool, results, answer):
+    listener = _listener()
+    _hold(held_tool)
+    listener._handle_pending_confirmation(answer, time.time() + .5, time.time() + 1)
+    time.sleep(.1)
+    assert held_tool.runs == []
 
 
 @pytest.mark.parametrize("answer", ["yes", "yes please", "ok", "okay", "go ahead", "yes, go ahead",
@@ -201,12 +221,20 @@ def test_typed_cancellation_never_runs_the_held_action(held_tool, mock_config, d
     assert not get_confirmation_store().has_pending()
 
 
-def test_listener_answers_in_the_language_whisper_detected(held_tool, results):
-    """A reply in a language without a phrase table cannot approve, even if it sounds like yes."""
+@pytest.mark.parametrize("language", ["cy", "xx", None])
+def test_a_yes_taken_for_another_language_still_answers_an_english_question(held_tool, results, language):
+    listener = _listener(language=language)
+    _hold(held_tool)
+
+    assert listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1)
+    assert results.event.wait(5) and held_tool.runs == ["report.pdf"]
+
+
+def test_a_word_no_phrase_table_knows_is_no_approval(held_tool, results):
     listener = _listener(language="xx")
     _hold(held_tool)
 
-    listener._handle_pending_confirmation("yes", time.time() + .5, time.time() + 1)
+    listener._handle_pending_confirmation("ouais", time.time() + .5, time.time() + 1)
     time.sleep(0.2)
 
     assert held_tool.runs == []

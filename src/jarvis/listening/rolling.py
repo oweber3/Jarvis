@@ -6,6 +6,7 @@ import os
 import threading
 from concurrent.futures import Future
 
+from ..autopilot.protocol import LEVEL_CONTROL, LEVEL_GUIDE
 from ..debug import debug_log
 from ..utils.redact import redact
 from .wake_detection import extract_query_after_wake
@@ -91,6 +92,25 @@ class Decoder:
         return future
 
 
+def hand_back(service, query, language):
+    """End the session or return it to Guide when that is all that was said. Anyone may lower what Jarvis can do, so
+    this needs no name, recognised voice, fast-command setting or correct guess at the language of a few words."""
+    from ..fastpath.matcher import match
+    for locale in dict.fromkeys((language or "en", "en")):
+        command = match(redact(query), locale, available_tools=("autopilotControl",))
+        if command is not None:
+            break
+    else:
+        return False
+    if command.args.get("action") == "stop":
+        service.stop("stop phrase")
+    elif service.level == LEVEL_CONTROL and command.args.get("level") != LEVEL_CONTROL:
+        service._deliver_text(service.hand_back())
+    else:
+        return False
+    return True
+
+
 class Rolling:
     def __init__(self, listener, voice):
         self.listener, self.voice = listener, voice
@@ -144,12 +164,15 @@ class Rolling:
         if listener._is_bare_stop(query):
             voice.service.stop("stop phrase")
             return
+        steady = self.sampled - self.agreement.changed >= .4  # not the beginning of a longer sentence
+        if steady and hand_back(voice.service, query, language):
+            return
         if listener._speaker_verifier is not None or get_confirmation_store().has_pending():
             return
         session = voice.session
         if not session.slow:
             voice.service._phase(session, session.phase, redact(stable)[-100:])
-        if query and (len(query.split()) >= 2 or len(query) >= 6 or self.sampled - self.agreement.changed >= .4):
+        if query and (len(query.split()) >= 2 or len(query) >= 6 or steady):
             voice.submit(query, language)
 
 
@@ -187,7 +210,7 @@ def finish(listener, voice, text, start, end):
     language = listener._last_detected_language or "en"
     addressed = voice.addressed = listener._wake_timestamp is not None
     query = extract_query_after_wake(text, cfg.wake_word, list(cfg.wake_aliases))
-    if not query:
+    if not query or hand_back(voice.service, query, language):
         return
     if voice.cut:
         if not get_confirmation_store().has_pending():
@@ -201,9 +224,7 @@ def finish(listener, voice, text, start, end):
     command = match_command(query, cfg, language, addressed=addressed)
     if command is not None and (command.tool_name == "autopilotControl" or
                                 not listener._session_only and not voice.steps and voice.idle.is_set()):
-        if command.tool_name == "autopilotControl" and command.args.get("action") == "stop":
-            voice.service.stop("stop phrase")
-        elif not listener._session_only:
+        if not listener._session_only:
             listener._request_addressed = addressed
             listener._request_may_control = True
             listener._request_session_only = False

@@ -37,7 +37,7 @@ class AutopilotActionTool(Tool):
         else:
             judged = loop.judge(token)
             tier, action, reason = SafetyTier(judged.tier), judged.action or self.name, judged.reason
-        return ConfirmationRequest(tool_name=self.name, tier=tier, action=action, target="",
+        return ConfirmationRequest(read_back=(loop.question(token) if loop else "") or None, tool_name=self.name, tier=tier, action=action, target="",
                                    parameters={"token": token}, reason=reason or None,
                                    consequence="Autopilot will do this once, then look at the screen again.")
 

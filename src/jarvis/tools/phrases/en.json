@@ -17,6 +17,7 @@
     "please do",
     "sure thing"
   ],
+  "autopilot_affirmative": ["yes move it"],
   "negative": [
     "no",
     "nope",
@@ -35,6 +36,12 @@
     "hang on",
     "not yet",
     "not now"
+  ],
+  "object": [
+    "it",
+    "that",
+    "this",
+    "them"
   ],
   "filler": [
     "please",

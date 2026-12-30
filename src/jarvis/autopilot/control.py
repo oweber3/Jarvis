@@ -7,17 +7,19 @@ keyboard when ``autopilot_input_enabled`` allows. ``Hands`` is everything this n
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Tuple
 
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
-from .observer import Observation, Target, overlaps
+from .observer import Observation, OpenWindow, Target, overlaps
 from .trace import recheck
+from . import windows
 
 CLICKS = {"click": ("left", 1), "double": ("left", 2), "right": ("right", 1)}
-APP, SITE, WAIT = "app", "site", "wait"
+APP, SITE, WAIT, WINDOW = "app", "site", "wait", "window"
 MAX_TEXT = 4000
 MAX_NOTCHES = 20
 _CLIP = 60
@@ -25,13 +27,10 @@ _CLIP = 60
 SAFE, CONFIRM, DIALOG, DENY = "SAFE", "CONFIRM_VOICE", "CONFIRM_DIALOG", "DENY"
 
 # Process names, compared without ``.exe``.
-_SECURITY = frozenset({"consent", "credentialuibroker", "logonui", "lsass", "securityhealthui", "securityhealthhost",
-                       "useraccountcontrolsettings"})
 _CONSOLES = frozenset({"cmd", "conhost", "openconsole", "windowsterminal", "wt", "powershell", "pwsh",
                        "powershell_ise", "wsl", "wslhost", "bash", "mintty", "alacritty", "wezterm-gui", "kitty",
                        "tabby", "hyper", "putty", "python", "pythonw", "py", "node", "regedit", "mmc", "wscript",
                        "cscript"})
-_SYSTEM_SEARCH = frozenset({"searchhost", "searchapp", "startmenuexperiencehost", "searchui"})
 _BROWSERS = frozenset({"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "helium",
                        "zen", "librewolf", "waterfox"})
 _PRESSABLE = frozenset({"button", "splitbutton", "hyperlink", "menuitem", "checkbox", "radiobutton", "tabitem",
@@ -41,17 +40,13 @@ _FIELDS = frozenset({"edit", "combobox", "document", "spinner"})
 _BUTTONS = frozenset({"button", "splitbutton", "hyperlink", "menuitem"})
 _CAPTIONS = {"window", "document", "pane", "group"}
 _ACTIVATORS = _BUTTONS | _ROWS | {"checkbox", "radiobutton", "tabitem", "headeritem"}
-_PROGRAM_ENDINGS = (".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".reg", ".com", ".lnk")
+_LABELS = _BUTTONS | {"text", "image", "custom"}
+_PROGRAMS = "exe|msi|msix|msixbundle|appx|appxbundle|bat|cmd|ps1|vbs|hta|scr|reg|lnk"
+_PROGRAM = re.compile(rf"\S\.(?:{_PROGRAMS})(?![\w.])", re.IGNORECASE)
+_PROGRAM_END = re.compile(rf"\S\.(?:{_PROGRAMS})$", re.IGNORECASE)
+_SCRIPT_END = re.compile(r"\S\.(?:js|com)$", re.IGNORECASE)   # elsewhere these are products and web addresses
 _WEB_ROOT = "RootWebArea"
 _RUN_DIALOG_CLASS = "#32770"
-
-# Keys and chords that move, select, edit text or switch views, and can be undone or closed again.
-_PLAIN_KEYS = frozenset({"tab", "esc", "backspace", "home", "end", "pageup", "pagedown", "left", "up", "right", "down",
-                         "space", "f2", "f3", "f5", "f6", "f11"})
-_CTRL_KEYS = frozenset("a b c e f g h i k l n o p r s t u v x y z 0 minus equals tab home end left right up down "
-                       "pageup pagedown".split())
-_WIN_KEYS = frozenset("d e i s tab left right up down".split())
-
 
 class Changed(Exception):
     """What was looked at is no longer there: look again before acting."""
@@ -64,13 +59,17 @@ class CannotAct(Exception):
 @dataclass(frozen=True)
 class Act:
     """One checked action with its place on the screen in physical pixels."""
-    kind: str                                     # click, double, right, type, key, scroll, drag, app, site or wait
+    kind: str                                     # click, double, right, type, key, scroll, drag, app, site, window or wait
     point: Optional[Tuple[int, int]] = None
     target: Optional[Target] = None
     text: str = ""                                # what to type, press, open or visit
     notches: int = 0                              # down is positive
     end: Optional[Tuple[int, int]] = None
     clear: bool = False                           # typing replaces what the field holds
+
+    window: Optional[OpenWindow] = None
+    monitor: str = ""
+    new: bool = False                             # an explicitly requested new app window
 
     @property
     def cursor(self) -> str:
@@ -87,6 +86,7 @@ class Judgement:
     hit: Any = None
     destination: Any = None
     proposed: Optional[Act] = None
+    effect: str = ""             # send, buy or delete, when that is why it asks
     contextual: bool = False     # a general acceptance depends on what the dialog offers
     rule: str = field(default="", compare=False)  # diagnostics only, never part of an approval
 
@@ -94,9 +94,21 @@ class Judgement:
 class Hands:
     """Windows, as an action needs it, so tests can stand in for it."""
 
+    def windows(self, cfg, front, words):
+        return windows.listing(cfg, front, words)
+
     def hit(self, x: int, y: int) -> Any:
         from ..platform.windows import control_actions
         return control_actions.hit_test(x, y)
+
+    def listed(self, hwnd, target, point, input_allowed):
+        from ..platform.windows import control_actions
+        if input_allowed:
+            import win32gui
+            handle = win32gui.WindowFromPoint(point)
+            if handle and win32gui.GetAncestor(handle, 2) == hwnd:
+                return self.hit(*point)
+        return control_actions.listed_hit(hwnd, target.kind, target.name, target.rect)
 
     def focused(self) -> Any:
         from ..platform.windows import control_actions
@@ -107,12 +119,12 @@ class Hands:
         from ..platform.windows import control_actions
         return control_actions.act(x, y, expected, kind, name, action, text, stop)
 
-    def bring_front(self, hwnd: int) -> None:
+    def bring_front(self, hwnd: int, stop: Any = None) -> None:
         """Give the window the focus when one of Jarvis's own has it, as after a request typed in the chat."""
         from ..platform.windows import ui_automation, windows_mgmt
         front = ui_automation._foreground_hwnd()
         if front != hwnd and ui_automation._window_pid_of(front) in self.own_processes():
-            windows_mgmt._focus_window(hwnd)
+            windows_mgmt._focus_window(hwnd, lambda: _check(stop))
 
     def window_class(self, hwnd: int) -> str:
         import win32gui
@@ -124,15 +136,18 @@ class Hands:
 
     def click(self, x: int, y: int, button: str, count: int, stop: Any) -> None:
         from ..platform.windows import pointer_input
-        pointer_input.click(x, y, button, count, stop=stop)
+        with pointer_input.return_pointer((x, y)):
+            pointer_input.click(x, y, button, count, stop=stop)
 
     def drag(self, start: Tuple[int, int], end: Tuple[int, int], stop: Any) -> None:
         from ..platform.windows import pointer_input
-        pointer_input.drag(*start, *end, stop)
+        with pointer_input.return_pointer(end):
+            pointer_input.drag(*start, *end, stop)
 
     def scroll(self, x: int, y: int, notches: int, stop: Any) -> None:
         from ..platform.windows import pointer_input
-        pointer_input.scroll(x, y, notches, stop=stop)
+        with pointer_input.return_pointer((x, y)):
+            pointer_input.scroll(x, y, notches, stop=stop)
 
     def type_text(self, text: str, stop: Any) -> int:
         from ..platform.windows import pointer_input
@@ -198,6 +213,20 @@ class _DispatchGuard:
         return False
 
 
+def _same_field(now: Any, before: Any) -> bool:
+    """Whether the focus is still in the field that was judged. Typing changes captions, names and sizes, such as the
+    unsaved mark of an editor, so only what identifies the control counts."""
+    if now is None or (now.hwnd, now.pid) != (before.hwnd, before.pid):
+        return False
+    field, was = now.chain[0], before.chain[0]
+    if (field.kind, field.password, field.automation_id) != (was.kind, was.password, was.automation_id):
+        return False
+    if field.runtime_id and was.runtime_id:
+        return field.runtime_id == was.runtime_id
+    return (field.name == was.name and [(e.kind, e.automation_id, e.class_name) for e in now.chain]
+            == [(e.kind, e.automation_id, e.class_name) for e in before.chain])
+
+
 def _receivers(hit: Any) -> tuple:
     """The target and containers that may themselves be pressed, excluding captions and titles."""
     return (hit.chain[0], *(e for e in hit.chain[1:] if e.kind in _ACTIVATORS))
@@ -220,20 +249,31 @@ def _terminal(hit: Any) -> bool:
     return False
 
 
-def _search_field(hit: Any) -> bool:
-    from ..tools.builtin.windows.ui_control import is_search_field
+def _runs_program(names: Any, process: str) -> str:
+    """The first name, given with its kind, that is a program file's, or a button about one."""
+    return next((n for n, kind in names if _PROGRAM_END.search(n.strip())
+                 or kind in (_BUTTONS | _FIELDS) - {"hyperlink"} and _PROGRAM.search(n)
+                 or kind in _ROWS and process not in _BROWSERS and _SCRIPT_END.search(n.strip())), "")
+
+
+def _pressed_by(keys: set, hit: Any, observation: Observation) -> str:
+    """The visible button these keys press for the user, such as Send from inside a message box, or ``""``."""
+    from ..tools.builtin.windows.ui_control import access_key, autopilot_risk, buys, is_search_field, sends_on_enter
     field = hit.chain[0]
-    if (not hit.complete or _stem(hit.process) in _SYSTEM_SEARCH or field.kind not in ("edit", "combobox")
-            or any(e.kind in _ACTIVATORS for e in hit.chain[1:])):
-        return False
-    return (is_search_field(field.name) or field.automation_id == "SearchEditBox"
-            or (_stem(hit.process) in _BROWSERS and not field.in_document
-                and field.automation_id in ("addressEditBox", "urlbar-input")))
-
-
-def _runs_program(names: Any) -> str:
-    """The first name that is a program file's."""
-    return next((n for n in names if n.strip().casefold().endswith(_PROGRAM_ENDINGS)), "")
+    buttons = [t.name for t in observation.targets if t.kind in _LABELS and len(t.name.split()) <= 4
+               and autopilot_risk(t.name) == "confirm"]
+    letter = next(iter(keys - {"alt"}), "") if "alt" in keys and len(keys) == 2 else ""
+    if len(letter) == 1 and letter.isalpha():
+        return next((name for name in buttons if access_key(name, letter)), "")
+    if (field.kind not in ("edit", "document") or field.automation_id == _WEB_ROOT or is_search_field(field.name)
+            or keys not in ({"enter"}, {"ctrl", "enter"})):
+        return ""
+    if "ctrl" not in keys:
+        if sends_on_enter(field.name, False) and not buttons:
+            return field.name
+        # In an ordinary form Enter stays silent, unless the form is one that pays.
+        buttons = [name for name in buttons if buys(name) or sends_on_enter(field.name, True)]
+    return next(iter(buttons), "")
 
 
 def _check(stop: Any) -> None:
@@ -259,9 +299,14 @@ class Executor:
 
     # -- judging --------------------------------------------------------------------------------------------------
 
-    def _look(self, act: Act) -> Any:
+    def at_point(self, act: Act, hwnd: int) -> Any:
+        if act.target and act.target.id.startswith("e") and act.kind in ("click", "type", "scroll"):
+            return self.hands.listed(hwnd, act.target, act.point, self.input_allowed)
+        return self.hands.hit(*act.point)
+
+    def _look(self, act: Act, hwnd: int) -> Any:
         """The controls at the action's point, or with the focus when it has none, as they are now."""
-        hit = self.hands.hit(*act.point) if act.point else self.hands.focused()
+        hit = self.at_point(act, hwnd) if act.point else self.hands.focused()
         if hit is None or not hit.chain:
             raise Changed()
         return hit
@@ -283,7 +328,7 @@ class Executor:
         process = _stem(hit.process)
         if hit.pid in self.hands.own_processes():
             return Judgement(DENY, reason="That is one of my own windows.")
-        if not process or hit.elevated or process in _SECURITY:
+        if not process or hit.elevated or process in windows.SECURITY:
             return Judgement(DENY, reason="Windows protects that window, so you have to do that yourself.")
         if hit.hwnd != observation.hwnd:
             raise Changed()  # something else covers the point or has taken the focus
@@ -297,16 +342,20 @@ class Executor:
             raise Changed()
         return None
 
-    def judge(self, act: Act, observation: Observation) -> Judgement:
+    def judge(self, act: Act, observation: Observation, stop: Any = None) -> Judgement:
         """How safe ``act`` is on the screen as it is now. Raises ``Changed`` when the screen is another one."""
         if act.kind == WAIT:
             return Judgement(SAFE)
+        if act.kind == WINDOW:
+            if act.window is None or act.window not in observation.windows or act.text not in windows.OPERATIONS:
+                raise Changed()
+            return Judgement(SAFE, proposed=act)
         if act.point is None:
-            self.hands.bring_front(observation.hwnd)
+            self.hands.bring_front(observation.hwnd, stop)
         return self._judge_now(act, observation)
 
     def _judge_now(self, act: Act, observation: Observation) -> Judgement:
-        hit = self._look(act)
+        hit = self._look(act, observation.hwnd)
         refused = self._where(act, observation, hit)
         if refused is not None:
             return refused
@@ -329,14 +378,15 @@ class Executor:
         elif act.kind == "key":
             judgement = self._judge_key(act, observation, hit, where)
         elif act.kind == "drag":
-            destination = self._look(Act("drag", act.end))
+            destination = self._look(Act("drag", act.end), observation.hwnd)
             refused = self._where(act, observation, destination)
             if refused is not None:
                 return refused
             ends = [self._activation(act, observation, h, "drag", where) for h in (hit, destination)]
-            judgement = Judgement(DIALOG if any(j.tier == DIALOG for j in ends) else CONFIRM,
+            tier = next((t for t in (DIALOG, CONFIRM) if any(j.tier == t for j in ends)), SAFE)
+            judgement = Judgement(tier,
                                   f'drag "{_clip(hit.chain[0].name)}" onto "{_clip(destination.chain[0].name)}"{where}',
-                                  rule="drag")
+                                  rule=next((j.rule for j in ends if j.tier == tier), ""))
         else:
             judgement = Judgement(SAFE)
         return replace(judgement, hit=hit, destination=destination, proposed=act)
@@ -344,36 +394,43 @@ class Executor:
     @staticmethod
     def _activation(act: Act, observation: Observation, hit: Any, verb: str, where: str) -> Judgement:
         """An inner label, a model target and a parent can only add to one another's risk."""
-        from ..tools.builtin.windows.ui_control import autopilot_risk, is_generic_accept
+        from ..tools.builtin.windows.ui_control import autopilot_risk, autopilot_accept, installs, system_location
         receiver = hit.chain[0]
-        names = [e.name for e in _receivers(hit) if e.name and e.kind not in _CAPTIONS]
-        if act.target and act.target.name and act.target.kind not in _CAPTIONS:
-            names.append(act.target.name)
-        generic = any(is_generic_accept(name) for name in names)
+        # A field is named after what it holds: "Send a message" sends nothing when it is clicked, but may on Enter.
+        inert = () if act.kind == "key" and "enter" in act.text else _FIELDS
+        labels = [(e.name, e.kind) for e in (*_receivers(hit), *([act.target] if act.target else ()))
+                  if e.name and e.kind not in _CAPTIONS and e.kind not in inert]
+        names = [name for name, _kind in labels]
+        installing = [name for name, kind in labels if kind in _LABELS - {"hyperlink"} and installs(name)]
+        generic = (any(autopilot_accept(name) for name in names)
+                   or act.kind == "key" and "enter" in act.text and any(
+                       e.class_name == "#32770" for e in hit.chain))
         if generic:
-            names.extend(e.name for e in hit.chain[1:] if e.name)
-            names.extend(observation.texts)
+            offered = [*(e.name for e in hit.chain[1:] if e.name), *observation.texts]
+            installing += [text for text in offered if installs(text, sentence=True)]
+            names.extend(offered)
             names.extend(t.name for t in observation.targets)
-        risks = [(autopilot_risk(name), name) for name in names]
-        for effect, tier in (("dialog", DIALOG), ("confirm", CONFIRM)):
+        risks = [(autopilot_risk(name), name) for name in names] + [("confirm", name) for name in installing]
+        if any(risk == "delete" for risk, _ in risks) and any(system_location(name) for name in names):
+            return Judgement(DIALOG, f"{verb} a deletion in a system location{where}", contextual=generic,
+                             rule="system_deletion")
+        for effect, tier in (("dialog", DIALOG), ("confirm", CONFIRM), ("delete", CONFIRM)):
             for risk, name in risks:
                 if risk == effect:
                     return Judgement(tier, f'{verb} "{_clip(receiver.name or name)}"{where}'
                                      + (f' ("{_clip(name)}")' if receiver.name and receiver.name != name else ""),
-                                     contextual=generic, rule="dialog_consequence" if generic else "control_effect")
-        program = _runs_program(names)
+                                     effect=Executor._effect(name, installing, effect), contextual=generic, rule="dialog_consequence" if generic else "control_effect")
+        program = _runs_program(labels, _stem(hit.process))
         if program:
             return Judgement(CONFIRM, f'{verb} "{_clip(program)}"{where}', rule="program_launch")
-        # The edit itself can lack a label. Its focusing click may still press an unnamed parent.
-        if act.kind == "type" and (not act.point or all(e.name.strip() for e in _receivers(hit)[1:])):
-            return Judgement(SAFE)
-        if act.kind == "key" and _search_field(hit):
-            return Judgement(SAFE)
-        if unidentified(hit):
-            return Judgement(CONFIRM, f"{verb} something I cannot identify{where}", rule="unidentified_control")
-        if act.kind == "double":
-            return Judgement(CONFIRM, f'{verb} "{_clip(receiver.name)}"{where}', rule="double_click")
         return Judgement(SAFE)
+
+    @staticmethod
+    def _effect(name: str, installing: Any = (), risk: str = "confirm") -> str:
+        from ..tools.builtin.windows.ui_control import buys
+        if risk != "confirm":
+            return risk
+        return "" if name in installing else "buy" if buys(name) else "send"
 
     def _judge_key(self, act: Act, observation: Observation, hit: Any, where: str) -> Judgement:
         from ..platform.windows import input_control
@@ -381,31 +438,21 @@ class Executor:
             chord = input_control.parse_chord(act.text)
         except ValueError:
             raise CannotAct("I do not know that key.") from None
-        keys, focus = set(chord), hit.chain[0]
+        keys = set(chord)
         if "win" in keys and keys & {"r", "x"}:
             return Judgement(DENY, reason="I do not use the Run box or the system menu.")
-        plain = keys - {"shift"}
         verb = f"press {'+'.join(chord)}"
         if keys & {"enter", "space"}:
             risk = self._activation(act, observation, hit, verb + " on", where)
             if risk.tier != SAFE:
                 return risk
-            if "enter" in keys and _stem(hit.process) in _SYSTEM_SEARCH:
-                return Judgement(CONFIRM, verb + where, rule="search_can_launch")
-            if plain == {"space"} or plain == {"enter"} and (
-                    focus.kind in _BUTTONS or _native_document(hit) or _search_field(hit)):
-                return Judgement(SAFE)
-            return Judgement(CONFIRM, verb + where, rule="key_can_submit")
-        single = next(iter(plain)) if len(plain) == 1 else ""
-        routine = (single in _PLAIN_KEYS
-                   or len(single) == 1 and _field(hit) is not None
-                   or "ctrl" in keys and len(keys) == 2 and next(iter(keys - {"ctrl"})) in _CTRL_KEYS
-                   or "win" in keys and len(keys) == 2 and next(iter(keys - {"win"})) in _WIN_KEYS
-                   or keys in ({"alt", "left"}, {"alt", "right"}, {"alt", "tab"}))
-        if routine and not input_control.is_destructive(chord):
-            return Judgement(SAFE)
-        risk = self._activation(act, observation, hit, verb + " on", where)
-        return risk if risk.tier != SAFE else Judgement(CONFIRM, verb + where, rule="uncertain_chord")
+        if pressed := _pressed_by(keys, hit, observation):
+            return Judgement(CONFIRM, f'{verb} for "{_clip(pressed)}"{where}', effect=self._effect(pressed), rule="control_effect")
+        # Closing a window is routine, and in a field these keys only edit its text.
+        if ("delete" in keys and hit.chain[0].kind not in _FIELDS
+                or keys == {"ctrl", "d"} and _stem(hit.process) == "explorer"):
+            return Judgement(CONFIRM, verb + where, effect="delete", rule="destructive_chord")
+        return Judgement(SAFE)
 
     # -- acting ---------------------------------------------------------------------------------------------------
 
@@ -414,11 +461,19 @@ class Executor:
             raise CannotAct("That needs the real mouse and keyboard, which are off. You can allow them in Settings, "
                             "under Autopilot.")
 
-    def perform(self, act: Act, observation: Observation, judged: Judgement, stop: Any) -> str:
+    def perform(self, act: Act, observation: Observation, judged: Judgement, stop: Any,
+                approved: Any = None) -> str:
         """Check the immutable judgement again, including at every physical dispatch boundary."""
+        if act.kind == WINDOW:
+            if judged.tier != SAFE or judged != self.judge(act, observation, stop):
+                raise Changed()
+            return windows.perform(act, self._cfg, stop)
+
         def verify():
             if judged.tier == DENY or recheck(stop, self._judge_now(act, observation)) != judged:
                 raise Changed()
+            if approved is not None:
+                approved()
 
         _check(stop)
         verify()
@@ -444,6 +499,8 @@ class Executor:
             raise Changed()
         if outcome != "done":
             _check(stop)
+            if hit.listed:
+                raise CannotAct("That control has no usable Windows pattern.")
         return outcome == "done"
 
     def _do_click(self, act: Act, hit: Any, stop: Any) -> str:
@@ -457,19 +514,17 @@ class Executor:
     def _check_focus(self, hit: Any, stop: Any) -> None:
         """Both a click and Select All can cause the application to redirect subsequent keys."""
         _check(stop)
-        focus = self.hands.focused()
-        if focus != hit:
+        if not _same_field(self.hands.focused(), hit):
             raise Changed()
         _check(stop)
 
     def _do_type(self, act: Act, hit: Any, stop: Any) -> str:
         by_value = bool(set(act.text) & {"\n", "\t"}) and not _native_document(hit)
-        if by_value or not self.input_allowed:
-            if self._pattern(act, hit, "set_text" if act.clear else "fill_empty", stop, act.text):
-                return "the field now holds the text"
-            if by_value:
-                raise CannotAct("That field takes one line at a time.")
-            self._need_input()
+        if self._pattern(act, hit, "set_text" if act.clear else "fill_empty", stop, act.text):
+            return "the field now holds the text"
+        if by_value:
+            raise CannotAct("That field takes one line at a time.")
+        self._need_input()
         if act.point:
             self.hands.click(*act.point, "left", 1, stop)
         cancel = stop.cancel
@@ -493,14 +548,15 @@ class Executor:
         return "pressed"
 
     def _do_scroll(self, act: Act, hit: Any, stop: Any) -> str:
-        if self.input_allowed:
-            self.hands.scroll(*(act.point or _centre(hit.chain[0].rect)), act.notches, stop)
-            return "scrolled"
         for index in range(max(1, abs(act.notches) // 3)):
             try:
                 _check(stop)
                 if not self._pattern(act, hit, "scroll_down" if act.notches > 0 else "scroll_up", stop):
+                    if index:
+                        raise ActionOutcomeUnknown("Scrolling was interrupted.")
                     self._need_input()
+                    self.hands.scroll(*(act.point or _centre(hit.chain[0].rect)), act.notches, stop)
+                    return "scrolled"
             except (Changed, RequestCancelled, CannotAct) as exc:
                 if index:
                     raise ActionOutcomeUnknown("Scrolling was interrupted.") from exc

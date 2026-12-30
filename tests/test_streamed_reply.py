@@ -89,6 +89,8 @@ class Speaker(_QueuedTTS):
             if reply._cancelled.wait(self.seconds):
                 self.cancelled_at = time.monotonic()
                 break
+        else:
+            reply._played_out = True
 
     @property
     def text(self):
