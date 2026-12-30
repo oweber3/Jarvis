@@ -12,18 +12,18 @@ import pytest
 from PyQt6.QtCore import QPoint
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QProgressBar,
+    QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPlainTextEdit,
     QPushButton, QRadioButton, QScrollArea, QWizard, QWizardPage,
 )
 
-from desktop_app import meet_pages, settings_window, setup_wizard, themes
+from desktop_app import meet_pages, settings_window, themes
 from jarvis import config
 from jarvis.memory import memory_import
 from jarvis.output import voice_preview
 
 
 PAGE_TYPES = (
-    meet_pages.AboutYouPage, meet_pages.PersonalityPage, meet_pages.BringMemoriesPage,
+    meet_pages.NamePage, meet_pages.AboutYouPage, meet_pages.PersonalityPage, meet_pages.BringMemoriesPage,
     meet_pages.ConnectPage, meet_pages.TryItPage,
 )
 
@@ -35,6 +35,15 @@ def control(page, kind, name):
 
 def text_shown(page, text):
     return any(label.isVisible() and text in label.text() for label in page.findChildren(QLabel))
+
+
+def main_button(page):
+    """The wizard's forward button, which carries each step's action."""
+    return page.wizard().button(QWizard.WizardButton.NextButton)
+
+
+def fact_rows(page):
+    return page.findChildren(meet_pages.FactRow)
 
 
 def wait_for(predicate):
@@ -81,7 +90,7 @@ def local_data(monkeypatch, tmp_path):
 def show_page(qapp, local_data):
     windows = []
 
-    def show(page_type, values=None, width=960, height=780, preceding=False):
+    def show(page_type, values=None, width=960, height=780, preceding=False, then=()):
         if values is not None:
             local_data.path.write_text(json.dumps(values), encoding="utf-8")
         wizard = QWizard()
@@ -92,6 +101,8 @@ def show_page(qapp, local_data):
             wizard.addPage(QWizardPage())
         page = page_type()
         wizard.addPage(page)
+        for following in then:
+            wizard.addPage(following())
         wizard.addPage(QWizardPage())
         wizard.resize(width, height)
         wizard.show()
@@ -114,26 +125,31 @@ def test_skipping_writes_nothing(show_page, local_data, page_type):
     assert not local_data.database.exists()
 
 
-def test_about_you_remembers_only_new_answers(show_page, local_data):
-    wizard, page = show_page(meet_pages.AboutYouPage)
-    name = control(page, QLineEdit, "What should Jarvis call you?")
-    facts = control(page, QPlainTextEdit, "Anything Jarvis should know about you?")
+def test_the_name_and_the_notes_are_each_remembered_only_once(show_page, local_data):
+    wizard, name_page = show_page(meet_pages.NamePage, then=(meet_pages.AboutYouPage,))
+    name = control(name_page, QLineEdit, "What should I call you?")
     name.setText("Alex")
-    facts.setPlainText("Likes cycling.\n\n Drinks tea. ")
     wizard.next()
-    wait_for(lambda: wizard.currentPage() is not page)
+    wait_for(lambda: wizard.currentPage() is not name_page)
+    notes_page = wizard.currentPage()
+    control(notes_page, QPlainTextEdit, "Anything I should know about you?").setPlainText(
+        "Likes cycling.\n\n Drinks tea. ")
+    wizard.next()
+    wait_for(lambda: wizard.currentPage() is not notes_page)
     assert remembered(local_data.database) == [
         "The user's name is Alex.", "Likes cycling.", "Drinks tea.",
     ]
     stamp = local_data.database.stat().st_mtime_ns
     wizard.back()
+    wizard.back()
     assert name.text() == "Alex"
     wizard.next()
-    assert wizard.currentPage() is not page
+    wizard.next()
+    assert wizard.currentPage() not in (name_page, notes_page)
     assert local_data.database.stat().st_mtime_ns == stamp
 
 
-def test_about_you_waits_and_reports_a_failed_store(show_page, local_data, monkeypatch):
+def test_a_save_holds_the_page_and_reports_a_failure(show_page, local_data, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
 
@@ -143,8 +159,8 @@ def test_about_you_waits_and_reports_a_failed_store(show_page, local_data, monke
         raise memory_import.ImportFailed("The memories file is unavailable.")
 
     monkeypatch.setattr(memory_import, "store_facts", unavailable)
-    wizard, page = show_page(meet_pages.AboutYouPage, preceding=True)
-    control(page, QLineEdit, "What should Jarvis call you?").setText("Alex")
+    wizard, page = show_page(meet_pages.NamePage, preceding=True)
+    control(page, QLineEdit, "What should I call you?").setText("Alex")
     wizard.next()
     try:
         wait_for(entered.is_set)
@@ -274,22 +290,27 @@ def test_closing_stops_an_owned_preview_stream(show_page, local_data, monkeypatc
 
 def review(page, text):
     control(page, QPlainTextEdit, "Paste the reply").setPlainText(text)
-    control(page, QPushButton, "Review memories").click()
+    main_button(page).click()
 
 
 def test_memories_store_only_the_edited_selection(show_page, local_data):
     memory_import.store_facts(str(local_data.database), ["Already known."])
-    _, page = show_page(meet_pages.BringMemoriesPage)
+    wizard, page = show_page(meet_pages.BringMemoriesPage)
     review(page, "Keep this.\nLeave this out.\nAlready known.")
-    assert all(control(page, QCheckBox, f"Include memory {i}").isChecked() for i in range(1, 4))
+    rows = fact_rows(page)
+    assert [row.accessibleName() for row in rows] == ["Keep this.", "Leave this out.", "Already known."]
+    assert all(row.isChecked() for row in rows)
     assert remembered(local_data.database) == ["Already known."]
-    control(page, QPushButton, "Select none").click()
-    assert not control(page, QPushButton, "Remember these").isEnabled()
-    control(page, QCheckBox, "Include memory 1").setChecked(True)
-    control(page, QCheckBox, "Include memory 3").setChecked(True)
+    for row in rows:
+        row.click()
+    assert main_button(page).text() == "Next"
+    rows[0].click()
+    rows[2].click()
+    assert main_button(page).text() == "Remember 2"
+    control(page, QPushButton, "Edit wording").click()
     control(page, QPlainTextEdit, "Memory 1").setPlainText("Edited fact.")
-    control(page, QPushButton, "Remember these").click()
-    wait_for(lambda: text_shown(page, "1 stored, 1 already known"))
+    main_button(page).click()
+    wait_for(lambda: wizard.currentPage() is not page)
     assert remembered(local_data.database) == ["Already known.", "Edited fact."]
 
 
@@ -304,8 +325,10 @@ def test_unreviewed_or_unconfirmed_memories_are_never_saved(show_page, local_dat
     wizard, page = show_page(meet_pages.BringMemoriesPage)
     review(page, "Do not save this.")
     control(page, QPlainTextEdit, "Paste the reply").setPlainText("An unreviewed change.")
-    assert not control(page, QPushButton, "Remember these").isVisible()
+    assert main_button(page).text() == "Review"
     wizard.next()
+    assert wizard.currentPage() is page
+    assert [row.accessibleName() for row in fact_rows(page) if row.isVisible()] == ["An unreviewed change."]
     assert not local_data.database.exists()
 
 
@@ -320,7 +343,7 @@ def test_memories_wait_for_store_and_report_failure(show_page, local_data, monke
     monkeypatch.setattr(memory_import, "store_facts", failed)
     wizard, page = show_page(meet_pages.BringMemoriesPage, preceding=True)
     review(page, "A test fact.")
-    control(page, QPushButton, "Remember these").click()
+    main_button(page).click()
     try:
         wait_for(started.is_set)
         wizard.next()
@@ -330,12 +353,13 @@ def test_memories_wait_for_store_and_report_failure(show_page, local_data, monke
         release.set()
     wait_for(lambda: text_shown(page, "Jarvis could not open its memories."))
     assert not local_data.database.exists()
-    assert control(page, QPushButton, "Remember these").isEnabled()
+    assert main_button(page).isEnabled() and main_button(page).text() == "Remember 1"
 
 
 def test_memory_sharing_is_explicit_and_only_for_allowed_modes(show_page, local_data):
     saved = {"claude_enabled": True, "api_enabled": True, "api_share_long_term_memory": True}
     wizard, page = show_page(meet_pages.BringMemoriesPage, saved)
+    wizard.next()
     boxes = {box.text(): box for box in page.findChildren(QCheckBox) if box.isVisible()}
     assert set(boxes) == {"Let Claude use my memories", "Let Custom API use my memories"}
     assert not any(box.isChecked() for box in boxes.values())
@@ -365,6 +389,8 @@ def test_connect_shows_saved_state_and_removes_default(show_page, local_data):
 ])
 def test_failed_setting_save_is_visible(show_page, local_data, monkeypatch, page_type, kind, name):
     wizard, page = show_page(page_type, {"codex_enabled": True, "unrelated": 42})
+    if page_type is meet_pages.BringMemoriesPage:
+        wizard.next()  # to the sharing question
     widget = control(page, kind, name)
     if kind is QComboBox:
         wait_for(lambda: widget.findData("4") >= 0)
@@ -440,9 +466,6 @@ def test_microphone_verdict_uses_levels(show_page, local_data, monkeypatch, ampl
     _, page = show_page(meet_pages.TryItPage)
     assert not opened.is_set()
     control(page, QPushButton, "Test microphone").click()
-    if amplitude:
-        meter = control(page, QProgressBar, "Microphone level")
-        wait_for(lambda: meter.value() > 0)
     wait_for(lambda: text_shown(page, verdict))
     assert closed.is_set()
 
@@ -528,45 +551,18 @@ def test_personal_pages_layout(show_page, page_type, width, height, appearance):
         themes.set_appearance(previous)
 
 
-@pytest.mark.parametrize("page_name,active", [
-    ("StartPage", 0), ("WhisperSetupPage", 1), ("WelcomePage", 1), ("ProviderChoicePage", 1),
-    ("OpenAICompatiblePage", 1), ("OllamaInstallPage", 1), ("OllamaServerPage", 1),
-    ("ModelsPage", 1), ("CloudModesPage", 1), ("DictationPage", 1), ("MCPPage", 1),
-    ("SearchProvidersPage", 1), ("LocationPage", 1), ("CompletePage", 3),
-])
-def test_setup_headers_name_the_four_stages_and_mark_the_current_one(qapp, page_name, active):
-    page = getattr(setup_wizard, page_name)()
-    labels = [label for label in page.findChildren(QLabel) if label.objectName() == "setupStage"]
-    assert [label.text() for label in labels] == [
-        "01  Start", "02  Set up", "03  Personalise", "04  Ready",
-    ]
-    assert [label.property("active") for label in labels] == [i == active for i in range(4)]
-
-
-@pytest.mark.parametrize("page_type,active", [
-    (meet_pages.AboutYouPage, 2), (meet_pages.PersonalityPage, 2), (meet_pages.BringMemoriesPage, 2),
-    (meet_pages.ConnectPage, 2), (meet_pages.TryItPage, 3),
-])
-def test_personal_pages_sit_in_their_stage(qapp, page_type, active):
-    page = page_type()
-    labels = [label for label in page.findChildren(QLabel) if label.objectName() == "setupStage"]
-    assert [label.property("active") for label in labels] == [i == active for i in range(4)]
-
-
 # What the user typed is never lost: an answer the import cannot keep is explained, not dropped.
 
 LIMIT = memory_import.MAX_ITEM_CHARS
 
 
-def about(page):
-    return (control(page, QLineEdit, "What should Jarvis call you?"),
-            control(page, QPlainTextEdit, "Anything Jarvis should know about you?"))
+def notes(page):
+    return control(page, QPlainTextEdit, "Anything I should know about you?")
 
 
 def test_about_you_names_the_line_that_is_too_long_and_keeps_every_word(show_page, local_data):
     wizard, page = show_page(meet_pages.AboutYouPage)
-    name, facts = about(page)
-    name.setText("Alex")
+    facts = notes(page)
     typed = "Likes tea.\n\n" + "cycling " * (LIMIT // 8 + 5)
     facts.setPlainText(typed)
     wizard.next()
@@ -577,13 +573,12 @@ def test_about_you_names_the_line_that_is_too_long_and_keeps_every_word(show_pag
     facts.setPlainText("Likes tea.")
     wizard.next()
     wait_for(lambda: wizard.currentPage() is not page)
-    assert remembered(local_data.database) == ["The user's name is Alex.", "Likes tea."]
+    assert remembered(local_data.database) == ["Likes tea."]
 
 
-def test_about_you_says_when_the_name_is_too_long(show_page, local_data):
-    wizard, page = show_page(meet_pages.AboutYouPage)
-    name, _ = about(page)
-    name.setText("Sam " * (LIMIT // 4))
+def test_a_name_that_is_too_long_is_said_so(show_page, local_data):
+    wizard, page = show_page(meet_pages.NamePage)
+    control(page, QLineEdit, "What should I call you?").setText("Sam " * (LIMIT // 4))
     wizard.next()
     assert wizard.currentPage() is page
     assert text_shown(page, "Your name is too long")
@@ -593,8 +588,7 @@ def test_about_you_says_when_the_name_is_too_long(show_page, local_data):
 def test_about_you_says_when_there_are_too_many_lines(show_page, local_data, monkeypatch):
     monkeypatch.setattr(memory_import, "MAX_ITEMS", 3)
     wizard, page = show_page(meet_pages.AboutYouPage)
-    _, facts = about(page)
-    facts.setPlainText("\n".join(f"Fact number {i}." for i in range(5)))
+    notes(page).setPlainText("\n".join(f"Fact number {i}." for i in range(5)))
     wizard.next()
     assert wizard.currentPage() is page
     assert text_shown(page, "at most 3")
@@ -603,8 +597,7 @@ def test_about_you_says_when_there_are_too_many_lines(show_page, local_data, mon
 
 def test_about_you_points_at_a_line_with_nothing_to_remember(show_page, local_data):
     wizard, page = show_page(meet_pages.AboutYouPage)
-    _, facts = about(page)
-    facts.setPlainText("Likes tea.\n...")
+    notes(page).setPlainText("Likes tea.\n...")
     wizard.next()
     assert wizard.currentPage() is page
     assert text_shown(page, "Line 2")
@@ -616,60 +609,46 @@ def test_a_review_row_that_is_too_long_is_named_and_nothing_is_stored(show_page,
     review(page, "The user likes tea.\nThe user cycles.")
     long = "The user likes " + "very " * (LIMIT // 5) + "long walks."
     control(page, QPlainTextEdit, "Memory 2").setPlainText(long)
-    control(page, QPushButton, "Remember these").click()
+    main_button(page).click()
     assert text_shown(page, "Memory 2 is too long")
     assert control(page, QPlainTextEdit, "Memory 2").toPlainText() == long
     assert remembered(local_data.database) == []
-    control(page, QCheckBox, "Include memory 2").setChecked(False)
-    control(page, QPushButton, "Remember these").click()
-    wait_for(lambda: text_shown(page, "1 stored"))
+    fact_rows(page)[1].setChecked(False)
+    main_button(page).click()
+    wait_for(lambda: wizard.currentPage() is not page)
     assert remembered(local_data.database) == ["The user likes tea."]
 
 
-# Ticked memories are never dropped by pressing Next without a word.
+# Coming and going through the memories.
 
-def test_next_warns_once_about_ticked_unsaved_memories(show_page, local_data):
+def test_saved_memories_are_not_saved_again(show_page, local_data):
     wizard, page = show_page(meet_pages.BringMemoriesPage)
     review(page, "The user likes tea.")
-    wizard.next()
-    assert wizard.currentPage() is page
-    assert text_shown(page, "Remember these") and text_shown(page, "Next again")
-    wizard.next()
-    assert wizard.currentPage() is not page
-    assert remembered(local_data.database) == []
-
-
-def test_a_changed_selection_is_warned_about_again(show_page, local_data):
-    wizard, page = show_page(meet_pages.BringMemoriesPage)
-    review(page, "The user likes tea.\nThe user cycles.")
-    wizard.next()
-    control(page, QCheckBox, "Include memory 2").setChecked(False)
-    wizard.next()
-    assert wizard.currentPage() is page
-
-
-def test_next_passes_straight_on_once_the_memories_are_saved(show_page, local_data):
-    wizard, page = show_page(meet_pages.BringMemoriesPage)
-    review(page, "The user likes tea.")
-    control(page, QPushButton, "Remember these").click()
-    wait_for(lambda: text_shown(page, "1 stored"))
+    main_button(page).click()
+    wait_for(lambda: wizard.currentPage() is not page)
+    stamp = local_data.database.stat().st_mtime_ns
+    wizard.back()
+    assert main_button(page).text() == "Next"
     wizard.next()
     assert wizard.currentPage() is not page
+    assert local_data.database.stat().st_mtime_ns == stamp
 
 
 def test_going_back_keeps_the_review_waiting(show_page, local_data):
     wizard, page = show_page(meet_pages.BringMemoriesPage, preceding=True)
-    review(page, "The user likes tea.")
+    review(page, "The user likes tea.\nThe user cycles.")
+    fact_rows(page)[1].setChecked(False)
     wizard.back()
     wizard.next()
-    assert control(page, QCheckBox, "Include memory 1").isVisible()
-    wizard.next()
-    assert wizard.currentPage() is page
+    rows = fact_rows(page)
+    assert all(row.isVisible() for row in rows) and [row.isChecked() for row in rows] == [True, False]
+    assert main_button(page).text() == "Remember 1"
+    assert remembered(local_data.database) == []
 
 
 def test_a_later_name_clearly_replaces_the_saved_one(show_page, local_data):
-    wizard, page = show_page(meet_pages.AboutYouPage)
-    name, _ = about(page)
+    wizard, page = show_page(meet_pages.NamePage)
+    name = control(page, QLineEdit, "What should I call you?")
     name.setText("Alex")
     wizard.next()
     wait_for(lambda: wizard.currentPage() is not page)
@@ -713,14 +692,11 @@ def test_a_pasted_reply_becomes_memories_jarvis_can_use(show_page, local_data):
 - The user teaches chemistry.
 1. The user prefers short answers.
 """
-    _, page = show_page(meet_pages.BringMemoriesPage)
+    wizard, page = show_page(meet_pages.BringMemoriesPage)
     review(page, reply)
-    rows = [box for box in page.findChildren(QCheckBox) if box.accessibleName().startswith("Include memory")]
-    facts = [control(page, QPlainTextEdit, f"Memory {i + 1}").toPlainText() for i in range(len(rows))]
-    left_out = facts.index("The user teaches chemistry.")
-    rows[left_out].setChecked(False)
-    control(page, QPushButton, "Remember these").click()
-    wait_for(lambda: text_shown(page, "stored"))
+    next(row for row in fact_rows(page) if row.accessibleName() == "The user teaches chemistry.").click()
+    main_button(page).click()
+    wait_for(lambda: wizard.currentPage() is not page)
 
     from jarvis.memory.graph import GraphMemoryStore
     from jarvis.memory.graph_ops import build_warm_profile

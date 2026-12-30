@@ -16,14 +16,15 @@ import numpy as np
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QLabel, QWizard
+from PyQt6.QtWidgets import QWizard
 
 from desktop_app import node_setup, settings_window, setup_wizard
 from jarvis import config
 from jarvis.memory import memory_import
 from jarvis.output import voice_preview
 
-PERSONAL = ["AboutYouPage", "PersonalityPage", "BringMemoriesPage", "ConnectPage", "TryItPage", "CompletePage"]
+PERSONAL = ["NamePage", "AboutYouPage", "PersonalityPage", "BringMemoriesPage", "ConnectPage", "TryItPage",
+            "CompletePage"]
 RECOMMENDED, EVERYTHING = True, False
 OPENAI = {
     "_config_version": 7, "llm_provider": "openai_compatible", "llm_base_url": "http://127.0.0.1:9/v1",
@@ -131,11 +132,14 @@ def choose(wizard, route):
 
 
 def press_next(wizard):
+    """Press Next and wait for the next page, or the next step within the same one."""
     page = wizard.currentPage()
+    asked = page.spoken_question()
     next_button = wizard.button(QWizard.WizardButton.NextButton)
     wait_for(next_button.isEnabled, f"Next stayed disabled on {type(page).__name__}")
     next_button.click()
-    wait_for(lambda: wizard.currentPage() is not page, f"stayed on {type(page).__name__}")
+    wait_for(lambda: wizard.currentPage() is not page or page.spoken_question() != asked,
+             f"stayed on {type(page).__name__}")
 
 
 def satisfy(wizard, world):
@@ -159,7 +163,8 @@ def walk(wizard, world, route=RECOMMENDED):
     while name_of(wizard) != "CompletePage":
         satisfy(wizard, world)
         press_next(wizard)
-        pages.append(name_of(wizard))
+        if name_of(wizard) != pages[-1]:
+            pages.append(name_of(wizard))
         assert len(pages) < 30, pages
     return pages
 
@@ -284,7 +289,7 @@ def test_location_is_still_asked_about_when_detection_fails(open_wizard, world, 
     monkeypatch.setattr(setup_wizard.LocationPage, "initializePage", lambda _self: None)
     wizard = open_wizard()
     pages = walk(wizard, world, EVERYTHING)
-    assert pages[pages.index("LocationPage") + 1] == "AboutYouPage"
+    assert pages[pages.index("LocationPage") + 1] == "NamePage"
 
 
 @pytest.mark.parametrize("route", [RECOMMENDED, EVERYTHING])
@@ -308,7 +313,8 @@ def test_back_works_all_the_way_to_the_start_and_forward_again(open_wizard, worl
     while name_of(wizard) != "StartPage":
         assert back.isEnabled() and back.isVisible()
         back.click()
-        backward.append(name_of(wizard))
+        if name_of(wizard) != backward[-1]:
+            backward.append(name_of(wizard))
         assert wizard.button(QWizard.WizardButton.CancelButton).isVisible(), name_of(wizard)
     assert backward == forward[::-1]
     assert walk(wizard, world, route)[-1] == "CompletePage"
@@ -319,24 +325,6 @@ def test_the_last_page_offers_no_way_to_abandon_setup(open_wizard, world):
     walk(wizard, world)
     QTest.qWait(30)
     assert not wizard.button(QWizard.WizardButton.CancelButton).isVisible()
-
-
-def _stage(wizard):
-    labels = [label for label in wizard.currentPage().findChildren(QLabel) if label.objectName() == "setupStage"]
-    return next(index for index, label in enumerate(labels) if label.property("active"))
-
-
-@pytest.mark.parametrize("route", [RECOMMENDED, EVERYTHING], ids=["recommended", "everything"])
-def test_the_stage_header_only_moves_forwards(open_wizard, world, route):
-    world.installed = []
-    wizard = open_wizard()
-    choose(wizard, route)
-    stages = [_stage(wizard)]
-    while name_of(wizard) != "CompletePage":
-        satisfy(wizard, world)
-        press_next(wizard)
-        stages.append(_stage(wizard))
-    assert stages == sorted(stages)
 
 
 def test_only_finishing_ends_first_time_setup(open_wizard, world):
@@ -384,7 +372,7 @@ LEAVE = [press_escape, press_exit, close_window]
 
 
 @pytest.mark.parametrize("leave", LEAVE)
-@pytest.mark.parametrize("page_name", ["AboutYouPage", "BringMemoriesPage"])
+@pytest.mark.parametrize("page_name", ["NamePage", "BringMemoriesPage"])
 def test_leaving_during_a_save_waits_for_it(open_wizard, world, monkeypatch, leave, page_name):
     started, release = threading.Event(), threading.Event()
     real = memory_import.store_facts
@@ -397,7 +385,7 @@ def test_leaving_during_a_save_waits_for_it(open_wizard, world, monkeypatch, lea
     monkeypatch.setattr(memory_import, "store_facts", slow)
     wizard = open_wizard()
     page = reach(wizard, world, page_name)
-    if page_name == "AboutYouPage":
+    if page_name == "NamePage":
         page._name.setText("Robin")
         wizard.button(QWizard.WizardButton.NextButton).click()
     else:
@@ -514,7 +502,7 @@ def test_memories_added_from_help_reach_the_restarted_daemon(world, monkeypatch)
     def use_the_wizard(wizard):
         assert not running[0].is_alive(), "Jarvis must be stopped while setup is open"
         wizard.show()
-        page = reach(wizard, world, "AboutYouPage")
+        page = reach(wizard, world, "NamePage")
         page._name.setText("Robin")
         press_next(wizard)
         while name_of(wizard) != "CompletePage":
