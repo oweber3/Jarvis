@@ -25,9 +25,9 @@ MAX_TEXTS = 12
 MAX_TEXT = 160
 
 _CACHED = {  # UIA property ids held by the one cache request
-    'rect': 30001, 'type': 30003, 'name': 30005, 'enabled': 30010, 'automation_id': 30011, 'password': 30019,
-    'offscreen': 30022, 'expand': 30070, 'selected': 30079, 'toggle': 30086, 'can_expand': 30028,
-    'can_select': 30036, 'can_toggle': 30041,
+    'rect': 30001, 'type': 30003, 'name': 30005, 'enabled': 30010, 'automation_id': 30011,
+    'offscreen': 30022, 'expand': 30070, 'selected': 30079, 'toggle': 30086, 'can_toggle': 30041,
+    **uia.PASSWORD_PROPERTIES,
 }
 _FIELDS = frozenset({'edit', 'combobox', 'document'})
 _SELECTABLE = frozenset({'listitem', 'tabitem', 'treeitem', 'radiobutton', 'dataitem'})
@@ -135,11 +135,11 @@ def _state(element, kind: str) -> str:
     return ''
 
 
-def _node(element, depth: int, budget: List[int]) -> Node:
+def _node(client, element, depth: int, budget: List[int]) -> Node:
     budget[0] -= 1
     box = element.CachedBoundingRectangle
     kind = uia.CONTROL_TYPES.get(int(element.CachedControlType), 'custom')
-    password = uia.cached_password(element)
+    password = uia.cached_password(client, element)
     node = Node(kind, '' if password else str(element.CachedName or ''), (box.left, box.top, box.right, box.bottom),
                 automation_id=str(_get(element, 'automation_id', '') or ''), enabled=bool(_get(element, 'enabled', True)),
                 password=password, offscreen=bool(_get(element, 'offscreen', False)), state=_state(element, kind))
@@ -153,7 +153,7 @@ def _node(element, depth: int, budget: List[int]) -> Node:
         if budget[0] <= 0:
             node.cut = True
             break
-        node.children.append(_node(children.GetElement(index), depth + 1, budget))
+        node.children.append(_node(client, children.GetElement(index), depth + 1, budget))
     return node
 
 
@@ -163,7 +163,7 @@ def _read(client, hwnd: int, window: Optional[Rect]) -> VisibleControls:
         cache.AddProperty(prop)
     cache.TreeScope = client.m.TreeScope_Subtree
     cache.TreeFilter = client.uia.ControlViewCondition
-    root = _node(client.uia.ElementFromHandleBuildCache(hwnd, cache), 0, [MAX_NODES])
+    root = _node(client, client.uia.ElementFromHandleBuildCache(hwnd, cache), 0, [MAX_NODES])
     return flatten(root, window or root.rect)
 
 

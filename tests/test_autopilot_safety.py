@@ -40,7 +40,9 @@ from tests.test_autopilot_control_tool import (
     _make_judgment,
     hear,
 )
-from tests.test_autopilot_looking import Screen, observer
+from tests.test_autopilot_looking import (
+    FOLDER_PROPERTIES, TREE_ITEM, UNSUPPORTED, WINDOW_TYPE, Screen, observer, uia_client, uia_element,
+)
 from tests.test_hot_window_input import (
     _simulate_tts_finish,
     _wait_for_hot_window_active,
@@ -479,6 +481,37 @@ def test_stop_chat(rig):
     rig.planner.steps = [act(click()), Step("done", "done")]
     engine.run_reply_engine(None, rig.cfg, None, "stop", MagicMock(), quiet=True, origin="chat")
     assert not rig.hands.done and not rig.service.active
+
+
+@pytest.mark.parametrize("ancestor,flag,allowed", [
+    (TREE_ITEM, UNSUPPORTED, True), (TREE_ITEM, True, False), (50033, UNSUPPORTED, False), (50004, UNSUPPORTED, False),
+])
+def test_folder_selection_checks_every_ancestor_and_never_writes_a_label(monkeypatch, ancestor, flag, allowed):
+    from jarvis.platform.windows import control_actions as api
+
+    row = uia_element(TREE_ITEM, "Folder", UNSUPPORTED, properties=FOLDER_PROPERTIES)
+    parent = uia_element(ancestor, "Parent", flag, [row], FOLDER_PROPERTIES)
+    client = uia_client(uia_element(WINDOW_TYPE, "Window", False, [parent]))
+    client.uia.ElementFromPointBuildCache = lambda point, cache: row
+    monkeypatch.setattr(api.uia, "_with_uia", lambda fn: fn(client))
+    monkeypatch.setattr(api, "_window", lambda hwnd: (hwnd, 55, "explorer", False))
+    actions = []
+    patterns = {"selectionitem": NS(Select=lambda: actions.append("selected")),
+                "value": NS(CurrentIsReadOnly=False, CurrentValue="", SetValue=actions.append)}
+    client.pattern = lambda item, name: patterns.get(name)
+    found = api.hit_test(1, 2)
+    assert found.complete
+    if allowed:
+        assert not any(item.password for item in found.chain)
+        assert api.act(1, 2, found, "treeitem", "Folder", "click") == "done"
+    else:
+        assert found.chain[1].password
+        with pytest.raises(ValueError):
+            api.act(1, 2, found, "treeitem", "Folder", "click")
+    for action in ("set_text", "fill_empty"):
+        with pytest.raises(ValueError):
+            api.act(1, 2, found, "treeitem", "Folder", action, "new label")
+    assert actions == (["selected"] if allowed else [])
 
 
 def test_late_password():

@@ -224,46 +224,110 @@ def test_a_protected_root_cannot_be_read_or_captured():
     assert not screen.captured
 
 
+UNSUPPORTED = object()
+WINDOW_TYPE, EDIT_TYPE, BUTTON_TYPE, TREE_ITEM = 50032, 50004, 50000, 50024
+# Explorer exposes a renameable outline item through both UI Automation and legacy accessibility.
+FOLDER_PROPERTIES = {30028: True, 30036: True, 30040: False, 30043: True, 30095: 0x24, 30096: 0}
+
+
 def test_an_unsupported_password_flag_cannot_expose_a_field():
-    from jarvis.platform.windows import visible_controls as controls
-    field = SimpleNamespace(
-        CachedBoundingRectangle=SimpleNamespace(left=5, top=5, right=50, bottom=30),
-        CachedControlType=50004, CachedName="private",
-        GetCachedPropertyValue=lambda prop: False,
-        GetCachedPropertyValueEx=lambda prop, ignore_default: None,
-        GetCachedChildren=lambda: None)
-    root = node("window", children=[controls._node(field, 1, [3])])
-    result = flatten(root, WINDOW)
+    result = listed_element(uia_element(EDIT_TYPE, "private", None))
     assert not result.controls and result.protected == ((5, 5, 50, 30),)
 
 
-def uia_element(kind, name, flag, children=()):
-    """An element as UI Automation hands it over; ``flag`` is its password flag, anything but a bool when unanswered."""
+def uia_element(kind, name, flag, children=(), properties=None):
+    """UI Automation uses a sentinel object for an unsupported password flag."""
     listed = SimpleNamespace(Length=len(children), GetElement=lambda index: children[index])
-    return SimpleNamespace(
+    props = {30003: kind, 30005: name, 30010: True, 30019: flag, 30020: 42, **(properties or {})}
+
+    def cached(prop, ignore_default=False):
+        value = props.get(prop, UNSUPPORTED if ignore_default else False)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    item = SimpleNamespace(
         CachedBoundingRectangle=SimpleNamespace(left=5, top=5, right=50, bottom=30),
-        CachedControlType=kind, CachedName=name, GetCachedPropertyValue=lambda prop: False,
-        GetCachedPropertyValueEx=lambda prop, ignore_default: flag, GetCachedChildren=lambda: listed)
+        CachedControlType=kind, CachedName=name, GetCachedPropertyValue=cached,
+        GetCachedPropertyValueEx=cached, GetCachedChildren=lambda: listed)
+    for child in children:
+        child.parent = item
+    return item
 
 
-WINDOW_TYPE, EDIT_TYPE, BUTTON_TYPE = 50032, 50004, 50000
+def uia_client(root):
+    return SimpleNamespace(
+        m=SimpleNamespace(TreeScope_Subtree=7, tagPOINT=lambda x, y: (x, y)),
+        uia=SimpleNamespace(CheckNotSupported=lambda value: value is UNSUPPORTED, ControlViewCondition=None,
+                            CreateCacheRequest=lambda: SimpleNamespace(AddProperty=lambda prop: None),
+                            ElementFromHandleBuildCache=lambda hwnd, cache: root),
+        walker=SimpleNamespace(GetParentElementBuildCache=lambda item, cache: item.parent))
+
+
+def listed_window(frame):
+    from jarvis.platform.windows import visible_controls as controls
+    return controls._read(uia_client(frame), 42, WINDOW)
+
+
+def listed_element(item):
+    return listed_window(uia_element(WINDOW_TYPE, "Window", False, [item]))
+
+
+def test_unanswered_folder_rows_are_listed_and_each_child_is_checked():
+    row = uia_element(TREE_ITEM, "Folder", UNSUPPORTED, [
+        uia_element(TREE_ITEM, "Nested", UNSUPPORTED),
+        uia_element(EDIT_TYPE, "Rename", UNSUPPORTED),
+        uia_element(TREE_ITEM, "Secret", True),
+    ], FOLDER_PROPERTIES)
+    found = listed_element(row)
+    assert [c.name for c in found.controls] == ["Folder", "Nested"]
+    assert found.complete and len(found.protected) == 2
+
+
+@pytest.mark.parametrize("kind", [50000, 50002, 50011, 50013, 50019, 50024, 50031])
+def test_non_entry_controls_can_leave_the_flag_unanswered_but_true_always_protects(kind):
+    assert [c.name for c in listed_element(uia_element(kind, "Open", UNSUPPORTED)).controls] == ["Open"]
+    assert listed_element(uia_element(kind, "Private", True)) == VisibleControls(protected=((5, 5, 50, 30),))
+
+
+@pytest.mark.parametrize("properties", [{30043: True}, {30040: True}, {30096: 0x20000000}, {30096: OSError()}])
+def test_a_button_with_an_entry_pattern_or_an_unsafe_legacy_state_stays_masked(properties):
+    item = uia_element(BUTTON_TYPE, "Private", UNSUPPORTED, properties=properties)
+    assert listed_element(item) == VisibleControls(protected=((5, 5, 50, 30),))
+
+
+@pytest.mark.parametrize("kind", [50004, 50030, 50003, 50025, 50033, 50016, 50029, 59999],
+                         ids=["edit", "document", "combobox", "custom", "pane", "spinner", "dataitem", "unknown"])
+def test_unanswered_possible_fields_mask_the_whole_subtree(kind):
+    item = uia_element(kind, "Private", UNSUPPORTED, [uia_element(BUTTON_TYPE, "Hidden", False)])
+    assert listed_element(item) == VisibleControls(protected=((5, 5, 50, 30),))
+
+
+@pytest.mark.parametrize("flag,changes", [
+    (True, {}), (OSError(), {}), (None, {}), (object(), {}),
+    (UNSUPPORTED, {30040: True}), (UNSUPPORTED, {30043: OSError()}), (UNSUPPORTED, {30095: 0x2a}),
+    (UNSUPPORTED, {30096: 0x20000000}), (UNSUPPORTED, {30096: UNSUPPORTED}),
+    (UNSUPPORTED, {30028: False}), (UNSUPPORTED, {30036: False}),
+], ids=["protected", "error", "missing", "invalid", "text", "value-error", "text-role", "protected-state",
+        "missing-state", "cannot-expand", "cannot-select"])
+def test_unverified_folder_rows_stay_masked(flag, changes):
+    item = uia_element(TREE_ITEM, "Private", flag, properties={**FOLDER_PROPERTIES, **changes})
+    assert listed_element(item) == VisibleControls(protected=((5, 5, 50, 30),))
 
 
 def test_a_window_frame_that_does_not_answer_the_password_question_is_still_read():
     """Chromium windows (Chrome, Electron applications) answer it for their contents, not for the frame."""
-    from jarvis.platform.windows import visible_controls as controls
-    frame = uia_element(WINDOW_TYPE, "Browser", object(), [
+    frame = uia_element(WINDOW_TYPE, "Browser", UNSUPPORTED, [
         uia_element(BUTTON_TYPE, "Reload", False), uia_element(EDIT_TYPE, "Secret", True),
-        uia_element(EDIT_TYPE, "Unanswered", object())])
-    found = flatten(controls._node(frame, 0, [10]), WINDOW)
+        uia_element(EDIT_TYPE, "Unanswered", UNSUPPORTED)])
+    found = listed_window(frame)
     assert [c.name for c in found.controls] == ["Reload"]
     assert found.complete and len(found.protected) == 2
 
 
 def test_a_window_frame_that_says_it_is_protected_is_not_read():
-    from jarvis.platform.windows import visible_controls as controls
     frame = uia_element(WINDOW_TYPE, "Browser", True, [uia_element(BUTTON_TYPE, "Reload", False)])
-    found = flatten(controls._node(frame, 0, [10]), WINDOW)
+    found = listed_window(frame)
     assert not found.controls and not found.complete
 
 
