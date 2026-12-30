@@ -315,6 +315,8 @@ class FaceWindow(OrbWindow):
     def daemon_status(self, status: str):
         if status == "ready":
             self.orb.listener_ready()
+        elif status == "recovered":
+            self.orb.clear_error()
         else:
             self.set_state_override({"crashed": OrbState.ERROR, "unavailable": OrbState.ERROR,
                                      "starting": OrbState.STARTING, "stopping": OrbState.MUTED,

@@ -83,8 +83,9 @@ reopened by the listener loop, so listening never needs a restart:
   `🔄 Reconnecting to the microphone...` line per outage, and
   `✅ Microphone audio is arriving again.` once audio is heard. Attempts and
   failures are debug logs. The desktop receives `MICROPHONE_UNAVAILABLE`
-  once at the first reconnect attempt and `LISTENER_READY` once when
-  non-silent audio returns. Opening the stream alone does not signal recovery.
+  once per outage, when callbacks stop or the input cannot be reopened, and
+  `LISTENER_READY` once when non-silent audio returns. A muted microphone
+  that still opens is not reported as lost. Opening the stream alone does not signal recovery.
 - A working stream stays on its device until capture recovery or a speaker
   refresh. If a speaker cannot open, the listener can briefly close its own
   input between utterances, refresh the devices and reopen the selected

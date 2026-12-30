@@ -396,6 +396,30 @@ def test_silent_capture_is_reopened_once_not_repeatedly(audio, clock):
     assert len(audio.streams) == opened + 1
 
 
+def test_a_muted_microphone_is_not_reported_to_the_desktop_as_lost(audio, clock, monkeypatch):
+    events = []
+    monkeypatch.setattr(listener_module, 'emit_desktop_event', events.append)
+    obj = make_listener(audio)
+    run_for(obj, clock, 6)
+    run_for(obj, clock, 120, level=0.0)  # muted, or a noise filter passing digital silence between words
+    run_for(obj, clock, 12)
+    assert events == []
+
+
+def test_a_silent_stream_whose_device_is_gone_is_reported(audio, clock, monkeypatch):
+    events = []
+    monkeypatch.setattr(listener_module, 'emit_desktop_event', events.append)
+    obj = make_listener(audio)
+    run_for(obj, clock, 6)
+    monkeypatch.setattr(obj, '_start_capture', lambda _: (_ for _ in ()).throw(OSError()))
+    obj._audio_peak, obj._audio_started = 0.0, clock.now - 60
+    clock.advance(5)
+    obj._last_audio_callback = clock.now
+    obj._check_audio_health()
+    obj._recover_capture()
+    assert events == [listener_module.DesktopEvent.MICROPHONE_UNAVAILABLE]
+
+
 def test_stopping_the_listener_closes_the_capture_stream(audio, clock):
     obj = make_listener(audio)
     stream = obj._capture_stream

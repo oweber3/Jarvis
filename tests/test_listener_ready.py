@@ -96,9 +96,27 @@ def test_failure_or_stop_ends_startup_without_a_ready_signal(desktop, failure):
         d.tray._daemon_stop_expected = failure == "stopping"
         d.tray.is_listening = d.tray._daemon_stop_expected
         d.tray._set_chat_daemon_status(failure)
-    send()
     expected = OrbState.MUTED if failure in ("stopped", "stopping") else OrbState.ERROR
-    assert d.orb.orb_state == expected and not d.sounds
+    assert d.orb.orb_state == expected
+    if not isinstance(failure, DesktopEvent):
+        send()
+        assert d.orb.orb_state == expected
+    assert not d.sounds
+
+
+def test_a_returning_microphone_clears_the_error_without_a_ready_signal(desktop):
+    d = desktop
+    d.face.show()
+    send = d.start()
+    get_jarvis_state().set_state(JarvisState.IDLE)
+    send()
+    for _ in range(60):
+        d.orb.tick(1 / 30)
+    send(DesktopEvent.MICROPHONE_UNAVAILABLE)
+    assert d.orb.orb_state == OrbState.ERROR
+    send()
+    assert d.orb.orb_state == OrbState.IDLE and not d.orb.model.blooming
+    assert d.settings[-1] == "listening" and d.sounds == ["ready"]
 
 
 @pytest.mark.parametrize("hide_at", ["launch", "starting", "bloom"])

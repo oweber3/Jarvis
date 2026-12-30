@@ -2628,6 +2628,7 @@ class VoiceListener(threading.Thread):
     _mic_probe_thread: Optional[threading.Thread] = None
     _capture_lost = False
     _capture_attempts = 0
+    _capture_loss_reported = False  # The desktop shows the microphone as unavailable
     _capture_retry_at = 0.0
     _silence_reopened = False
 
@@ -2712,7 +2713,8 @@ class VoiceListener(threading.Thread):
         self._capture_retry_at = now + min(
             self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** doublings)
         if attempt == 1:
-            emit_desktop_event(DesktopEvent.MICROPHONE_UNAVAILABLE)
+            if self._audio_health_warning == self._NO_CALLBACKS_WARNING:
+                self._report_capture_loss()
             print("  🔄 Reconnecting to the microphone...", flush=True)
         self._close_capture()
         if attempt > 1:
@@ -2722,10 +2724,17 @@ class VoiceListener(threading.Thread):
         except Exception as exc:
             debug_log(f"microphone reconnect attempt {attempt} failed: {exc}", "voice")
             self._capture_lost = True
+            self._report_capture_loss()
             return
         self._clear_audio_buffers()
         self._last_audio_callback = now
         debug_log(f"microphone reopened (attempt {attempt}, {self._stream_samplerate} Hz)", "voice")
+
+    def _report_capture_loss(self) -> None:
+        """Tell the desktop once per outage. A muted microphone that still opens is not lost."""
+        if not self._capture_loss_reported:
+            self._capture_loss_reported = True
+            emit_desktop_event(DesktopEvent.MICROPHONE_UNAVAILABLE)
 
     def _capture_device_kwargs(self) -> dict:
         """The input to reopen: as configured, with a device chosen by number found again by its name.
@@ -2773,7 +2782,8 @@ class VoiceListener(threading.Thread):
             print("  ✅ Microphone audio is arriving again.", flush=True)
         self._audio_health_warning = warning
         if warning is None and self._audio_peak > 1e-7:
-            if self._capture_attempts and not self._should_stop:
+            if self._capture_loss_reported and not self._should_stop:
+                self._capture_loss_reported = False
                 emit_desktop_event(DesktopEvent.LISTENER_READY)
             self._capture_attempts = 0
             self._capture_retry_at = 0.0

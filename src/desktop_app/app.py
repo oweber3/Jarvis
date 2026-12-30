@@ -2618,6 +2618,8 @@ class JarvisSystemTray:
                 if read_config_file().get("ready_sound_enabled", True) is True:
                     play_ready_sound()
                 debug_log("desktop listener ready", "desktop")
+            else:
+                self.face_window.daemon_status("recovered")
         elif event in (DesktopEvent.MICROPHONE_UNAVAILABLE, DesktopEvent.SPEECH_UNAVAILABLE,
                        DesktopEvent.LISTENER_EXITED):
             self._awaiting_listener = False

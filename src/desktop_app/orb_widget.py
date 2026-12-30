@@ -185,6 +185,10 @@ class OrbWidget(QWidget):
         self._override = state
         self._state_event()
 
+    def clear_error(self) -> None:
+        if self._override == OrbState.ERROR:
+            self.set_state_override(None)
+
     def listener_ready(self) -> None:
         self._override = None
         self._awaiting_idle = True
