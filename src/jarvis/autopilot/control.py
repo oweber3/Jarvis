@@ -8,6 +8,7 @@ keyboard when ``autopilot_input_enabled`` allows. ``Hands`` is everything this n
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Tuple
 
@@ -70,6 +71,7 @@ class Act:
     window: Optional[OpenWindow] = None
     monitor: str = ""
     new: bool = False                             # an explicitly requested new app window
+    tab_move: Optional[windows.TabMove] = None     # local only, never supplied by the planner
 
     @property
     def cursor(self) -> str:
@@ -350,12 +352,19 @@ class Executor:
             if act.window is None or act.window not in observation.windows or act.text not in windows.OPERATIONS:
                 raise Changed()
             return Judgement(SAFE, proposed=act)
-        if act.point is None:
+        if act.point is None and not act.tab_move:
             self.hands.bring_front(observation.hwnd, stop)
         return self._judge_now(act, observation)
 
     def _judge_now(self, act: Act, observation: Observation) -> Judgement:
+        if act.tab_move:
+            self._need_input()
+            if (act.window not in observation.windows or act.kind != "key"
+                    or windows.tab_order(self._cfg, act.window) != act.tab_move.before):
+                raise Changed()
         hit = self._look(act, observation.hwnd)
+        if act.tab_move and not windows.tab_focused(act.window, act.tab_move.before, hit):
+            raise Changed()
         refused = self._where(act, observation, hit)
         if refused is not None:
             return refused
@@ -480,6 +489,16 @@ class Executor:
         _check(stop)
         guard = _DispatchGuard(stop, verify)
         done = getattr(self, "_do_" + ("click" if act.kind in CLICKS else act.kind))(act, judged.hit, guard)
+        if act.tab_move:
+            deadline = time.monotonic() + .5
+            while not stop.is_set():
+                order = windows.tab_order(self._cfg, act.window)
+                if order == act.tab_move.after:
+                    return "tab order verified by Windows"
+                if order != act.tab_move.before or time.monotonic() >= deadline:
+                    break
+                time.sleep(.03)
+            raise ActionOutcomeUnknown("The tab order could not be verified.")
         debug_log(f"acted: {act.kind} ({done})", "autopilot")
         return done
 
