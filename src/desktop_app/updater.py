@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Optional
 
 import requests
-from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 
 from jarvis import get_version
 from jarvis.debug import debug_log
 
 from .paths import get_log_dir
+from .qt_worker import KeepAliveWorker
 from .repository import GITHUB_REPO
 
 # Absolute path to macOS's ditto tool. Exposed as a module attribute so
@@ -384,7 +385,7 @@ class DownloadSignals(QObject):
     error = pyqtSignal(str)  # error message
 
 
-class DownloadWorker(QThread):
+class DownloadWorker(KeepAliveWorker):
     """Background worker for downloading updates."""
 
     def __init__(self, url: str, dest_path: Path, signals: DownloadSignals):
@@ -410,10 +411,13 @@ class DownloadWorker(QThread):
                     downloaded += len(chunk)
                     self.signals.progress.emit(downloaded, total_size)
 
+            if self._cancelled:
+                return
             self.signals.completed.emit(str(self.dest_path))
 
         except Exception as e:
-            self.signals.error.emit(str(e))
+            if not self._cancelled:
+                self.signals.error.emit(str(e))
 
     def cancel(self):
         self._cancelled = True

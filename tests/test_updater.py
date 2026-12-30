@@ -1669,3 +1669,89 @@ class TestTrayUpdateFlow:
         blocked.assert_called_once_with("move it")
         assert not progress.called
         assert not tray.quit_app.called
+
+
+class TestUpdateProgressDialogCancel:
+    """Escape cancels downloads safely and does nothing once installation begins."""
+
+    @staticmethod
+    def _release():
+        return ReleaseInfo(
+            asset_id=4242, tag_name="v2.0.0", version="2.0.0", name="v2.0.0", prerelease=False,
+            html_url="https://example.invalid", download_url="https://example.invalid/update.zip",
+            asset_name="Jarvis-Windows-x64.zip", asset_size=1024, release_notes="",
+        )
+
+    @pytest.mark.unit
+    def test_download_worker_inherits_keep_alive_worker(self):
+        from desktop_app.qt_worker import KeepAliveWorker
+        from desktop_app.updater import DownloadWorker
+
+        assert issubclass(DownloadWorker, KeepAliveWorker)
+
+    @pytest.mark.unit
+    def test_escape_cancels_active_download_and_cleans_temp_dir(self, qapp, tmp_path):
+        import threading
+        from PyQt6.QtWidgets import QDialog
+        from desktop_app.update_dialog import UpdateProgressDialog
+
+        class HangingWorker:
+            def __init__(self):
+                self.cancelled = False
+                self._done = threading.Event()
+
+            def isRunning(self):
+                return not self._done.is_set()
+
+            def cancel(self):
+                self.cancelled = True
+                self._done.set()
+
+            def wait(self, msecs=None):
+                return self._done.wait(timeout=1.0)
+
+        dialog = UpdateProgressDialog(self._release())
+        temp_dir = tmp_path / "dl"
+        temp_dir.mkdir()
+        worker = HangingWorker()
+        dialog._temp_dir = temp_dir
+        dialog.download_worker = worker
+        dialog.show()
+
+        dialog.reject()
+
+        assert worker.cancelled is True
+        assert not worker.isRunning()
+        assert not temp_dir.exists()
+        assert dialog.result() == QDialog.DialogCode.Rejected
+
+    @pytest.mark.unit
+    def test_escape_and_close_do_nothing_once_installing_starts(self, qapp, tmp_path):
+        from PyQt6.QtGui import QCloseEvent
+        from desktop_app.update_dialog import UpdateProgressDialog
+
+        dialog = UpdateProgressDialog(self._release())
+        temp_dir = tmp_path / "dl"
+        temp_dir.mkdir()
+        download_file = temp_dir / "Jarvis-Windows-x64.zip"
+        download_file.write_bytes(b"zip")
+        dialog._temp_dir = temp_dir
+        dialog.show()
+
+        with patch("desktop_app.update_dialog.QTimer.singleShot"):
+            dialog._on_completed(str(download_file))
+
+        dialog.reject()
+        close_ev = QCloseEvent()
+        dialog.closeEvent(close_ev)
+
+        assert not close_ev.isAccepted()
+        assert dialog.isVisible()
+        assert temp_dir.exists()
+
+        # If installing fails, the user can dismiss the dialog again.
+        dialog._on_error("Installer failed")
+        close_ev2 = QCloseEvent()
+        dialog.closeEvent(close_ev2)
+        assert close_ev2.isAccepted()
+        assert not temp_dir.exists()

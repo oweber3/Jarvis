@@ -435,6 +435,7 @@ class UpdateProgressDialog(QDialog):
         self.download_signals = DownloadSignals()
         self.download_path: Optional[Path] = None
         self._temp_dir: Optional[Path] = None
+        self._installing = False
         self._setup_ui()
         self._connect_signals()
 
@@ -512,6 +513,7 @@ class UpdateProgressDialog(QDialog):
             )
 
     def _on_completed(self, path: str):
+        self._installing = True
         self.cancel_btn.setEnabled(False)
 
         if self._pre_install_callback:
@@ -549,6 +551,7 @@ class UpdateProgressDialog(QDialog):
             self._on_error("Installation failed. Please try again or update manually.")
 
     def _on_error(self, error: str):
+        self._installing = False
         self.title_label.setText("Update Failed")
         self.status_label.setText(f"Error: {error}")
         set_role(self.status_label, "status-error")
@@ -559,13 +562,21 @@ class UpdateProgressDialog(QDialog):
         self._cleanup_temp_dir()
 
     def _cancel_download(self):
+        if self._installing:
+            return
         if self.download_worker and self.download_worker.isRunning():
             self.download_worker.cancel()
-            self.download_worker.wait()
+            self.download_worker.wait(2000)
         self._cleanup_temp_dir()
-        self.reject()
+        super().reject()
+
+    def reject(self):
+        self._cancel_download()
 
     def closeEvent(self, event):
+        if self._installing:
+            event.ignore()
+            return
         self._cancel_download()
         event.accept()
 
