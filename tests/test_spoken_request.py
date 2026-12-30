@@ -145,6 +145,8 @@ def test_failed_speaker_discards_question_and_never_opens_a_window(question, mon
         raise OSError("private device")
 
     monkeypatch.setattr("sounddevice.OutputStream", unavailable)
+    monkeypatch.setattr("sounddevice._terminate", lambda: None)
+    monkeypatch.setattr("sounddevice._initialize", lambda: None)
     try:
         listener._speak_reply("Clear sample?", reply_flag=flag)
         assert failed.wait(1)

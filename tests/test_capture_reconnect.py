@@ -9,6 +9,8 @@ Jarvis's own voice.
 
 from collections import deque
 import queue
+import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -354,6 +356,36 @@ def test_missing_mic_is_retried_with_growing_gaps_and_announced_once(audio, cloc
     assert run_for(obj, clock, 6) > 0
 
 
+def test_desktop_hears_each_loss_once_and_only_recovers_on_audio(audio, clock, monkeypatch):
+    events = []
+    monkeypatch.setattr(listener_module, 'emit_desktop_event', events.append)
+    obj = make_listener(audio)
+    run_for(obj, clock, 6)
+    event = listener_module.DesktopEvent
+    for outage in (1, 2):
+        audio.present.clear()
+        run_for(obj, clock, 180)
+        audio.plug('Microphone (USB Mic)')
+        run_for(obj, clock, 45, delivering=False)
+        assert events == [event.MICROPHONE_UNAVAILABLE, event.LISTENER_READY] * (outage - 1) + [
+            event.MICROPHONE_UNAVAILABLE]
+        run_for(obj, clock, 60)
+        assert events == [event.MICROPHONE_UNAVAILABLE, event.LISTENER_READY] * outage
+
+
+def test_capture_keeps_retrying_after_a_long_outage(audio, clock):
+    obj = make_listener(audio)
+    audio.present.clear()
+    run_for(obj, clock, 12)
+    for _ in range(1030):
+        clock.advance(obj._CAPTURE_RETRY_MAX_SECONDS)
+        obj._recover_capture()
+    audio.plug('Microphone (USB Mic)')
+    clock.advance(obj._CAPTURE_RETRY_MAX_SECONDS)
+    obj._recover_capture()
+    assert run_for(obj, clock, 1) > 0
+
+
 def test_silent_capture_is_reopened_once_not_repeatedly(audio, clock):
     obj = make_listener(audio)
     run_for(obj, clock, 6)
@@ -369,3 +401,71 @@ def test_stopping_the_listener_closes_the_capture_stream(audio, clock):
     stream = obj._capture_stream
     obj._close_capture()
     assert not stream.alive and obj._capture_stream is None
+
+
+@pytest.mark.parametrize('mode', ['mic', 'no_mic', 'busy', 'still_missing', 'start_failed'])
+def test_output_recovery_only_retries_before_playback_and_preserves_capture(audio, monkeypatch, mode):
+    from tests.test_tts_utterance import Voice, make_tts
+    from tests.test_tts_voice_outputs import ManualStream
+
+    listener = make_listener(audio, voice_device='1') if mode == 'mic' else None
+    other = audio.other_stream() if mode == 'busy' else None
+    playback, restarts, attempts = [], [], []
+    done = threading.Event()
+    player = make_tts(Voice())
+    monkeypatch.setattr(ManualStream, 'instances', [])
+
+    def terminate():
+        restarts.append([s for s in audio.streams if s.alive])
+        original_stop()
+        audio.present.reverse()  # the selected microphone changes index
+
+    class Speaker(ManualStream):
+        def start(self):
+            super().start()
+            self.play_block()
+            if mode == 'start_failed':
+                raise OSError()
+
+    def open_output(**kwargs):
+        attempts.append(audio.refreshes)
+        if mode == 'still_missing' or (not audio.refreshes and mode != 'start_failed'):
+            raise OSError()
+        return Speaker(**kwargs)
+
+    monkeypatch.setattr('sounddevice._terminate', terminate)
+    monkeypatch.setattr('sounddevice._initialize', audio._initialize)
+    monkeypatch.setattr('sounddevice.OutputStream', open_output)
+    original_stop = audio._terminate
+    monkeypatch.setattr(audio, '_terminate', terminate)
+
+    def finish(outcome):
+        playback.append(outcome)
+        done.set()
+
+    try:
+        player.speak('One.', completion_callback=lambda: finish('done'), failure_callback=lambda: finish('failed'))
+        deadline = time.monotonic() + 3
+        while not done.wait(.01) and time.monotonic() < deadline:
+            if listener:
+                listener._recover_capture()
+            for stream in ManualStream.instances:
+                if stream.active:
+                    stream.play_all()
+        assert done.is_set()
+        recovered = mode in ('mic', 'no_mic')
+        assert playback == ['done' if recovered else 'failed']
+        retry = mode not in ('busy', 'start_failed')
+        assert attempts == ([0, 1] if retry else [0])
+        assert restarts == ([[]] if retry else [])
+        if recovered or mode == 'start_failed':
+            assert sum(np.count_nonzero(s.played) for s in ManualStream.instances) == 1024
+        if listener:
+            assert listener._capture_stream.handle[0] == 'Microphone (USB Mic)'
+            assert listener._capture_stream.deliver()
+        if other:
+            assert other.active
+    finally:
+        player.stop()
+        if listener:
+            listener._close_capture()

@@ -160,7 +160,9 @@ After transcription, text passes through these stages in order:
   `sd.play` for beeps) run under the process-wide
   `jarvis.utils.audio_lock.portaudio_lock` — PortAudio documents stream
   open/close as not thread safe, and unserialised calls abort the whole app
-  on Windows.
+  on Windows. Dictation registers each stream under that same lock as
+  it opens and releases the registration after close so a device refresh
+  cannot interrupt it.
 
 ### Optional Dependencies
 

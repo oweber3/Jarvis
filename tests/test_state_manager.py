@@ -278,6 +278,9 @@ class TestTimestampBasedHotWindowDetection:
             # Speech starts now, during active window
             speech_start = time.time()
             assert sm.was_speech_during_hot_window(speech_start) is True
+            # A delayed transcript must belong to this window, even while it is active.
+            assert not sm.was_speech_during_hot_window(speech_start - 6, speech_start - 5)
+            assert sm.was_speech_during_hot_window(speech_start - 6, speech_start)
 
         sm.stop()
 

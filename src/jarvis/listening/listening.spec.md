@@ -74,16 +74,23 @@ reopened by the listener loop, so listening never needs a restart:
   open (Jarvis's voice, a dictation) or the startup microphone permission
   check, which opens its stream without the lock, is still running.
 - Attempts are spaced 5 s apart, doubling up to 30 s, and continue until the
-  microphone is back, so one plugged in again minutes later is picked up.
+  microphone is back. The number of doublings is bounded even during an
+  indefinite outage.
   Recovery pauses while dictation is recording. A recording the web chat's
   microphone button starts is a dictation session and pauses the listener the
   same way (`dictation/dictation.spec.md`, Capture for a Caller).
 - The console shows the existing missing-callback or silence warning, one
   `🔄 Reconnecting to the microphone...` line per outage, and
   `✅ Microphone audio is arriving again.` once audio is heard. Attempts and
-  failures are debug logs.
-- A working stream stays on its device: a change of the system default input
-  is followed only when the stream stops delivering audio.
+  failures are debug logs. The desktop receives `MICROPHONE_UNAVAILABLE`
+  once at the first reconnect attempt and `LISTENER_READY` once when
+  non-silent audio returns. Opening the stream alone does not signal recovery.
+- A working stream stays on its device until capture recovery or a speaker
+  refresh. If a speaker cannot open, the listener can briefly close its own
+  input between utterances, refresh the devices and reopen the selected
+  microphone using the same identity rules as capture recovery. A failed
+  reopen enters normal capture recovery. Dictation, other streams and the
+  permission probe prevent a refresh.
 
 Captured audio still queued from the lost stream is discarded with the
 utterance in progress.
@@ -133,6 +140,11 @@ utterance. When playback changes during decoding, reject possible echo against
 the captured reference before any transcript output. Ambiguous recordings
 spanning two replies cannot authorise an action. Distinct corrections still
 reach the session.
+
+The first audio callback sets the echo reference for a reply, announcement
+or progress message. Queued text and streamed sentences stay with their own
+reply until it starts. Each playback has its own finish time. A queued reply
+that fails before starting leaves the playing reply and its echo tail intact.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -363,7 +375,7 @@ After TTS finishes, allow wake-word-free follow-up.
 
 **Timestamp-based detection:** `was_speech_during_hot_window(utterance_start_time, utterance_end_time)` compares the utterance's time range against the hot window's time span (from schedule to expiry). This eliminates race conditions between slow Whisper transcription and the expiry timer — if the user started speaking during the window, it counts as hot window input regardless of when the transcript arrives. Also handles **overlapping utterances** where VAD triggered during TTS (mic picking up echo) but the utterance extended into the hot window period.
 
-**`could_be_hot_window` (intent judge context):** Derived from timestamp comparison — returns True if the hot window is active, activation is pending, the utterance started within the window span even after expiry, or the utterance overlaps with the span (started before, ended during).
+**`could_be_hot_window` (intent judge context):** Timed speech must overlap the window from scheduling through expiry, including while activation is pending or the window is active. Only speech without a start time falls back to the active or pending state.
 
 **Expiry:** The timer runs even without audio. Expiry and the return to idle share the state lock so an expired window cannot overwrite a new collection.
 

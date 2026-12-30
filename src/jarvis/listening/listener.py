@@ -6,6 +6,7 @@ Coordinates audio capture, speech recognition, echo detection, and state managem
 
 from __future__ import annotations
 import functools
+import math
 import os
 import threading
 import time
@@ -24,7 +25,7 @@ from rapidfuzz import fuzz
 from .echo_detection import EchoDetector, Playback
 from ..autopilot import session as autopilot
 from .state_manager import StateManager, ListeningState
-from ..utils.audio_lock import open_stream_count, portaudio_lock, stream_closed, stream_opened
+from ..utils.audio_lock import portaudio_lock, refresh_audio_devices, stream_closed, stream_opened, take_refresh_request
 from ..utils.audio_capture import import_sounddevice, mono_capture, open_input_stream, resolve_input_device
 from .wake_detection import is_wake_word_detected, extract_query_after_wake, is_bare_wake_word
 from .transcript_buffer import TranscriptBuffer
@@ -514,6 +515,7 @@ class _ReplySpeech:
     def __init__(self, listener: "VoiceListener", turn: Optional[TurnLatency], flag: threading.Event) -> None:
         self._listener, self._turn, self._flag = listener, turn, flag
         self._utterance: Optional[Any] = None
+        self._queued_sentences: list[str] = []
         self._stopped = False  # Stop came before there was anything to open
 
     @property
@@ -530,9 +532,13 @@ class _ReplySpeech:
 
     def say(self, sentence: str) -> None:
         if self._utterance is not None:
-            self._listener.echo_detector.track_tts_sentence(sentence)
+            with self._listener._reply_lock:
+                if self._listener._echo_reply is self._flag:
+                    self._listener.echo_detector.track_tts_sentence(sentence)
+                else:
+                    self._queued_sentences.append(sentence)
         elif not self._stopped:
-            self._utterance = self._listener._open_reply_speech(sentence, self._turn, self._flag)
+            self._utterance = self._listener._open_reply_speech(sentence, self._turn, self._flag, self)
             self._stopped = self._utterance is None
         if self._utterance is not None:
             self._utterance.append(sentence)
@@ -603,6 +609,7 @@ class VoiceListener(threading.Thread):
     _early_reply: Optional[tuple[str, EarlyReply]] = None
     _pending_replies: tuple = ()  # Cancel flags of replies queued or being generated
     _latest_spoken_reply: Optional[threading.Event] = None  # The reply most recently handed to TTS
+    _echo_reply: Optional[threading.Event] = None  # The reply that reached playback
     _begun_reply: Optional[threading.Event] = None  # The pending reply already being spoken while it is written
     _voice_replies: tuple = ()  # (cancel flag, VoiceReply) until speech ends
     _reply_lock = threading.RLock()
@@ -873,7 +880,10 @@ class VoiceListener(threading.Thread):
         debug_log("TTS completed, checking hot window activation", "voice")
 
         # Track TTS finish time for echo detection, with or without a hot window
-        self.echo_detector.track_tts_finish()
+        with self._reply_lock:
+            if spoken is None or self._echo_reply is spoken:
+                self.echo_detector.track_tts_finish()
+                self._echo_reply = None
 
         follows = None
         if spoken is not None:
@@ -1533,8 +1543,8 @@ class VoiceListener(threading.Thread):
         if self._is_engaged() or self._unspoken_replies():
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
-                self.track_tts_start(text, **options)
-                self.tts.speak(text)
+                self.tts.speak(text, first_audio_callback=lambda: self.track_tts_start(text, **options),
+                               completion_callback=lambda: self.echo_detector.track_tts_finish())
             return
         self._speak_reply(text, **options)
 
@@ -1676,7 +1686,7 @@ class VoiceListener(threading.Thread):
             def finished():
                 if self._progress is progress:
                     self._progress = None
-                    if self.echo_detector.playback is playback:
+                    if playback is not None and self.echo_detector.playback is playback:
                         self.echo_detector.track_tts_finish()
                         if not self._should_stop and self._waits:
                             set_state(AssistantState.THINKING)
@@ -1687,16 +1697,21 @@ class VoiceListener(threading.Thread):
                     cancel(progress.cancelled)
                 finished()
 
+            def started():
+                nonlocal playback
+                with self._reply_lock:
+                    if self._progress is progress:
+                        self.track_tts_start(text)
+                        playback = self.echo_detector.playback
+
             playback = None
             if not progress.claim(retire):
                 return
             self._progress = progress
-            self.track_tts_start(text)
-            playback = self.echo_detector.playback
             if progress.cancelled.is_set():
                 finished()
                 return
-            self.tts.speak(text, cancel=progress.cancelled, completion_callback=finished)
+            self.tts.speak(text, cancel=progress.cancelled, first_audio_callback=started, completion_callback=finished)
 
     def _dispatch_query(self, query: str) -> None:
         """
@@ -1910,7 +1925,7 @@ class VoiceListener(threading.Thread):
         emit_desktop_event(DesktopEvent.SPEAKER_UNAVAILABLE)
 
     def _begin_speech(self, text: str, turn: Optional[TurnLatency], spoken: threading.Event,
-                      private_sources=()) -> Optional[dict]:
+                      private_sources=(), *, stream: Optional[_ReplySpeech] = None) -> Optional[dict]:
         """Prepare the listener for a reply that is about to be spoken, starting with ``text``.
 
         Returns the TTS callbacks that end it, or None when the reply was stopped first.
@@ -1935,6 +1950,17 @@ class VoiceListener(threading.Thread):
             self.echo_detector._tts_exact_duration = duration
 
         def _on_first_audio():
+            with self._reply_lock:
+                if spoken.is_set():
+                    return
+                self.track_tts_start(text, private_sources)
+                self._echo_reply = spoken
+                if stream is not None:
+                    utterance = stream._utterance
+                    self.echo_detector.track_tts_timeline(lambda: utterance.timeline)
+                    for sentence in stream._queued_sentences:
+                        self.echo_detector.track_tts_sentence(sentence)
+                    stream._queued_sentences.clear()
             self._stop_waiting(spoken)
             if turn is not None:
                 turn.mark("first TTS audio")
@@ -1949,10 +1975,6 @@ class VoiceListener(threading.Thread):
                 wait.progress.stop()
                 wait.stage = DesktopEvent.WAITING_VOICE
                 wait.deadline = time.monotonic() + 15
-            if private_sources:
-                self.track_tts_start(text, private_sources)
-            else:
-                self.track_tts_start(text)
             debug_log(f"starting TTS for reply ({len(text)} chars)", "voice")
             if turn is not None:
                 turn.mark("TTS requested")
@@ -1962,16 +1984,15 @@ class VoiceListener(threading.Thread):
             callbacks["failure_callback"] = _on_tts_failure
         return callbacks
 
-    def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event) -> Optional[Any]:
+    def _open_reply_speech(self, sentence: str, turn: Optional[TurnLatency], flag: threading.Event,
+                           stream: _ReplySpeech) -> Optional[Any]:
         """Open the utterance of a reply spoken sentence by sentence, or None when it was stopped first."""
-        callbacks = self._begin_speech(sentence, turn, flag)
+        callbacks = self._begin_speech(sentence, turn, flag, stream=stream)
         if callbacks is None:
             return None
         with self._reply_lock:
             self._begun_reply = flag
-        utterance = self.tts.open_utterance(cancel=flag, **callbacks)
-        self.echo_detector.track_tts_timeline(lambda: utterance.timeline)
-        return utterance
+        return self.tts.open_utterance(cancel=flag, **callbacks)
 
     def _silence(self) -> None:
         """Interrupt all speech. A reply cut short keeps only what was said in the conversation."""
@@ -2601,6 +2622,7 @@ class VoiceListener(threading.Thread):
     # Gaps between attempts to get a lost microphone back: doubling up to the cap.
     _CAPTURE_RETRY_FIRST_SECONDS = 5.0
     _CAPTURE_RETRY_MAX_SECONDS = 30.0
+    _CAPTURE_RETRY_MAX_DOUBLINGS = math.ceil(math.log2(_CAPTURE_RETRY_MAX_SECONDS / _CAPTURE_RETRY_FIRST_SECONDS))
     _capture_stream = None
     _capture_device = None  # (name, host API) of the opened input, when one was selected
     _mic_probe_thread: Optional[threading.Thread] = None
@@ -2611,18 +2633,19 @@ class VoiceListener(threading.Thread):
 
     def _start_capture(self, stream_kwargs) -> int:
         """Open and start the capture stream on the selected input; returns its channel count."""
-        stream, rate, channels = open_input_stream(
-            sd, self._samplerate, self._frame_ms, stream_kwargs, callback=self._on_audio,
-        )
+        with portaudio_lock:
+            stream, rate, channels = open_input_stream(
+                sd, self._samplerate, self._frame_ms, stream_kwargs, callback=self._on_audio,
+            )
+            stream_opened(stream, listener=True)
         try:
             with portaudio_lock:
-                stream_opened(stream)
                 stream.start()
         except Exception:
             with portaudio_lock:
-                stream_closed(stream)
                 try:
                     stream.close()
+                    stream_closed(stream)
                 except Exception:
                     pass
             raise
@@ -2645,12 +2668,15 @@ class VoiceListener(threading.Thread):
         if stream is None:
             return
         with portaudio_lock:
-            stream_closed(stream)
-            for teardown in (stream.abort, stream.close):
-                try:
-                    teardown()
-                except Exception:
-                    pass
+            try:
+                stream.abort()
+            except Exception:
+                pass
+            try:
+                stream.close()
+                stream_closed(stream)
+            except Exception:
+                debug_log("microphone close failed, device refresh blocked", "voice")
 
     def _recover_capture(self, now=None) -> None:
         """Reopen the microphone after its stream stopped delivering audio.
@@ -2660,7 +2686,21 @@ class VoiceListener(threading.Thread):
         back in and the current default input, and are spaced further apart
         up to a cap so a missing microphone keeps being looked for.
         """
-        if not self._capture_lost or self._dictation_active or self._should_stop:
+        if self._dictation_active or self._should_stop:
+            return
+        if not self._capture_lost:
+            if not self.is_speech_active and (request := take_refresh_request(self._capture_stream)):
+                self._close_capture()
+                refreshed = self._refresh_audio_devices()
+                try:
+                    self._start_capture(self._capture_device_kwargs())
+                    self._clear_audio_buffers()
+                    self._last_audio_callback = time.monotonic()
+                except Exception as exc:
+                    debug_log(f"microphone reopen failed ({type(exc).__name__})", "voice")
+                    self._capture_lost = True
+                finally:
+                    request.set_result(refreshed)
             return
         now = time.monotonic() if now is None else now
         if now < self._capture_retry_at:
@@ -2668,9 +2708,11 @@ class VoiceListener(threading.Thread):
         self._capture_lost = False
         self._capture_attempts += 1
         attempt = self._capture_attempts
+        doublings = min(attempt - 1, self._CAPTURE_RETRY_MAX_DOUBLINGS)
         self._capture_retry_at = now + min(
-            self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** (attempt - 1))
+            self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** doublings)
         if attempt == 1:
+            emit_desktop_event(DesktopEvent.MICROPHONE_UNAVAILABLE)
             print("  🔄 Reconnecting to the microphone...", flush=True)
         self._close_capture()
         if attempt > 1:
@@ -2704,29 +2746,10 @@ class VoiceListener(threading.Thread):
         raise ValueError("the selected microphone is not connected")
 
     def _refresh_audio_devices(self) -> bool:
-        """Re-read the system's audio devices; returns whether the list was refreshed.
-
-        PortAudio keeps the device list from when it started, and restarting it
-        closes every open stream, so this waits while any other stream is open
-        (Jarvis speaking, dictation recording) or the startup microphone check,
-        which opens its stream without the lock, is still running.
-        """
-        with portaudio_lock:
-            probe = self._mic_probe_thread
-            if open_stream_count() or (probe is not None and probe.is_alive()):
-                debug_log("audio device refresh deferred: other audio in use", "voice")
-                return False
-            try:
-                sd._terminate()
-            except Exception as exc:
-                debug_log(f"PortAudio stop before device refresh failed: {exc}", "voice")
-            try:
-                sd._initialize()
-            except Exception as exc:
-                debug_log(f"audio device refresh failed: {exc}", "voice")
-                return False
-        debug_log("audio device list refreshed", "voice")
-        return True
+        probe = self._mic_probe_thread
+        if probe is not None and probe.is_alive():
+            return False
+        return refresh_audio_devices(sd)
 
     def _check_audio_health(self, now=None):
         """Report capture failures outside the real-time callback, without recording audio."""
@@ -2749,13 +2772,15 @@ class VoiceListener(threading.Thread):
         elif not warning and self._audio_health_warning:
             print("  ✅ Microphone audio is arriving again.", flush=True)
         self._audio_health_warning = warning
-        if warning is None:
+        if warning is None and self._audio_peak > 1e-7:
+            if self._capture_attempts and not self._should_stop:
+                emit_desktop_event(DesktopEvent.LISTENER_READY)
             self._capture_attempts = 0
             self._capture_retry_at = 0.0
             self._silence_reopened = False
         elif warning == self._NO_CALLBACKS_WARNING:
             self._capture_lost = True
-        elif not self._silence_reopened:
+        elif warning and not self._silence_reopened:
             # Silence may be a stream that lost its device; a muted mic stays silent after one reopen.
             self._silence_reopened = True
             self._capture_lost = True
@@ -3521,6 +3546,8 @@ class VoiceListener(threading.Thread):
                     # the residual open/open race is minimal; the quick
                     # stop/close after a successful start stays guarded.
                     stream = None
+                    probe = threading.current_thread()
+                    stream_opened(probe)
                     try:
                         stream, _, _ = open_input_stream(
                             sd, self._samplerate, 100, stream_kwargs, serialise=False,
@@ -3538,8 +3565,12 @@ class VoiceListener(threading.Thread):
                             try:
                                 with portaudio_lock:
                                     stream.close()
+                                stream = None
                             except Exception:
                                 pass
+                    finally:
+                        if stream is None:
+                            stream_closed(probe)
 
                 check_thread = threading.Thread(target=_mic_check, daemon=True)
                 self._mic_probe_thread = check_thread
