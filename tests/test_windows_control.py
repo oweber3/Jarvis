@@ -409,3 +409,31 @@ def test_open_path_rejects_unknown_arguments_before_launch(monkeypatch):
                                ToolContext(None, load_settings(), '', '', '', 1, lambda text: None))
     assert not result.success
     assert opened == []
+
+
+def test_focus_can_raise_a_background_window_and_releases_both_input_queues(monkeypatch):
+    from types import SimpleNamespace
+    from jarvis.platform.windows import windows_mgmt as wm
+
+    front, target = 11, 22
+    links = set()
+
+    def attach(thread, other, on):
+        (links.add if on else links.remove)(other)
+        return True
+
+    def raise_window(hwnd):
+        nonlocal front
+        if links == {11, 22}:
+            front = hwnd
+        return True
+
+    user = SimpleNamespace(IsWindow=lambda hwnd: True, IsIconic=lambda hwnd: False,
+                           SetForegroundWindow=lambda hwnd: False, GetForegroundWindow=lambda: front,
+                           GetWindowThreadProcessId=lambda hwnd, _: hwnd, AttachThreadInput=attach,
+                           BringWindowToTop=raise_window)
+    monkeypatch.setattr(wm, "_user32", lambda: user)
+    monkeypatch.setattr(wm.ctypes, "WinDLL", lambda *_a, **_k: SimpleNamespace(GetCurrentThreadId=lambda: 5),
+                        raising=False)
+    assert wm._focus_window(target)
+    assert front == target and not links

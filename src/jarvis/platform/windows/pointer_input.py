@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as w
 from functools import cached_property
@@ -138,6 +139,21 @@ def _position(x, y, bounds, stop=None):
         _backend.correct(x, y)
         if math.dist(_backend.cursor(), (x, y)) > 1:
             raise InputBlocked('Pointer position is constrained.')
+
+
+@contextmanager
+def return_pointer(destination):
+    """Restore only a pointer left at the action's destination. A user's move always wins."""
+    with displays.per_monitor_dpi():
+        original = _backend.cursor()
+        try:
+            yield
+        finally:
+            try:
+                if math.dist(_backend.cursor(), destination) <= 1:
+                    _position(*original, _backend.bounds(*original))
+            except (InputBlocked, OSError, ValueError):
+                debug_log("Could not return the pointer.", "windows")
 
 
 def move(x, y, stop=None):

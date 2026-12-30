@@ -42,6 +42,19 @@ class Target:
 
 
 @dataclass(frozen=True)
+class OpenWindow:
+    """A Control id belongs to this look only. Handles and process identities stay local."""
+    id: str
+    hwnd: int
+    pid: int
+    process: str
+    application: str
+    title: str = field(default="", repr=False)
+    state: str = ""
+    monitor: str = ""
+
+
+@dataclass(frozen=True)
 class Observation:
     hwnd: int
     application: str
@@ -52,6 +65,8 @@ class Observation:
     captured: bool = False
     image_size: Optional[Tuple[int, int]] = None   # of ``image`` in pixels, which is ``rect`` scaled down
     text_rects: Tuple[Rect, ...] = ()             # optional positions of the static texts, in order
+
+    windows: tuple[OpenWindow, ...] = ()
 
     def target(self, ident: str) -> Optional[Target]:
         return next((t for t in self.targets if t.id == ident), None)

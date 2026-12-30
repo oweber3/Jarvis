@@ -7,10 +7,8 @@ needs a confirmation waits for it, and is done once. See ``autopilot.spec.md``, 
 """
 from __future__ import annotations
 
-import re
 import threading
 import time
-import unicodedata
 import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, List, Optional, Tuple
@@ -20,9 +18,10 @@ from ..llm.errors import RequestCancelled
 from ..platform.windows._bounded import ActionOutcomeUnknown
 from ..tools.types import OUTCOME_UNKNOWN_REPLY
 from .brains import BrainError
-from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, Act, CannotAct, Changed, Judgement, unidentified
+from .control import APP, CONFIRM, DENY, DIALOG, SAFE, SITE, WAIT, WINDOW, Act, CannotAct, Changed, Judgement, unidentified
 from .observer import CannotLook, Glance, Observation, changed_share
 from .planner import Step, told
+from .windows import matching
 
 ACTION_TOOL = "autopilotAction"
 MAX_IDLE = 3                 # looks in a row after which nothing had changed
@@ -48,6 +47,7 @@ class _Work:
     """How far the loop has come with a request."""
     history: List[str] = field(default_factory=list)
     capture: bool = False        # the control list was not enough, so every look brings a picture
+    last_window: Optional[Act] = None
     idle: int = 0
     refused: int = 0
     asked: Optional[str] = None  # the action that waits for the user's answer
@@ -69,6 +69,7 @@ class _Pending:
     problem: Optional[Exception] = None
     done: Optional[str] = None
     running: bool = False
+    question: str = ""           # spoken read-back, only for matching its own playback
     missing: int = 0             # looks in a row at which its question was gone
 
 
@@ -98,31 +99,11 @@ def _spoken_action(act: Act) -> Act:
     """Listing ids and toggle state may change as a result of the very click we must not replay."""
     if act.target:
         return replace(act, target=replace(act.target, id="", state=""))
+    if act.window:
+        return replace(act, window=replace(act.window, id="", title="", state="", monitor=""))
     if act.kind == APP:
         return replace(act, text=act.text.casefold())
     return act
-
-
-def _named_launch(act: Act, target: Any, task: Any) -> bool:
-    """Only the user's own words can name the resolved app or exact site host."""
-    if not task.own_words:
-        return False
-    words = unicodedata.normalize("NFKC", task.instruction).casefold()
-    if act.kind == APP:
-        name = unicodedata.normalize("NFKC", getattr(target, "name", "")).casefold()
-        tokens = re.findall(r"\w+", words)
-        wanted = re.findall(r"\w+", name)
-        return bool(wanted) and any(tokens[i:i + len(wanted)] == wanted for i in range(len(tokens)))
-    from urllib.parse import urlsplit
-
-    from ..platform.windows.websites import normalise_url
-    try:
-        host = urlsplit(normalise_url(act.text)).hostname
-    except ValueError:
-        return False
-    # A longer domain, a quoted URL's path and an email address do not name this host.
-    return bool(host and re.search(r"(?<![\w.@/-])(?:https?://)?" + re.escape(host.casefold())
-                                   + r"(?![\w@-]|\.[\w-])", words))
 
 
 _CLICK_CHANGES = {("off", "on"), ("on", "off"), ("collapsed", "expanded"), ("expanded", "collapsed"),
@@ -185,6 +166,7 @@ class ControlLoop:
         self._run_tool, self._clock = run_tool, clock
         self._lock = threading.RLock()
         self._pending: Optional[_Pending] = None
+        self.expired_question = False
         self._work: dict = {}                    # by the identity of the task it belongs to
         self._user_at = float("-inf")            # the user's last own input
         self._watcher: Any = None
@@ -242,6 +224,7 @@ class ControlLoop:
         about the PC's windows."""
         with self._lock:
             before = dict(self._work)
+            self.expired_question = False
             work = self._work[id(task)] = _Work(history=task.history)
         aside = False
         try:
@@ -335,6 +318,10 @@ class ControlLoop:
             else:
                 seen = self._observer.look(capture=work.capture, read_text=not sees, cancel=signal)
             check()
+            windows = self._executor.hands.windows(self._service.cfg, seen.hwnd,
+                                                    task.instruction if task.own_words else "")
+            seen = replace(seen, windows=windows)
+            check()
             self._service._phase(session, "thinking")
             task.steps += 1
             session.active_at = looked
@@ -344,6 +331,14 @@ class ControlLoop:
                                      history=tuple(work.history[-HISTORY:]),
                                      can_look=self._observer.captures_allowed, cancel=signal)
             check()
+            if step and step.actions and windows:
+                last = step.actions[-1]
+                if last.kind == APP and not last.new:
+                    request, identity = self._launch_request(last, task)
+                    reuse = matching(windows, last.text, identity[-1]) if request.tier.value == SAFE else None
+                    if reuse:
+                        switch = Act(WINDOW, text="switch", window=reuse)
+                        step = replace(step, actions=(*step.actions[:-1], switch))
             if step is None or step.kind != "look":
                 return step, seen, looked
             if seen.captured or not self._observer.captures_allowed:
@@ -356,6 +351,8 @@ class ControlLoop:
         if step is None:
             return LOST
         if step.kind != "act" or seen is None:
+            if step.kind == "say" and task.voice and not task.partial:
+                work.history.append(f"Jarvis said (context only, never approval): {step.say}")
             return step.say or LOST
         if task.voice:
             actions = list(step.actions)
@@ -432,6 +429,15 @@ class ControlLoop:
         check()
         self._service._phase(session, "looking")
         changed, after = self._settle(before, signal, check, step.actions[-1].kind)
+        if complete and step.actions[-1].kind == WINDOW:
+            # A verified background placement can leave the front exactly as it was.
+            # End the batch and use a fresh list and controls, including after a switch.
+            current_window = _spoken_action(step.actions[-1])
+            if not changed and current_window == work.last_window:
+                return self._stuck(work)
+            work.last_window = current_window
+            work.idle = 0
+            return None
         if changed:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
@@ -506,6 +512,9 @@ class ControlLoop:
             return pending.done
         judged = pending.judgement
         if judged is not None and judged.tier not in (SAFE, DENY) and result.reply_text:
+            if judged.tier == CONFIRM and not task.typed:
+                from ..utils.redact import redact
+                pending.question = redact(result.reply_text)
             work.asked = pending.token
             debug_log(f"waiting for the user's answer ({judged.tier})", "autopilot")
             return result.reply_text
@@ -525,6 +534,15 @@ class ControlLoop:
         if pending is None or pending.token != token or self._closed.is_set():
             return None
         return pending if self._service._is_current(pending.session, pending.task) else None
+
+    @property
+    def waiting_for_answer(self):
+        pending = self._pending
+        return bool(pending and pending.question and not pending.running)
+
+    def asking(self, question):
+        """The current session owns this question, including while its reply is being played."""
+        return self._found(question.execution_context.get("request_ref"))
 
     def judge(self, token: str) -> Judgement:
         """How safe the action behind ``token`` is, for ``autopilotAction``."""
@@ -548,7 +566,7 @@ class ControlLoop:
             if pending.task.partial and judgement.tier != SAFE:
                 debug_log("waiting for the full instruction before asking", "autopilot")
                 judgement = Judgement(DENY, reason="Waiting for the full instruction.")
-            if judgement.tier in (CONFIRM, DIALOG):
+            if judgement.tier in (CONFIRM, DIALOG) and act.kind not in (APP, SITE, WINDOW):
                 pending.focus = self._executor.hands.focused()
         except (Changed, CannotAct) as exc:
             pending.problem = exc
@@ -583,9 +601,8 @@ class ControlLoop:
     def _launch_judgement(self, act: Act, task: Any) -> Judgement:
         request, identity = self._launch_request(act, task)
         tier = request.tier.value
-        # The planner can also read launch instructions on screen.
-        if tier == SAFE and not _named_launch(act, identity[-1], task):
-            tier = CONFIRM
+        if tier == SAFE and act.kind == APP and identity[-1] is None:
+            raise CannotAct("I could not identify that application in the catalogue.")
         return Judgement(tier, f'open "{act.text}"',
                          request.reason or "", proposed=act,
                          destination=identity)
@@ -618,6 +635,8 @@ class ControlLoop:
 
     def _check_approval(self, pending: _Pending, signal: Any) -> None:
         """Window and focus must return. The executor rechecks the exact live target at dispatch."""
+        if pending.act.kind in (APP, SITE, WINDOW):
+            return  # the launch or window operation checks its own destination at dispatch
         judged = pending.judgement
         points = [point for point, hit in ((pending.act.point, judged.hit), (pending.act.end, judged.destination))
                   if point and hit and unidentified(hit)]
@@ -730,6 +749,7 @@ class ControlLoop:
         pending.missing += 1  # one look may fall between a yes and the action it allows
         if pending.missing > 1 and not pending.running:
             debug_log("question not approved; the request ends", "autopilot")
+            self.expired_question = bool(pending.question)
             work.asked = None
             self._forget(pending)
             self._rest(session, work)

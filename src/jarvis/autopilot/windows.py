@@ -1,0 +1,138 @@
+"""The windows Control may reach on this look, and exact-handle operations on them."""
+from __future__ import annotations
+
+from dataclasses import replace
+import time
+import unicodedata
+
+from ..debug import debug_log
+from ..platform.windows import apps, displays, ui_automation as ui, windows_mgmt as wm
+from ..platform.windows._bounded import run_bounded
+from ..utils.redact import redact
+from .observer import OpenWindow, _app_key
+
+MAX_WINDOWS = 20
+OPERATIONS = ("switch", "move", "left", "right", "maximise", "minimise", "restore")
+SECURITY = frozenset({"consent", "credentialuibroker", "logonui", "lsass", "securityhealthui", "securityhealthhost",
+                      "useraccountcontrolsettings"})
+
+
+def _words(value):
+    return apps.name_tokens(unicodedata.normalize("NFKC", value))
+
+
+def _allowed(cfg, own, hwnd, pid, process):
+    """Check before reading a caption, and again before using the window."""
+    excluded = {_app_key(n) for n in getattr(cfg, "autopilot_excluded_apps", ()) or ()}
+    if not pid or pid in own or not process or _app_key(process) in SECURITY | excluded:
+        return None
+    try:
+        if ui._window_pid_of(hwnd) != pid or ui._process_elevated(pid, unknown=True):
+            return None
+        kind = ui._window_class(hwnd)
+        if not kind or kind in ui.SHELL_WINDOW_CLASSES or (_app_key(process) == "explorer" and kind == "#32770"):
+            return None
+        facts = ui.window_facts(hwnd)
+        if (_app_key(facts["application"]) in excluded or _app_key(facts["process"]) != _app_key(process)
+                or ui.resolve_hwnd(str(hwnd)) != hwnd or ui._window_pid_of(hwnd) != pid):
+            return None
+        return facts
+    except Exception:  # A window can disappear during any lookup.
+        return None
+
+
+def _read(cfg, front, words):
+    own, facts = ui._own_pids(), {}
+    wanted = _words(words)
+
+    def accept(hwnd, pid, process):
+        found = _allowed(cfg, own, hwnd, pid, process)
+        if found:
+            facts[hwnd] = found
+        return bool(found)
+
+    rows = []
+    for w in wm.list_windows(accept=accept):
+        info = facts[w.hwnd]
+        title = redact(w.title, 120) if wanted and wanted & _words(w.title) else ""
+        rows.append(OpenWindow("", w.hwnd, w.pid, w.process, info["application"] or w.process, title,
+                               info["state"], info["monitor"]))
+    # Keep the front and matching windows even on a crowded desktop. Preserve Z order within each group.
+    rows.sort(key=lambda w: (w.hwnd != front, not bool(w.title), not bool(_words(w.application) & wanted)))
+    return tuple(replace(w, id=f"w{i}") for i, w in enumerate(rows[:MAX_WINDOWS], 1))
+
+
+def listing(cfg, front, words):
+    try:
+        return run_bounded(lambda: _read(cfg, front, words), 2)
+    except Exception as exc:
+        debug_log(f"window list unavailable ({type(exc).__name__})", "autopilot")
+        return ()
+
+
+def matching(windows, name, entry):
+    """Never route by a window caption, or treat a shortcut with arguments as its host program."""
+    if isinstance(entry, apps.Application):
+        if entry.arguments.strip() or entry.uninstaller:
+            return None
+        stem = apps.launcher_stem(entry)
+        if stem:
+            return next((w for w in windows if _app_key(w.process) == _app_key(stem)), None)
+    names = {_app_key(name), _app_key(getattr(entry, "name", ""))} - {""}
+    return next((w for w in windows if names & {_app_key(w.application), _app_key(w.process)}), None)
+
+
+def _placement(act, cfg):
+    w = act.window
+    monitors = displays.list_monitors()
+    current = next((m for m in monitors if m.device == w.monitor), None)
+    if not current:
+        raise ValueError()
+    monitor = current
+    if act.monitor == "other":
+        if len(monitors) != 2:
+            raise ValueError()
+        monitor = next(m for m in monitors if m != current)
+    elif act.monitor:
+        monitor = displays.resolve_monitor(act.monitor, monitors, getattr(cfg, "windows_monitor_aliases", {}))
+    if act.text == "move":
+        return monitor, None, "maximise" if w.state == "maximised" else "restore"
+    zone = (0 if act.text == "left" else .5, 0, .5, 1)
+    return monitor, displays.zone_rectangle(monitor, zone), "restore"
+
+
+def perform(act, cfg, stop):
+    """Never look a disappeared handle up by name, or let its operation reach a replacement process."""
+    from .control import CannotAct, Changed, _check
+    w = act.window
+    deadline = time.monotonic() + 10
+
+    def run():
+        _check(stop)
+        try:
+            placement = _placement(act, cfg) if act.text in ("move", "left", "right") else None
+        except (ValueError, OSError):
+            raise CannotAct("I cannot identify that display. Please specify a connected screen.") from None
+        info = _allowed(cfg, ui._own_pids(), w.hwnd, w.pid, w.process)
+        if (not info or info["monitor"] != w.monitor or info["state"] != w.state
+                or (info["application"] or w.process) != w.application):
+            raise Changed()
+        _check(stop)
+        if time.monotonic() >= deadline or ui._window_pid_of(w.hwnd) != w.pid:
+            raise Changed()
+        try:
+            if placement:
+                wm.place_window(w.hwnd, *placement, deadline=deadline)
+            elif act.text == "switch":
+                if not wm._focus_window(w.hwnd):
+                    raise CannotAct("Windows did not let me switch to that window.")
+            else:
+                wm._show_window(w.hwnd, act.text)
+        except (OSError, ValueError):
+            if ui._window_pid_of(w.hwnd) != w.pid:
+                raise Changed() from None
+            raise CannotAct("Windows could not verify that window arrangement.") from None
+        debug_log(f"window action verified ({act.text})", "autopilot")
+        return "verified by Windows"
+
+    return run_bounded(run, 12, mutating=True)

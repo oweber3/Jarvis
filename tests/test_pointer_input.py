@@ -167,3 +167,28 @@ def test_watcher_resets_motion_after_injected_jump(desktop):
     finally:
         watcher.stop()
     assert finished.is_set() and not watcher.alive
+
+
+@pytest.mark.parametrize("operation", ["click", "drag", "scroll"])
+@pytest.mark.parametrize("takeover", [True, False])
+def test_control_returns_the_pointer_unless_the_user_moves_it(desktop, operation, takeover):
+    from jarvis.autopilot.control import Hands
+
+    send = desktop.send
+
+    def dispatch(events):
+        sent = send(events)
+        if takeover and events[-1].union.mi.dwFlags in (4, 2048):
+            desktop.position = (75, 105)
+        return sent
+
+    desktop.send = dispatch
+    desktop.position = (125, 220)
+    hands = Hands()
+    if operation == "click":
+        hands.click(50, 70, "left", 1, None)
+    elif operation == "drag":
+        hands.drag((50, 70), (120, 120), None)
+    else:
+        hands.scroll(50, 70, 2, None)
+    assert desktop.position == ((75, 105) if takeover else (125, 220))

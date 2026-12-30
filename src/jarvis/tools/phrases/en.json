@@ -17,6 +17,7 @@
     "please do",
     "sure thing"
   ],
+  "autopilot_affirmative": ["yes move it"],
   "negative": [
     "no",
     "nope",
