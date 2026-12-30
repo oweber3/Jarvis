@@ -165,7 +165,7 @@ def check_ollama_cli() -> Tuple[bool, Optional[str]]:
     return False, None
 
 
-def check_ollama_server() -> Tuple[bool, Optional[str]]:
+def check_ollama_server(timeout: float = 5.0) -> Tuple[bool, Optional[str]]:
     """
     Check if Ollama server is running.
     Returns (is_running, version).
@@ -177,7 +177,7 @@ def check_ollama_server() -> Tuple[bool, Optional[str]]:
         base_url = "http://127.0.0.1:11434"
 
     from jarvis.llm import check_version
-    return check_version(base_url, timeout=5.0)
+    return check_version(base_url, timeout=timeout)
 
 
 def get_required_models() -> List[str]:

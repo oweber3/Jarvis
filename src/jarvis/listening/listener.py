@@ -2668,6 +2668,7 @@ class VoiceListener(threading.Thread):
         stream, self._capture_stream = self._capture_stream, None
         if stream is None:
             return
+        self._audio_peak = 0.0  # Only sound from the next stream counts as recovery
         with portaudio_lock:
             try:
                 stream.abort()
@@ -2690,12 +2691,12 @@ class VoiceListener(threading.Thread):
         if self._dictation_active or self._should_stop:
             return
         if not self._capture_lost:
-            if not self.is_speech_active and (request := take_refresh_request(self._capture_stream)):
+            if not self.is_speech_active and self._audio_q.empty() and (request := take_refresh_request(self._capture_stream)):
                 self._close_capture()
                 refreshed = self._refresh_audio_devices()
                 try:
+                    self._clear_audio_buffers(drain=False)
                     self._start_capture(self._capture_device_kwargs())
-                    self._clear_audio_buffers()
                     self._last_audio_callback = time.monotonic()
                 except Exception as exc:
                     debug_log(f"microphone reopen failed ({type(exc).__name__})", "voice")
@@ -2713,8 +2714,6 @@ class VoiceListener(threading.Thread):
         self._capture_retry_at = now + min(
             self._CAPTURE_RETRY_MAX_SECONDS, self._CAPTURE_RETRY_FIRST_SECONDS * 2 ** doublings)
         if attempt == 1:
-            if self._audio_health_warning == self._NO_CALLBACKS_WARNING:
-                self._report_capture_loss()
             print("  🔄 Reconnecting to the microphone...", flush=True)
         self._close_capture()
         if attempt > 1:
@@ -2781,7 +2780,7 @@ class VoiceListener(threading.Thread):
         elif not warning and self._audio_health_warning:
             print("  ✅ Microphone audio is arriving again.", flush=True)
         self._audio_health_warning = warning
-        if warning is None and self._audio_peak > 1e-7:
+        if warning is None and self._audio_peak > 1e-7 and not self._capture_lost:
             if self._capture_loss_reported and not self._should_stop:
                 self._capture_loss_reported = False
                 emit_desktop_event(DesktopEvent.LISTENER_READY)
@@ -2790,6 +2789,7 @@ class VoiceListener(threading.Thread):
             self._silence_reopened = False
         elif warning == self._NO_CALLBACKS_WARNING:
             self._capture_lost = True
+            self._report_capture_loss()
         elif warning and not self._silence_reopened:
             # Silence may be a stream that lost its device; a muted mic stays silent after one reopen.
             self._silence_reopened = True

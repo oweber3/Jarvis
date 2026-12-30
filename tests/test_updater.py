@@ -31,7 +31,6 @@ from desktop_app.updater import (
     UpdateStatus,
     ReleaseInfo,
     _escape_applescript_path,
-    _escape_batch_path,
     _escape_shell_path,
 )
 
@@ -787,184 +786,106 @@ class TestReleaseInfo:
         assert release.asset_id == 100002
 
 
+def _prepare_windows_update(tmp_path, monkeypatch, folder="Program Files", setup=b"installer"):
+    """Run ``install_update_windows`` without starting it; returns the script file and the launch it asked for."""
+    import subprocess
+    import zipfile
+    from desktop_app import updater
+
+    home = tmp_path / folder
+    (home / "extracted").mkdir(parents=True)
+    zip_path = tmp_path / "update.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("Jarvis.exe", setup)
+    launches = []
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(updater, "_get_update_state_path", lambda: home / "update_state.json")
+    monkeypatch.setattr(updater, "get_app_path", lambda: home / "Jarvis.exe")
+    monkeypatch.setattr(updater.tempfile, "mkdtemp", lambda: str(home / "extracted"))
+    with patch("desktop_app.updater.subprocess.Popen",
+               side_effect=lambda args, **kwargs: launches.append((args, kwargs)) or MagicMock()):
+        assert updater.install_update_windows(zip_path) is True
+    (args, kwargs), = launches
+    return home, Path(kwargs["cwd"]) / args[-1], args, kwargs
+
+
+def _run_windows_update(script, args, kwargs, pid=999999999, **swaps):
+    """Run the prepared script for real, with ``pid`` as the process it waits for."""
+    import subprocess
+
+    text = script.read_text(encoding="ascii").replace(
+        'start "" "%JARVIS_UPDATE_APP%"', 'start /b "" "%JARVIS_UPDATE_APP%"')  # no window during tests
+    for old, new in swaps.get("replace", {}).items():
+        assert old in text
+        text = text.replace(old, new)
+    script.write_text(text, encoding="ascii")
+    kwargs = {**kwargs, "env": {**kwargs["env"], "JARVIS_UPDATE_PID": str(pid)}}
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=20, **kwargs)
+
+
+def _wait_for(path, seconds=5):
+    import time
+
+    deadline = time.monotonic() + seconds
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    return path.exists()
+
+
 class TestInstallUpdateWindows:
     """Tests for Windows update installation."""
 
     @pytest.mark.unit
-    def test_batch_script_waits_for_pid(self, tmp_path):
-        """Verify the Windows batch script waits for the current process to exit."""
-        import os
-        import subprocess
-        import zipfile
-        from unittest.mock import patch, MagicMock, call
-
-        # Create a mock zip file with Jarvis.exe
-        zip_path = tmp_path / "update.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("Jarvis.exe", b"mock executable content")
-
-        # Mock get_app_path to return a fake path
-        mock_app_path = tmp_path / "Jarvis.exe"
-        mock_app_path.write_bytes(b"old executable")
-
-        # Import here to avoid issues with platform checks
-        from desktop_app.updater import install_update_windows
-
-        # Capture the batch script content via the Popen call
-        batch_content_captured = []
-
-        def capture_popen(args, **kwargs):
-            if args[0] == "cmd" and args[1] == "/c":
-                # Read the batch script content
-                batch_path = Path(args[2])
-                if batch_path.exists():
-                    batch_content_captured.append(batch_path.read_text())
-            return MagicMock()
-
-        with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
-            # Mock CREATE_NO_WINDOW for non-Windows platforms
-            if not hasattr(subprocess, 'CREATE_NO_WINDOW'):
-                with patch.object(subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True):
-                    with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                        result = install_update_windows(zip_path)
-            else:
-                with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                    result = install_update_windows(zip_path)
-
-            assert result is True
-            assert len(batch_content_captured) == 1
-            batch_content = batch_content_captured[0]
-
-            # Verify key elements of the PID-waiting batch script
-            current_pid = os.getpid()
-            assert f"pid eq {current_pid}" in batch_content
-            assert ":wait_loop" in batch_content
-            assert "goto wait_loop" in batch_content
-            assert "tasklist" in batch_content
-            assert "Process exited" in batch_content
-
-            # Verify the installer is run silently (not the old move/replace approach).
-            # We use /SILENT rather than /VERYSILENT so Inno Setup shows its own
-            # progress window during install — otherwise the user sees nothing
-            # between the download dialog closing and the new app launching.
-            assert "/SILENT" in batch_content
-            assert "/VERYSILENT" not in batch_content
-            assert "/SUPPRESSMSGBOXES" in batch_content
-            assert "move /y" not in batch_content
+    def test_script_waits_installs_with_progress_then_relaunches(self, tmp_path, monkeypatch):
+        home, script, args, kwargs = _prepare_windows_update(tmp_path, monkeypatch)
+        text = script.read_text(encoding="ascii")
+        order = [text.index(step) for step in ("goto wait_loop", "/SILENT", 'start "" "%JARVIS_UPDATE_APP%"', "rmdir")]
+        assert order == sorted(order)
+        assert "/VERYSILENT" not in text  # Inno Setup shows its own progress window
+        assert "/SUPPRESSMSGBOXES" in text
+        assert kwargs["env"]["JARVIS_UPDATE_PID"] == str(os.getpid())
+        assert kwargs["env"]["JARVIS_UPDATE_APP"] == str(home / "Jarvis.exe")
 
     @pytest.mark.unit
-    def test_batch_script_launches_updated_exe(self, tmp_path):
-        """After silent install, the batch script must relaunch the upgraded exe.
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows cmd.exe behaviour test")
+    @pytest.mark.parametrize("folder", ["space dir", "José", "李", "A&B 100% (x) ^!", "O'Neil %TEMP%"])
+    def test_update_works_from_any_folder_name(self, tmp_path, monkeypatch, folder):
+        # where.exe stands in for the installer: it rejects the options with exit code 2.
+        installer = (Path(os.environ["SystemRoot"]) / "System32" / "where.exe").read_bytes()
+        home, script, args, kwargs = _prepare_windows_update(tmp_path, monkeypatch, folder, installer)
+        # cmd.exe stands in for Jarvis and leaves a mark beside the result file.
+        (home / "Jarvis.exe").write_bytes(Path(os.environ["ComSpec"]).read_bytes())
+        relaunch = 'start /b "" "%JARVIS_UPDATE_APP%"'
 
-        Inno Setup's postinstall launch is skipped under /VERYSILENT, so the
-        updater itself has to start the new version — otherwise the user is
-        left with a stopped app after a successful update.
-        """
-        import subprocess
-        import zipfile
-        from unittest.mock import patch, MagicMock
+        _run_windows_update(script, args, kwargs, replace={
+            relaunch: relaunch + ' /d /v:on /c "echo yes>"!JARVIS_UPDATE_RESULT!.launched""'})
 
-        zip_path = tmp_path / "update.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("Jarvis.exe", b"mock executable content")
-
-        mock_app_path = tmp_path / "Program Files" / "Jarvis" / "Jarvis.exe"
-        mock_app_path.parent.mkdir(parents=True)
-        mock_app_path.write_bytes(b"old executable")
-
-        from desktop_app.updater import install_update_windows
-
-        batch_content_captured = []
-
-        def capture_popen(args, **kwargs):
-            if args[0] == "cmd" and args[1] == "/c":
-                batch_path = Path(args[2])
-                if batch_path.exists():
-                    batch_content_captured.append(batch_path.read_text())
-            return MagicMock()
-
-        with patch("desktop_app.updater.get_app_path", return_value=mock_app_path):
-            if not hasattr(subprocess, 'CREATE_NO_WINDOW'):
-                with patch.object(subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True):
-                    with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                        install_update_windows(zip_path)
-            else:
-                with patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-                    install_update_windows(zip_path)
-
-        assert len(batch_content_captured) == 1
-        batch_content = batch_content_captured[0]
-
-        # The launch must come after the installer line so the new binary is
-        # in place when it runs.
-        installer_idx = batch_content.find("/SILENT")
-        launch_idx = batch_content.find(f'start "" "{mock_app_path}"')
-        assert installer_idx != -1, "installer line missing"
-        assert launch_idx != -1, "start line for upgraded exe missing"
-        assert launch_idx > installer_idx, "launch must follow install"
+        assert (home / "update_result.txt").read_text().strip() == "2"
+        assert _wait_for(home / "update_result.txt.launched")
+        assert not script.parent.exists()
 
     @pytest.mark.unit
-    def test_batch_wait_loop_sleeps_without_input_redirection_error(self, tmp_path):
-        """Under CREATE_NO_WINDOW, timeout.exe exits immediately and busy-spins."""
-        if sys.platform != "win32":
-            pytest.skip("Windows cmd.exe behaviour test")
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows cmd.exe behaviour test")
+    def test_wait_loop_sleeps_until_jarvis_exits(self, tmp_path, monkeypatch):
+        """timeout.exe exits at once without a console, and Git can put another find on PATH."""
         import re
         import subprocess
         import time
-        import zipfile
-        from unittest.mock import patch, MagicMock
-        from desktop_app.updater import install_update_windows
 
-        zip_path = tmp_path / "update.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("Jarvis.exe", b"mock executable content")
-        mock_app_path = tmp_path / "Jarvis.exe"
-        mock_app_path.write_bytes(b"old executable")
-
-        captured = []
-
-        def capture_popen(args, **kwargs):
-            if args[0] == "cmd" and args[1] == "/c":
-                captured.append(Path(args[2]).read_text())
-            return MagicMock()
-
-        with patch("desktop_app.updater.get_app_path", return_value=mock_app_path), \
-             patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-            assert install_update_windows(zip_path) is True
-
-        batch = captured[0]
-        assert "timeout /t" not in batch.lower()
-        match = re.search(r"(:wait_loop\r?\n.*?\r?\n\))", batch, re.DOTALL)
-        assert match, f"wait loop not found in:\n{batch}"
-
+        home, script, args, kwargs = _prepare_windows_update(tmp_path, monkeypatch)
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
         try:
-            loop_block = match.group(1).replace(str(os.getpid()), str(child.pid))
-            loop_block = loop_block.replace(
-                "tasklist /fi",
-                "set /a COUNT+=1 >nul\ntasklist /fi",
-                1,
-            )
-            script = tmp_path / "wait_test.bat"
-            script.write_text(f"@echo off\nset COUNT=0\n{loop_block}\necho count=%COUNT%\n")
             start = time.monotonic()
-            res = subprocess.run(
-                ["cmd", "/c", str(script)],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
+            result = _run_windows_update(script, args, kwargs, pid=child.pid, replace={
+                "tasklist /fi": "echo checked\ntasklist /fi",
+                'start "" /wait "%JARVIS_UPDATE_SETUP%" /SILENT /SUPPRESSMSGBOXES /NORESTART': "exit",
+            })
             elapsed = time.monotonic() - start
         finally:
             child.wait(timeout=5)
-
-        assert res.returncode == 0
-        assert "Input redirection is not supported" not in res.stderr
         assert elapsed >= 1.2
-        count_match = re.search(r"count=(\d+)", res.stdout)
-        assert count_match, res.stdout
-        assert int(count_match.group(1)) <= 4, f"loop spun too fast: {res.stdout!r}, stderr={res.stderr!r}"
+        assert len(re.findall("^checked", result.stdout, re.M)) <= 4
+        assert "Input redirection is not supported" not in result.stderr
 
 
 class TestInstallUpdateMacos:
@@ -1587,30 +1508,6 @@ class TestPathEscaping:
         assert escaped == '/Applications/Jarvis.app'
 
     @pytest.mark.unit
-    def test_batch_rejects_percent_sign(self):
-        path = Path('C:\\Users\\test%USERPROFILE%\\app')
-        with pytest.raises(ValueError, match="unsafe character"):
-            _escape_batch_path(path)
-
-    @pytest.mark.unit
-    def test_batch_rejects_ampersand(self):
-        path = Path('C:\\Users\\test&echo bad\\app')
-        with pytest.raises(ValueError, match="unsafe character"):
-            _escape_batch_path(path)
-
-    @pytest.mark.unit
-    def test_batch_rejects_pipe(self):
-        path = Path('C:\\Users\\test|dir\\app')
-        with pytest.raises(ValueError, match="unsafe character"):
-            _escape_batch_path(path)
-
-    @pytest.mark.unit
-    def test_batch_normal_path_unchanged(self):
-        path = Path('C:\\Program Files\\Jarvis\\Jarvis.exe')
-        escaped = _escape_batch_path(path)
-        assert escaped == 'C:\\Program Files\\Jarvis\\Jarvis.exe'
-
-    @pytest.mark.unit
     def test_shell_escapes_single_quotes(self):
         path = Path("/Users/test's folder/app")
         escaped = _escape_shell_path(path)
@@ -1822,65 +1719,19 @@ class TestPendingUpdateVerification:
     ):
         if sys.platform != "win32":
             pytest.skip("Windows cmd.exe behaviour test")
-        import re
-        import zipfile
         from desktop_app import updater
 
-        state_path = tmp_path / "update_state.json"
-        result_path = tmp_path / "update_result.txt"
-        result_path.write_text("0\n", encoding="utf-8")  # stale file from an earlier run
-        monkeypatch.setattr(updater, "_get_update_state_path", lambda: state_path)
+        home, script, args, kwargs = _prepare_windows_update(tmp_path, monkeypatch)
         monkeypatch.setattr(updater, "get_version", lambda: ("dev-aaa1111", "develop"))
-
-        zip_path = tmp_path / "update.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("Jarvis.exe", b"fake installer")
-        fake_installed = tmp_path / "Jarvis.exe"
-        fake_installed.write_bytes(b"old app")
-
-        captured = []
-
-        def capture_popen(args, **kwargs):
-            if args[0] == "cmd" and args[1] == "/c":
-                captured.append(Path(args[2]).read_text(encoding="utf-8"))
-            return MagicMock()
-
-        updater.save_pending_update(200002, "latest", result_path=result_path)
+        result_path = home / "update_result.txt"
+        result_path.write_text("0\n", encoding="utf-8")  # stale file from an earlier run
+        updater.save_pending_update(200002, "latest", "b" * 40)
         assert not result_path.exists()
 
-        with patch("desktop_app.updater.get_app_path", return_value=fake_installed), \
-             patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
-            assert updater.install_update_windows(zip_path) is True
-
-        batch = captured[0]
-        assert str(result_path) in batch
-        assert "INSTALL_RC" in batch
-
-        # Swap the wait target to an already-gone PID, the installer binary to cmd /c exit <code>,
-        # and the relaunch line to a marker file so no real app runs.
-        cmd_exe = os.path.join(os.environ["WINDIR"], "System32", "cmd.exe")
-        relaunched = tmp_path / "relaunched.txt"
-        runnable = batch.replace(f'pid eq {os.getpid()}', 'pid eq 999999999')
-        runnable = runnable.replace(f'"{os.getpid()}"', '"999999999"')
-        runnable = re.sub(
-            r'start "" /wait "[^"]+" /SILENT /SUPPRESSMSGBOXES /NORESTART',
-            lambda _: f'start "" /wait "{cmd_exe}" /c exit {exit_code}',
-            runnable,
-        )
-        runnable = runnable.replace(
-            f'start "" "{fake_installed}"',
-            f'> "{relaunched}" echo launched',
-        )
-        test_bat = tmp_path / "run_update.bat"
-        test_bat.write_text(runnable, encoding="utf-8")
-        subprocess.run(
-            ["cmd", "/c", str(test_bat)],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        assert relaunched.exists()
+        _run_windows_update(script, args, kwargs, replace={
+            'start /b "" "%JARVIS_UPDATE_APP%"': "rem relaunch",
+            '"%JARVIS_UPDATE_SETUP%" /SILENT /SUPPRESSMSGBOXES /NORESTART': f'/b cmd /c exit {exit_code}',
+        })
         assert result_path.read_text(encoding="utf-8").strip() == str(exit_code)
 
         notice = updater.reconcile_pending_update()
@@ -1919,7 +1770,7 @@ class TestPendingUpdateVerification:
         monkeypatch.setattr(updater, "_get_update_state_path", lambda: state_path)
 
         monkeypatch.setattr(updater, "get_version", lambda: ("1.0.0", "stable"))
-        updater.save_pending_update(301, "1.2.0", result_path=tmp_path / "missing.txt")
+        updater.save_pending_update(301, "1.2.0")
 
         monkeypatch.setattr(updater, "get_version", lambda: ("1.2.0", "stable"))
         assert updater.reconcile_pending_update() is None
@@ -1933,10 +1784,94 @@ class TestPendingUpdateVerification:
         monkeypatch.setattr(updater, "_get_update_state_path", lambda: state_path)
 
         monkeypatch.setattr(updater, "get_version", lambda: ("1.0.0", "stable"))
-        updater.save_pending_update(302, "1.2.0", result_path=tmp_path / "missing.txt")
+        updater.save_pending_update(302, "1.2.0")
 
         notice = updater.reconcile_pending_update()
         assert notice is not None
         assert "1.2.0" in notice
         assert "1.0.0" in notice
         assert updater.get_last_installed_asset_id() is None
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("running,channel,installed", [
+        ("dev-" + "b" * 40, "develop", True),
+        ("dev-" + "b" * 7, "develop", True),
+        ("dev-0000000", "develop", False),  # another, older build was started instead
+        ("9.0.0", "stable", False),
+        ("dev-local", "develop", False),
+    ])
+    def test_cancelled_develop_update_counts_only_when_that_build_runs(
+        self, tmp_path, monkeypatch, running, channel, installed
+    ):
+        from desktop_app import updater
+
+        monkeypatch.setattr(updater, "_get_update_state_path", lambda: tmp_path / "update_state.json")
+        monkeypatch.setattr(updater, "get_version", lambda: ("dev-aaa1111", "develop"))
+        updater.save_pending_update(13, "latest", "b" * 40)
+        (tmp_path / "update_result.txt").write_text("1223")
+        monkeypatch.setattr(updater, "get_version", lambda: (running, channel))
+
+        assert (updater.reconcile_pending_update() is None) is installed
+        assert updater.get_last_installed_asset_id() == (13 if installed else None)
+
+    @pytest.mark.unit
+    def test_damaged_record_never_touches_another_file(self, tmp_path, monkeypatch):
+        import json
+        from desktop_app import updater
+
+        notes = tmp_path / "notes.txt"
+        notes.write_text("mine")
+        state = tmp_path / "update_state.json"
+        state.write_text(json.dumps({"pending_update": {"asset_id": 1, "result_file": str(notes)}}))
+        monkeypatch.setattr(updater, "_get_update_state_path", lambda: state)
+        updater.reconcile_pending_update()
+        assert notes.read_text() == "mine"
+
+    @pytest.mark.unit
+    def test_stalled_cancelled_download_is_deleted_when_it_lets_go(self, qapp, tmp_path):
+        import threading
+        import time
+        from desktop_app.qt_worker import KeepAliveWorker
+        from desktop_app.update_dialog import UpdateProgressDialog
+
+        folder, release_file, holding = tmp_path / "download", threading.Event(), threading.Event()
+        folder.mkdir()
+
+        class Stalled(KeepAliveWorker):
+            def run(self):
+                with open(folder / "update.zip", "wb"):
+                    holding.set()
+                    release_file.wait(10)
+
+            def cancel(self):
+                pass
+
+            def wait(self, *_):
+                return False if not release_file.is_set() else super().wait(*_)
+
+        dialog = UpdateProgressDialog(self._release())
+        dialog._temp_dir, dialog.download_worker = folder, Stalled()
+        dialog.download_worker.start()
+        assert holding.wait(5)
+        dialog.reject()
+        release_file.set()
+        deadline = time.monotonic() + 5
+        while folder.exists() and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(.01)
+        assert not folder.exists()
+
+    @pytest.mark.unit
+    def test_download_is_removed_once_the_installer_is_extracted(self, qapp, tmp_path, monkeypatch):
+        from desktop_app import updater
+        from desktop_app.update_dialog import UpdateProgressDialog
+
+        monkeypatch.setattr(updater, "_get_update_state_path", lambda: tmp_path / "update_state.json")
+        folder = tmp_path / "download"
+        folder.mkdir()
+        dialog = UpdateProgressDialog(self._release())
+        dialog._temp_dir = folder
+        with patch("desktop_app.update_dialog.install_update", return_value=True), \
+             patch("desktop_app.update_dialog.QTimer.singleShot"):
+            dialog._install(folder / "update.zip")
+        assert not folder.exists()

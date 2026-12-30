@@ -88,7 +88,7 @@ reopened by the listener loop, so listening never needs a restart:
   that still opens is not reported as lost. Opening the stream alone does not signal recovery.
 - A working stream stays on its device until capture recovery or a speaker
   refresh. If a speaker cannot open, the listener can briefly close its own
-  input between utterances, refresh the devices and reopen the selected
+  input between utterances, once all captured audio has been read, refresh the devices and reopen the selected
   microphone using the same identity rules as capture recovery. A failed
   reopen enters normal capture recovery. Dictation, other streams and the
   permission probe prevent a refresh.

@@ -2127,7 +2127,7 @@ class TestStartupWizardProviderSwitch:
         monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
         monkeypatch.setattr(wiz, "check_ollama_cli", lambda: (True, "ollama"))
-        monkeypatch.setattr(wiz, "check_ollama_server", lambda: (False, None))
+        monkeypatch.setattr(wiz, "check_ollama_server", lambda **_: (False, None))
         monkeypatch.setattr(wiz, "get_required_models", lambda: ["gemma4:e2b"])
         monkeypatch.setattr(wiz, "check_installed_models", lambda _p=None: [])
         monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
@@ -2208,7 +2208,7 @@ class TestStartupWizardProviderSwitch:
         monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
         monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
-        monkeypatch.setattr(wiz, "check_ollama_server", lambda: (True, "0.5.0"))
+        monkeypatch.setattr(wiz, "check_ollama_server", lambda **_: (True, "0.5.0"))
         monkeypatch.setattr(wiz, "get_required_models", lambda: ["gemma4:e2b"])
         monkeypatch.setattr(wiz, "check_installed_models", lambda _p=None: [])
         monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
@@ -2264,7 +2264,7 @@ class TestStartupVramCheck:
         monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
         monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
         monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
-        monkeypatch.setattr(wiz, "check_ollama_server", lambda: (True, "0.5.0"))
+        monkeypatch.setattr(wiz, "check_ollama_server", lambda **_: (True, "0.5.0"))
         monkeypatch.setattr(wiz, "get_required_models", lambda: ["qwen3.5:27b"])
         monkeypatch.setattr(wiz, "check_installed_models", lambda _p=None: ["qwen3.5:27b"])
         monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
@@ -2364,7 +2364,7 @@ class TestSplashChecksOffGuiThread:
         threads = {"server": [], "models": []}
         poll_count = [0]
 
-        def fake_server():
+        def fake_server(**_):
             threads["server"].append(threading.current_thread().name)
             poll_count[0] += 1
             return (poll_count[0] >= 2, "0.5.0" if poll_count[0] >= 2 else None)
@@ -2447,3 +2447,23 @@ def test_startup_continues_when_the_model_check_fails(qapp, monkeypatch):
     worker.check_done.connect(lambda *found: results.append(found))
     worker.run()
     assert results == [([], [])]
+
+
+def test_waiting_for_an_ollama_that_never_answers_keeps_to_its_deadline(qapp, monkeypatch):
+    import time
+    from desktop_app import app as app_module, setup_wizard
+
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def unanswered(timeout=5.0):
+        clock[0] += timeout
+        return False, None
+
+    monkeypatch.setattr(setup_wizard, "check_ollama_server", unanswered)
+    worker, results = app_module.OllamaWaitWorker(max_wait=15.0), []
+    worker.check_done.connect(lambda *found: results.append(found))
+    worker.run()
+    assert results == [(False, None)]
+    assert clock[0] - 100.0 <= 15.5

@@ -1193,6 +1193,18 @@ def get_input_devices() -> List[tuple[str, str]]:
     return devices
 
 
+def _saved_device_label(saved: str, devices) -> str:
+    """Name a saved microphone that is not listed by number, matching names as the listener does."""
+    wanted = saved.lower()
+    if wanted in ("default", "system"):
+        return "System Default"
+    if not saved.isdigit():
+        for value, name in devices:
+            if value.isdigit() and wanted in name.lower():
+                return name
+    return f"{saved} (unavailable)"
+
+
 class _InputDevicesWorker(KeepAliveWorker):
     """Enumerate microphones off the GUI thread so opening Settings never stalls."""
 
@@ -1440,7 +1452,7 @@ class SettingsWindow(QDialog):
                 cur_str = str(selected) if selected not in (None, "") else ""
                 idx = combo.findData(cur_str)
                 if idx < 0 and cur_str:
-                    combo.addItem(f"{cur_str} (unavailable)", cur_str)
+                    combo.addItem(_saved_device_label(cur_str, devices), cur_str)
                     idx = combo.count() - 1
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
@@ -2775,7 +2787,8 @@ class SettingsWindow(QDialog):
             cur_str = str(value) if value not in (None, "") else ""
             idx = w.findData(cur_str)
             if idx < 0 and cur_str:
-                label = f"{cur_str} (unavailable)" if fm.field_type == "device" else cur_str
+                listed = [(str(w.itemData(i) or ""), w.itemText(i)) for i in range(w.count())]
+                label = _saved_device_label(cur_str, listed) if fm.field_type == "device" else cur_str
                 w.addItem(label, cur_str)
                 idx = w.count() - 1
             if idx >= 0:

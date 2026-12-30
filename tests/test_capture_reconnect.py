@@ -420,6 +420,59 @@ def test_a_silent_stream_whose_device_is_gone_is_reported(audio, clock, monkeypa
     assert events == [listener_module.DesktopEvent.MICROPHONE_UNAVAILABLE]
 
 
+def test_speaker_refresh_keeps_speech_heard_around_it(audio, clock):
+    obj = make_listener(audio)
+    results = []
+    obj._capture_stream.deliver()
+    player = threading.Thread(target=lambda: results.append(
+        audio_lock.refresh_audio_devices(listener_module.sd, pause_listener=True)))
+    player.start()
+    try:
+        while not audio_lock._refresh_requests:
+            time.sleep(.001)
+        obj._recover_capture()
+        assert audio.refreshes == 0 and obj._audio_q.qsize() == 1  # speech waiting to be read comes first
+        obj._audio_q.get_nowait()
+        start = obj._start_capture
+
+        def start_with_speech(kwargs):
+            start(kwargs)
+            obj._capture_stream.deliver()
+
+        obj._start_capture = start_with_speech
+        obj._recover_capture()
+    finally:
+        player.join(3)
+    assert results == [True]
+    assert obj._audio_q.qsize() == 1
+
+
+def test_loss_after_a_muted_spell_is_reported(audio, clock, monkeypatch):
+    events = []
+    monkeypatch.setattr(listener_module, 'emit_desktop_event', events.append)
+    obj = make_listener(audio)
+    run_for(obj, clock, 6)
+    run_for(obj, clock, 30, level=0.0)
+    assert events == []
+    run_for(obj, clock, 30, delivering=False)
+    assert events == [listener_module.DesktopEvent.MICROPHONE_UNAVAILABLE]
+
+
+def test_sound_from_a_closed_stream_is_not_a_recovery(audio, clock, monkeypatch):
+    events = []
+    monkeypatch.setattr(listener_module, 'emit_desktop_event', events.append)
+    obj = make_listener(audio)
+    run_for(obj, clock, 6)
+    obj._audio_peak = 0.5
+    monkeypatch.setattr(obj, '_start_capture', lambda _: (_ for _ in ()).throw(OSError()))
+    obj._capture_lost = True
+    obj._recover_capture()
+    clock.advance(5)
+    obj._last_audio_callback = clock.now - 1
+    obj._check_audio_health()
+    assert events == [listener_module.DesktopEvent.MICROPHONE_UNAVAILABLE]
+
+
 def test_stopping_the_listener_closes_the_capture_stream(audio, clock):
     obj = make_listener(audio)
     stream = obj._capture_stream

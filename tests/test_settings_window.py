@@ -860,3 +860,17 @@ class TestMissingMicrophone:
         finally:
             release.set()
             win.close()
+
+
+@pytest.mark.parametrize("saved,label", [
+    ("USB Headset Microphone", "USB Headset Microphone"),
+    ("usb headset", "USB Headset Microphone"),
+    ("system", "System Default"),
+    ("Studio Mic", "Studio Mic (unavailable)"),
+    ("7", "7 (unavailable)"),
+])
+def test_a_microphone_saved_by_name_is_matched_like_the_listener_does(saved, label):
+    from desktop_app.settings_window import _saved_device_label
+
+    devices = [("", "System Default"), ("0", "USB Headset Microphone")]
+    assert _saved_device_label(saved, devices) == label

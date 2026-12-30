@@ -4030,23 +4030,18 @@ class OllamaWaitWorker(KeepAliveWorker):
         import time
         from desktop_app.setup_wizard import check_ollama_server
 
-        waited = 0.0
-        while waited < self.max_wait:
-            time.sleep(self.wait_interval)
-            waited += self.wait_interval
+        started = time.monotonic()
+        running, ver = False, None
+        while not running and (left := self.max_wait - (time.monotonic() - started)) > 0:
+            time.sleep(min(self.wait_interval, left))
+            # A server that accepts connections without answering must not outlast the deadline.
+            left = self.max_wait - (time.monotonic() - started)
             try:
-                running, ver = check_ollama_server()
+                running, ver = check_ollama_server(timeout=min(5.0, max(0.5, left)))
             except Exception:
                 running, ver = False, None
-            if running:
-                self.check_done.emit(True, ver)
-                return
-            self.progress.emit(int(waited))
-
-        try:
-            running, ver = check_ollama_server()
-        except Exception:
-            running, ver = False, None
+            if not running:
+                self.progress.emit(int(time.monotonic() - started))
         self.check_done.emit(running, ver)
 
 
@@ -4293,12 +4288,13 @@ def main() -> int:
 
         worker = SetupCheckWorker()
         worker.check_done.connect(on_setup_check_done)
-        worker.start()
 
         # Use QEventLoop to wait while keeping UI fully responsive
-        # This allows the splash animation to run smoothly
+        # This allows the splash animation to run smoothly. Connect both slots
+        # before starting, or a quick answer could be missed and never end the loop.
         loop = QEventLoop()
         worker.check_done.connect(loop.quit)
+        worker.start()
         loop.exec()
 
         if setup_check_result[0]:

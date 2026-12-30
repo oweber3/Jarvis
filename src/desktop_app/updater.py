@@ -71,20 +71,28 @@ def _escape_applescript_path(path: Path) -> str:
     return str(path).replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _escape_batch_path(path: Path) -> str:
-    """Escape a path for use in Windows batch scripts.
-
-    Batch scripts handle paths in double quotes, but certain characters
-    like % need to be escaped. For safety, we reject paths with problematic
-    characters since they're unusual for app installation paths.
-    """
-    path_str = str(path)
-    # Reject paths with characters that are hard to safely escape in batch
-    dangerous_chars = ['%', '!', '^', '&', '<', '>', '|']
-    for char in dangerous_chars:
-        if char in path_str:
-            raise ValueError(f"Path contains unsafe character for batch script: {char}")
-    return path_str
+# The update script holds no paths: cmd reads batch files in the console code page, which
+# mangles or misreads names such as "José" or "A&B". They arrive as Unicode environment
+# variables instead, always used inside quotes with delayed expansion off.
+WINDOWS_UPDATE_SCRIPT = r'''@echo off
+setlocal DisableDelayedExpansion
+cd /d "%SystemRoot%"
+echo Updating Jarvis...
+echo Waiting for process %JARVIS_UPDATE_PID% to exit...
+:wait_loop
+tasklist /fi "pid eq %JARVIS_UPDATE_PID%" 2>nul | "%SystemRoot%\System32\find.exe" "%JARVIS_UPDATE_PID%" >nul
+if not errorlevel 1 (
+    ping -n 2 127.0.0.1 >nul
+    goto wait_loop
+)
+echo Process exited, running installer...
+start "" /wait "%JARVIS_UPDATE_SETUP%" /SILENT /SUPPRESSMSGBOXES /NORESTART
+set "INSTALL_RC=%errorlevel%"
+> "%JARVIS_UPDATE_RESULT%" echo %INSTALL_RC%
+echo Launching updated Jarvis...
+start "" "%JARVIS_UPDATE_APP%"
+rmdir /s /q "%JARVIS_UPDATE_DIR%"
+'''
 
 
 def _escape_shell_path(path: Path) -> str:
@@ -159,23 +167,21 @@ def save_installed_asset_id(asset_id: int) -> None:
 def save_pending_update(
     asset_id: int,
     version: str,
-    result_path: Optional[Path] = None,
+    commit: Optional[str] = None,
 ) -> None:
     """Record an update attempt before the detached installer runs."""
-    target_result = result_path if result_path is not None else get_update_result_path()
     try:
-        target_result.unlink(missing_ok=True)
+        get_update_result_path().unlink(missing_ok=True)
     except OSError as e:
         debug_log(f"Could not clear stale update result file: {e}", "updater")
     try:
-        current_version, current_channel = get_version()
+        _, current_channel = get_version()
         data = _read_update_state()
         data["pending_update"] = {
             "asset_id": asset_id,
             "version": version,
-            "previous_version": current_version,
+            "commit": commit,
             "channel": current_channel,
-            "result_file": str(target_result),
         }
         _write_update_state(data)
         debug_log(f"Saved pending update: asset={asset_id} version={version}", "updater")
@@ -199,21 +205,18 @@ def _was_target_version_installed(
     current_version: str,
     current_channel: str,
 ) -> bool:
-    """True when the running build matches or supersedes the pending update."""
-    target_version = str(pending.get("version") or "")
-    previous_version = str(pending.get("previous_version") or "")
+    """True when the running build is provably the pending update, or newer."""
+    if pending.get("channel") != current_channel:
+        return False
     if current_channel == "stable":
-        target_tuple = parse_version(target_version)
+        target_tuple = parse_version(str(pending.get("version") or ""))
         return target_tuple != (0, 0, 0) and parse_version(current_version) >= target_tuple
-    return bool(previous_version) and current_version != previous_version and current_version != "dev-local"
+    installed_commit = _extract_commit_from_version(current_version)
+    return bool(installed_commit) and str(pending.get("commit") or "").startswith(installed_commit)
 
 
-def _read_installer_exit_code(result_file_str: str) -> Optional[int]:
-    if not result_file_str:
-        return None
-    result_file = Path(result_file_str)
-    if not result_file.exists():
-        return None
+def _read_installer_exit_code() -> Optional[int]:
+    result_file = get_update_result_path()
     try:
         raw = result_file.read_text(encoding="utf-8", errors="replace").strip()
         return int(raw)
@@ -244,7 +247,7 @@ def reconcile_pending_update() -> Optional[str]:
     if not isinstance(pending, dict):
         return None
 
-    exit_code = _read_installer_exit_code(str(pending.get("result_file") or ""))
+    exit_code = _read_installer_exit_code()
     current_version, current_channel = get_version()
     installed = exit_code == 0 or _was_target_version_installed(
         pending, current_version, current_channel
@@ -368,7 +371,7 @@ def _extract_commit_from_version(version: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
-def _extract_commit_from_release_notes(body: str) -> Optional[str]:
+def extract_commit_from_release_notes(body: str) -> Optional[str]:
     """Extract the git commit a develop release was built from.
 
     The release workflow stamps ``**Commit**: <full sha>`` into the release
@@ -464,7 +467,7 @@ def check_for_updates(channel: Optional[UpdateChannel] = None) -> UpdateStatus:
             # When either commit can't be determined, fall back to tracking
             # the GitHub asset ID.
             installed_commit = _extract_commit_from_version(current_version)
-            release_commit = _extract_commit_from_release_notes(
+            release_commit = extract_commit_from_release_notes(
                 target_release.release_notes
             )
             if installed_commit and release_commit:
@@ -751,7 +754,7 @@ rm -rf {escaped_temp}
         return False
 
 
-def install_update_windows(download_path: Path, result_path: Optional[Path] = None) -> bool:
+def install_update_windows(download_path: Path) -> bool:
     """Install update on Windows.
 
     Strategy:
@@ -766,23 +769,13 @@ def install_update_windows(download_path: Path, result_path: Optional[Path] = No
     import zipfile
 
     temp_dir = Path(tempfile.mkdtemp())
-    current_pid = os.getpid()
-    installed_exe_path = get_app_path()
-    result_file = result_path if result_path is not None else get_update_result_path()
+    result_file = get_update_result_path()
 
     try:
-        escaped_temp = _escape_batch_path(temp_dir)
-        escaped_installed_exe = _escape_batch_path(installed_exe_path)
         try:
             result_file.unlink(missing_ok=True)
         except OSError:
             pass
-        try:
-            escaped_result = _escape_batch_path(result_file)
-            result_line = f'> "{escaped_result}" echo %INSTALL_RC%\n'
-        except ValueError:
-            debug_log("update result path contains unsafe batch characters; relying on version check", "updater")
-            result_line = ""
 
         with zipfile.ZipFile(download_path, "r") as zf:
             zf.extractall(temp_dir)
@@ -792,36 +785,25 @@ def install_update_windows(download_path: Path, result_path: Optional[Path] = No
         if not new_exe_path.exists():
             raise FileNotFoundError("Jarvis.exe not found in download")
 
-        escaped_new_exe = _escape_batch_path(new_exe_path)
-
-        batch_script = temp_dir / "update.bat"
-        # Wait for the current process to exit by checking if PID still exists.
         # find.exe is named in full because Git can put a different find first on PATH.
         # tasklist returns errorlevel 0 if process found, 1 if not found.
         # We use /SILENT (not /VERYSILENT) so Inno Setup shows its own progress
         # window during install. The installer's own [Run] launch step is
-        # skipped under /SILENT (skipifsilent), so we capture the exit code
-        # and relaunch the exe ourselves.
-        batch_content = f'''@echo off
-echo Updating Jarvis...
-echo Waiting for process {current_pid} to exit...
-:wait_loop
-tasklist /fi "pid eq {current_pid}" 2>nul | "%SystemRoot%\\System32\\find.exe" "{current_pid}" >nul
-if not errorlevel 1 (
-    ping -n 2 127.0.0.1 >nul
-    goto wait_loop
-)
-echo Process exited, running installer...
-start "" /wait "{escaped_new_exe}" /SILENT /SUPPRESSMSGBOXES /NORESTART
-set "INSTALL_RC=%errorlevel%"
-{result_line}echo Launching updated Jarvis...
-start "" "{escaped_installed_exe}"
-rmdir /s /q "{escaped_temp}"
-'''
-        batch_script.write_text(batch_content)
+        # skipped under /SILENT (skipifsilent), so the script captures the exit
+        # code and relaunches the exe itself.
+        (temp_dir / "update.bat").write_text(WINDOWS_UPDATE_SCRIPT, encoding="ascii")
 
         subprocess.Popen(
-            ["cmd", "/c", str(batch_script)],
+            ["cmd", "/d", "/c", r".\update.bat"],
+            cwd=temp_dir,
+            env={
+                **os.environ,
+                "JARVIS_UPDATE_PID": str(os.getpid()),
+                "JARVIS_UPDATE_SETUP": str(new_exe_path),
+                "JARVIS_UPDATE_RESULT": str(result_file),
+                "JARVIS_UPDATE_APP": str(get_app_path()),
+                "JARVIS_UPDATE_DIR": str(temp_dir),
+            },
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
 

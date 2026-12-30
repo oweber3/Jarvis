@@ -35,6 +35,7 @@ from .updater import (
     ReleaseInfo,
     UpdateStatus,
     clear_pending_update,
+    extract_commit_from_release_notes,
     install_update,
     save_pending_update,
 )
@@ -538,8 +539,13 @@ class UpdateProgressDialog(QDialog):
         QTimer.singleShot(500, lambda: self._install(Path(path)))
 
     def _install(self, download_path: Path):
-        save_pending_update(self.release.asset_id, self.release.version)
+        save_pending_update(
+            self.release.asset_id,
+            self.release.version,
+            extract_commit_from_release_notes(self.release.release_notes or ""),
+        )
         if install_update(download_path):
+            self._cleanup_temp_dir()  # The installer runs from its own extracted copy
             self.title_label.setText("Starting Installer")
             self.status_label.setText("Restarting to finish the update...")
             set_role(self.status_label, "status-success")
@@ -567,7 +573,13 @@ class UpdateProgressDialog(QDialog):
             return
         if self.download_worker and self.download_worker.isRunning():
             self.download_worker.cancel()
-            self.download_worker.wait(2000)
+            if not self.download_worker.wait(2000):
+                # Windows cannot delete the file while a stalled download holds it open.
+                folder, self._temp_dir = self._temp_dir, None
+                if folder:
+                    self.download_worker.finished.connect(lambda: shutil.rmtree(folder, ignore_errors=True))
+                    if self.download_worker.isFinished():
+                        shutil.rmtree(folder, ignore_errors=True)
         self._cleanup_temp_dir()
         super().reject()
 
