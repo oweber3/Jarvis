@@ -77,7 +77,7 @@ def launch(qapp, monkeypatch, database):
     """Run ``main()`` against a described machine and report what happened."""
     state = SimpleNamespace(
         provider="ollama", missing=False, server=True, wizard=[], dialogs=[], started=False, starts=0,
-        accept=False, during=None, unsupported=None,
+        accept=False, during=None, unsupported=None, start_error=None, while_stopping=None,
     )
 
     def settings():
@@ -100,14 +100,19 @@ def launch(qapp, monkeypatch, database):
             super().__init__(**kwargs)
             state.tray = self
 
-        def start_daemon(self, early_daemon=None):
-            super().start_daemon(early_daemon)
+        def start_daemon(self, early=None):
+            super().start_daemon(early)
+            if state.start_error:
+                raise state.start_error
             state.started = True
             state.starts += 1
 
         def stop_daemon(self):
-            super().stop_daemon()
             state.started = False
+            if state.while_stopping:
+                act, state.while_stopping = state.while_stopping, None
+                act()
+            return super().stop_daemon()
 
     clock = [0.0]
 
@@ -303,6 +308,31 @@ class TestAnInstalledJarvisStartsFirst:
         monkeypatch.setattr(app_mod, "_setup_needed", quit_meanwhile)
         result = launch.run()
         assert result.wizard == [] and started == [] and not result.started
+
+    def test_quitting_while_he_is_stopped_for_setup_opens_no_setup(self, launch):
+        launch.missing = True
+        launch.while_stopping = lambda: launch.tray.quit_app()
+        result = launch.run()
+        assert result.wizard == [] and not result.started and result.starts == 1
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("no windows")])
+    def test_what_started_early_is_let_go_when_the_tray_does_not_take_it(self, launch, monkeypatch, error):
+        """Before the error is shown: the message can stay open for hours."""
+        from PyQt6.QtWidgets import QMessageBox
+        from desktop_app.launcher import EarlyStart
+        from jarvis import head_start
+        let_go = []
+        monkeypatch.setattr("desktop_app.daemon_process.abandon", lambda daemon: let_go.append(daemon))
+        monkeypatch.setattr(head_start, "_started", None)
+        early_microphone = head_start.HeadStart()
+        monkeypatch.setattr(early_microphone, "close", lambda: let_go.append("microphone"))
+        shown = []
+        monkeypatch.setattr(QMessageBox, "exec", lambda _self: shown.append(list(let_go)))
+        launch.start_error = error
+        monkeypatch.setattr(head_start, "_started", early_microphone)
+        app_mod.main(EarlyStart(daemon="daemon", card=startup_fakes.Card()))
+        assert "daemon" in let_go and ("microphone" in let_go) is bool(error)
+        assert shown == ([let_go] if error else [])
 
     def test_an_ollama_he_starts_is_his_to_stop(self, launch, monkeypatch):
         launch.server = False

@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import os
 import sys
+import threading
 from typing import Optional
 
 from ..debug import debug_log
@@ -81,6 +82,9 @@ def _setup_nvidia_dll_path() -> None:
             debug_log(f"added NVIDIA DLL path: {d}", "voice")
 
 
+_probe_lock = threading.Lock()
+
+
 @functools.lru_cache(maxsize=None)
 def _probe_cuda_available() -> tuple[bool, list[str]]:
     """Probe cuBLAS + cuDNN availability once per process and cache the result.
@@ -140,7 +144,8 @@ def _probe_windows_cuda_libraries(device: str) -> tuple[str, list[str]]:
     if sys.platform != "win32" or device not in ("auto", "cuda"):
         return device, []
 
-    available, missing_libs = _probe_cuda_available()
+    with _probe_lock:  # the head start and the listener may ask at the same time
+        available, missing_libs = _probe_cuda_available()
     if not available:
         return "cpu", missing_libs
     return device, []

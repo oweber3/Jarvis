@@ -29,6 +29,13 @@ class EarlyStart:
         daemon, self.daemon = self.daemon, None
         return daemon
 
+    def let_go(self) -> None:
+        """Stop a daemon the tray did not take over."""
+        unused = self.take_daemon()
+        if unused is not None:
+            from desktop_app.daemon_process import abandon
+            abandon(unused)
+
 
 def _start_daemon() -> Optional[DaemonProcess]:
     """Start the voice engine at once, unless this launch opens first-time setup before it."""
@@ -105,7 +112,4 @@ def main() -> int:
         from desktop_app.app import main as run
         return run(early)
     finally:
-        unused = early.take_daemon()
-        if unused is not None:
-            from desktop_app.daemon_process import abandon
-            abandon(unused)
+        early.let_go()

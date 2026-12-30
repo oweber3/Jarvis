@@ -2102,8 +2102,8 @@ class TestStartupWizardProviderSwitch:
                 super().__init__(**kwargs)
                 events.append("tray_created")
 
-            def start_daemon(self, early_daemon=None):
-                super().start_daemon(early_daemon)
+            def start_daemon(self, early=None):
+                super().start_daemon(early)
                 events.append("start_daemon")
 
             def show_launch_windows(self):
@@ -2193,8 +2193,8 @@ class TestStartupWizardProviderSwitch:
                 super().__init__(**kwargs)
                 events.append("tray_created")
 
-            def start_daemon(self, early_daemon=None):
-                super().start_daemon(early_daemon)
+            def start_daemon(self, early=None):
+                super().start_daemon(early)
                 events.append("start_daemon")
 
 

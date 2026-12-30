@@ -28,11 +28,12 @@ class Tray:
         self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
         self.log_signals = SimpleNamespace(new_log=SimpleNamespace(emit=self.logged.append))
 
-    def start_daemon(self, early_daemon=None):
+    def start_daemon(self, early=None):
         self.is_listening = True
 
     def stop_daemon(self):
         self.is_listening = False
+        return True
 
     def quit_app(self):
         self._quit_requested = True

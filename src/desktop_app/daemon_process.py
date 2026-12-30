@@ -105,6 +105,17 @@ def forget_daemon(pid: int) -> None:
         debug_log("Could not remove daemon record", "desktop")
 
 
+def _helpers_of(daemon: psutil.Process) -> list[psutil.Process]:
+    helpers = []
+    for child in daemon.children(recursive=True):
+        try:
+            if child.pid != os.getpid() and is_helper_process(child.name()):
+                helpers.append(child)
+        except psutil.Error:
+            continue
+    return helpers
+
+
 def stop_orphan() -> None:
     """Stop the daemon of a tray that has exited. Only a verified daemon can be stopped."""
     from jarvis.config import _read_json_object
@@ -125,13 +136,7 @@ def stop_orphan() -> None:
         # On Windows the original parent PID survives the parent's exit.
         if sys.platform == "win32" and daemon.ppid() != owner:
             return
-        helpers = []
-        for child in daemon.children(recursive=True):
-            try:
-                if child.pid != os.getpid() and is_helper_process(child.name()):
-                    helpers.append(child)
-            except psutil.Error:
-                continue
+        helpers = _helpers_of(daemon)
         debug_log(f"Stopping orphaned daemon with {len(helpers)} helpers", "desktop")
         signal_process(daemon, "terminate")
         for child in helpers:
@@ -211,7 +216,22 @@ def start_daemon_process() -> DaemonProcess:
 
 
 def abandon(daemon: DaemonProcess) -> None:
-    """Stop a daemon nobody took over."""
+    """Stop a daemon nobody took over, with the helpers it has already started."""
     debug_log("stopping a daemon that was started early and never used", "desktop")
+    helpers = []
+    try:
+        running = psutil.Process(daemon.process.pid)
+        if running.ppid() == os.getpid():
+            helpers = _helpers_of(running)
+    except psutil.Error:
+        pass
     daemon.process.terminate()
+    for helper in helpers:
+        signal_helper(helper, "terminate")
+    try:
+        daemon.process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        daemon.process.kill()
+    for helper in psutil.wait_procs(helpers, timeout=2)[1]:
+        signal_helper(helper, "kill")
     forget_daemon(daemon.process.pid)

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 
+import psutil
 import pytest
 
 import startup_fakes
@@ -73,6 +74,9 @@ def machine(qapp, monkeypatch, tmp_path):
 
         def terminate(self):
             m.stopped = True
+
+        def wait(self, timeout=None):
+            return 0
 
     def start():
         m.order.append("daemon")
@@ -157,6 +161,21 @@ def test_an_early_daemon_nobody_took_over_is_stopped(machine, ending):
         machine.take = False
         launcher.main()
     assert machine.stopped
+
+
+def test_an_unused_daemon_takes_its_helpers_with_it():
+    """The daemon starts Codex and tool servers of its own, which nobody else would stop."""
+    parent = "import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'input()'], " \
+             "stdin=subprocess.PIPE); print(c.pid, flush=True); sys.stdin.read()"
+    process = subprocess.Popen([sys.executable, "-c", parent], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    helper = psutil.Process(int(process.stdout.readline()))
+    try:
+        daemon_process.abandon(DaemonProcess(process, "key"))
+        assert process.poll() is not None
+        assert daemon_process.wait_for_exit(helper, 5)
+    finally:
+        for left in (process, helper):
+            daemon_process.signal_process(left, "kill")
 
 
 def test_a_daemon_that_cannot_start_early_is_left_to_the_tray(machine, monkeypatch):

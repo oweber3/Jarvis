@@ -55,11 +55,17 @@ class EarlyMicrophone:
 
     def open(self, sd, sample_rate: int, stream_kwargs: dict) -> None:
         from .utils.audio_capture import open_input_stream
+        from .utils.audio_lock import stream_opened
         # Not under portaudio_lock: an open Windows blocks can hang, and nothing else uses audio yet.
         self.stream, self.rate, self.channels = open_input_stream(
             sd, sample_rate, self.frame_ms, stream_kwargs, callback=self._on_audio, serialise=False, raw=True)
+        stream_opened(self.stream)
         self.stream_kwargs = stream_kwargs
-        self.stream.start()
+        try:
+            self.stream.start()
+        except Exception:
+            self.close()
+            raise
 
     @property
     def waiting_blocks(self) -> int:
@@ -79,11 +85,12 @@ class EarlyMicrophone:
         self._blocks.clear()
         if stream is None:
             return
-        from .utils.audio_lock import portaudio_lock
+        from .utils.audio_lock import portaudio_lock, stream_closed
         with portaudio_lock:
             try:
                 stream.abort()
                 stream.close()
+                stream_closed(stream)
             except Exception as exc:
                 debug_log(f"early microphone close failed ({type(exc).__name__})", "voice")
 
@@ -121,9 +128,13 @@ class HeadStart:
         self._whisper_thread.start()
 
     def _open(self) -> None:
+        from .utils.audio_lock import stream_closed, stream_opened
+        opening = threading.current_thread()
+        stream_opened(opening)  # an open Windows blocks keeps PortAudio from being restarted meanwhile
         try:
             opened = self._open_microphone()
         finally:
+            stream_closed(opening)
             self._open_over.set()
         if opened is not None:
             self._announce(opened)
@@ -159,6 +170,8 @@ class HeadStart:
         if not microphone.heard.wait(1.0):
             debug_log("the early microphone delivered no sound yet", "voice")
             return
+        if microphone.stream is None:
+            return  # closed meanwhile: the listener opens the one that was asked for
         from .desktop_events import DesktopEvent, emit
         emit(DesktopEvent.LISTENER_HEARING)
         print("👂 Hearing you already; speech recognition is still loading", flush=True)
@@ -192,7 +205,7 @@ class HeadStart:
             self._whisper = LoadedWhisper(model, name, device, compute, threads)
             debug_log(f"speech model loaded early in {time.monotonic() - started:.2f}s", "voice")
         except Exception as exc:
-            debug_log(f"early speech model unavailable ({type(exc).__name__}: {exc})", "voice")
+            debug_log(f"early speech model unavailable ({type(exc).__name__})", "voice")
 
     @property
     def microphone_blocked(self) -> bool:
@@ -243,6 +256,13 @@ def begin() -> None:
 def microphone_open() -> bool:
     """Whether the first listener will find a microphone that is already open."""
     return isinstance(_started, HeadStart) and _started._microphone is not None
+
+
+def let_go() -> None:
+    """Close a head start no listener has claimed."""
+    unused = claim()
+    if unused is not None:
+        unused.close()
 
 
 def claim() -> Optional[HeadStart]:

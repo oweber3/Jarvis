@@ -71,6 +71,8 @@ class StartupCard(QWidget):
 
     def restart(self) -> None:
         """Jarvis was stopped for setup and starts again."""
+        if self._dismissed:
+            return
         self._followed = ()
         self._begin()
         self.show()

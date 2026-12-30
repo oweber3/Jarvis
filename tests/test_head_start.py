@@ -14,7 +14,7 @@ from jarvis import head_start
 from jarvis.config import update_config_values
 from jarvis.listening import listener as listener_module, whisper_setup
 from jarvis.listening.listener import VoiceListener
-from jarvis.utils import audio_capture
+from jarvis.utils import audio_capture, audio_lock
 
 
 class Stream:
@@ -24,6 +24,9 @@ class Stream:
 
     def start(self):
         self.sd.gate.wait(10)
+        self.sd.made.append(self)
+        if self.sd.start_error:
+            raise self.sd.start_error
         self.open = True
         self.sd.started.append(self)
 
@@ -31,6 +34,7 @@ class Stream:
 
     def close(self):
         self.open = False
+        self.closed = True
 
     def hear(self, value):
         """One block of sound in which every sample is ``value``."""
@@ -43,7 +47,7 @@ class Stream:
 
 @pytest.fixture
 def sd(monkeypatch):
-    fake = SimpleNamespace(started=[], gate=threading.Event(), error=None)
+    fake = SimpleNamespace(started=[], made=[], gate=threading.Event(), error=None, start_error=None)
     fake.gate.set()
 
     def open_stream(callback=None, **kwargs):
@@ -56,6 +60,7 @@ def sd(monkeypatch):
     monkeypatch.setattr(audio_capture, "import_sounddevice", lambda: fake)
     monkeypatch.setattr(whisper_setup, "local_whisper_files", lambda _name: None)
     monkeypatch.setattr(head_start, "_started", None)
+    monkeypatch.setattr(audio_lock, "_open_streams", {})
     monkeypatch.setattr(head_start.sys, "platform", "win32")
     yield fake
     for stream in fake.started:  # lets the thread that waits for the first sound end with the test
@@ -132,6 +137,39 @@ def test_a_blocked_microphone_is_reported_and_never_kept_open_later(sd, monkeypa
     sd.gate.set()
     early.open_thread.join(5)
     assert not sd.started[0].open
+
+
+def test_a_microphone_that_opens_but_cannot_start_is_let_go(sd):
+    sd.start_error = OSError("in use")
+    _, microphone = begun(sd)
+    assert microphone is None and sd.made[0].closed
+    assert audio_lock.open_stream_count() == 0
+
+
+def test_the_audio_devices_are_never_refreshed_under_an_early_microphone(sd):
+    _, microphone = begun(sd)
+    sd._terminate = lambda: pytest.fail("PortAudio was restarted with the microphone open")
+    assert audio_lock.refresh_audio_devices(sd) is False
+    microphone.close()
+    assert audio_lock.open_stream_count() == 0
+
+
+def test_the_audio_devices_are_never_refreshed_while_windows_blocks_the_open(sd, monkeypatch):
+    monkeypatch.setattr(head_start, "OPEN_TIMEOUT_SEC", 0.05)
+    sd.gate.clear()
+    early, _ = begun(sd)
+    sd._terminate = lambda: pytest.fail("PortAudio was restarted during an open")
+    assert audio_lock.refresh_audio_devices(sd) is False
+    sd.gate.set()
+    early.open_thread.join(5)
+    assert audio_lock.open_stream_count() == 0
+
+
+def test_a_microphone_already_closed_is_not_said_to_hear(sd, capsys):
+    _, microphone = begun(sd)
+    microphone.close()
+    sd.started[0].hear(0.1)
+    assert "listener_hearing" not in capsys.readouterr().out
 
 
 def test_a_head_start_nobody_uses_lets_go_of_the_microphone(sd):

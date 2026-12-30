@@ -153,6 +153,12 @@ def test_milestones_reached_before_the_tray_exists_are_shown(card):
     assert card.stage == "hearing"
 
 
+def test_a_dismissed_card_does_nothing_when_jarvis_starts_again(card, qapp):
+    card.mousePressEvent(None)
+    card.restart()
+    assert not card.isVisible() and not card._timer.isActive()
+
+
 def test_a_start_after_setup_is_shown_from_the_beginning(card, now):
     card.on_event(DesktopEvent.LISTENER_READY)
     pass_time(card, now, startup_card.READY_SEC + 1)

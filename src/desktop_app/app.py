@@ -48,7 +48,7 @@ from desktop_app.qt_worker import KeepAliveWorker
 from desktop_app.launcher import EarlyStart
 from desktop_app.instance_lock import acquire_single_instance_lock, get_existing_instance_pid
 from desktop_app.daemon_process import (
-    DaemonProcess, forget_daemon, is_helper_process, signal_helper, signal_process, start_daemon_process,
+    forget_daemon, is_helper_process, signal_helper, signal_process, start_daemon_process,
     stop_orphan, wait_for_exit,
 )
 
@@ -2073,9 +2073,7 @@ class DaemonThread(KeepAliveWorker):
                 sys_module.stderr = old_stderr
                 # A microphone opened early for a daemon that never got as far as listening.
                 from jarvis import head_start
-                unused = head_start.claim()
-                if unused is not None:
-                    unused.close()
+                head_start.let_go()
         except Exception as e:
             # Outer exception handler for setup errors
             error_msg = f"❌ Daemon setup error: {str(e)}\n{traceback.format_exc()}\n"
@@ -3096,10 +3094,10 @@ class JarvisSystemTray:
         if window is not None:
             window.set_server_port(self._web_chat_port)
 
-    def start_daemon(self, early_daemon: Optional[DaemonProcess] = None) -> None:
+    def start_daemon(self, early: Optional[EarlyStart] = None) -> None:
         """Start the Jarvis daemon, unless the previous one has not ended yet or the app is quitting.
 
-        ``early_daemon`` is one the launcher has already started: it is taken over instead.
+        A daemon the launcher has already started is taken over from ``early`` instead.
         """
         previous = getattr(self, "daemon_thread", None)
         if (getattr(self, "_stop_in_progress", False) or getattr(self, "_quit_requested", False)
@@ -3137,7 +3135,7 @@ class JarvisSystemTray:
                 # Connect dictation engine to history window once daemon is ready
                 QTimer.singleShot(3000, self._connect_dictation_history)
             else:
-                started = early_daemon or start_daemon_process()
+                started = (early and early.take_daemon()) or start_daemon_process()
                 self._autopilot_key = started.autopilot_key
                 self.daemon_process = _proc = started.process
 
@@ -3801,8 +3799,9 @@ class _LaunchSetup:
         """Open the wizard, returning what ``_run_setup_wizard`` does. A running Jarvis is stopped first."""
         self.opened = True
         if self._tray is not None and self._tray.is_listening:
-            self.stopped_jarvis = True
-            self._tray.stop_daemon()
+            self.stopped_jarvis = self._tray.stop_daemon()
+            if self._tray._quit_requested:
+                return None  # Quit was chosen while Jarvis was stopping
             self._tray._set_face_asleep()
         return _run_setup_wizard()
 
@@ -3814,6 +3813,8 @@ class _LaunchSetup:
         result = self.run()
         if result:
             return True
+        if self._tray is not None and self._tray._quit_requested:
+            return False
         from desktop_app.setup_wizard import finish_first_setup, first_setup_pending
         if not first_setup_pending() or _setup_needed(force_server_check):
             return False
@@ -4645,7 +4646,8 @@ def main(early: Optional[EarlyStart] = None) -> int:
         startup_logs.stop()
         tray_instance.log_viewer.append_desktop_startup(startup_logs.lines)
         startup_logs.lines.clear()
-        tray_instance.start_daemon(early.take_daemon())
+        tray_instance.start_daemon(early)
+        early.let_go()  # when the tray had a reason not to start
 
         # The orb's first frame holds the GUI up for most of a second, so "listening" is said before it.
         splash.when_hearing(tray_instance.show_launch_windows, within_ms=1500)
@@ -4659,6 +4661,10 @@ def main(early: Optional[EarlyStart] = None) -> int:
         error_msg = f"desktop app fatal error: {e}\n{traceback.format_exc()}"
         print(error_msg, flush=True)
         debug_log(error_msg, "desktop")
+        # The message below can stay open for a long time: nothing may go on listening behind it.
+        early.let_go()
+        from jarvis import head_start
+        head_start.let_go()
 
         # Try to show an error dialog if possible
         try:
