@@ -5,7 +5,8 @@ import time
 
 from ..debug import debug_log
 from ..listening.spoken_answers import Reading, read
-from ..tools.confirmation import ORIGIN_VOICE, SafetyTier, VoiceResponseStatus, get_confirmation_store, match_voice_response
+from ..tools import confirmation
+from ..tools.confirmation import ORIGIN_VOICE, SafetyTier, VoiceResponseStatus, match_voice_response
 from ..utils.redact import redact
 from . import session
 
@@ -16,17 +17,17 @@ def playback(text, private_sources):
         return None
     service = session.get_service()
     loop = service.loop if service else None
-    question = get_confirmation_store().autopilot_question() if loop else None
+    question = confirmation.get_confirmation_store().autopilot_question() if loop else None
     pending = loop.asking(question) if question else None
     if not pending or not pending.question or pending.question != redact(text):
         return None
 
     def finished(played=True, begun=False):
-        if loop.asking(question) is pending and get_confirmation_store().autopilot_question() is question:
+        if loop.asking(question) is pending and confirmation.get_confirmation_store().autopilot_question() is question:
             if begun and not played:
                 # Part of a question is no question. With no sound at all it stays, in writing.
                 debug_log("the question was cut off by the speaker; withdrawn", "autopilot")
-                get_confirmation_store().discard_pending(question.request.id)
+                confirmation.get_confirmation_store().discard_pending(question.request.id)
                 service._phase(pending.session, "listening", "The speaker stopped while I was asking. Please ask again.")
                 return
             if not played:
@@ -43,7 +44,7 @@ def answer(listener, live, query, onset, end, echo_possible, speaker_accepted):
     loop = service.loop if service else None
     if not loop or live is not None and (live.is_set() or live.session.loop is not loop):
         return False
-    store = get_confirmation_store()
+    store = confirmation.get_confirmation_store()
     question = store.autopilot_question()
     if not question and not loop.expired_question and not loop.waiting_for_answer:
         return False

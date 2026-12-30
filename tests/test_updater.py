@@ -806,7 +806,7 @@ def _prepare_windows_update(tmp_path, monkeypatch, folder="Program Files", setup
                side_effect=lambda args, **kwargs: launches.append((args, kwargs)) or MagicMock()):
         assert updater.install_update_windows(zip_path) is True
     (args, kwargs), = launches
-    return home, Path(kwargs["cwd"]) / args[-1], args, kwargs
+    return home, Path(kwargs["cwd"]) / args[-1].replace("\\", "/"), args, kwargs
 
 
 def _run_windows_update(script, args, kwargs, pid=999999999, **swaps):

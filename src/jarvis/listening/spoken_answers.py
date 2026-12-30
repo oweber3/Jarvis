@@ -10,8 +10,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..debug import debug_log
+from ..tools import confirmation
 from ..tools.confirmation import (
-    ORIGIN_VOICE, VoiceResponseStatus, contains_words, get_confirmation_store, match_voice_response, phrase_words,
+    ORIGIN_VOICE, VoiceResponseStatus, contains_words, match_voice_response, phrase_words,
     subject,
 )
 
@@ -64,7 +65,7 @@ def _said_since(listener: Any, over: float, onset: float, words: tuple) -> bool:
 def answer(listener: Any, text: str, onset: float, end: float, *, near: bool, speaker_accepted: bool) -> bool:
     """Take a clear yes or no to an ordinary question, for as long as it is open. ``near`` means that the user spoke
     to Jarvis (its name or the follow-up window). Returns whether the words were an answer."""
-    store = get_confirmation_store()
+    store = confirmation.get_confirmation_store()
     question = store.get_pending()
     if question is None or not question.asked or question.request.tool_name == "autopilotAction":
         return False
@@ -96,5 +97,5 @@ def answer(listener: Any, text: str, onset: float, end: float, *, near: bool, sp
 
 def ask_again(listener: Any, question: Any) -> None:
     """Keep the question open. These words hold no yes or no, so their sound cannot answer it."""
-    get_confirmation_store().extend(question)
+    confirmation.get_confirmation_store().extend(question)
     listener._deliver_confirmed_result(ASK_AGAIN, None)
