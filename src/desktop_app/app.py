@@ -4431,7 +4431,7 @@ def main() -> int:
                 if _vram_mb is not None:
                     _chat_model = getattr(_provider_cfg, "llm_chat_model", "") if _provider_cfg else ""
                     if not _chat_model:
-                        _chat_model = getattr(cfg, "ollama_chat_model", "gemma4:e2b")
+                        _chat_model = getattr(_provider_cfg, "ollama_chat_model", "gemma4:e2b")
                     _warn = format_vram_warning(_vram_mb, _chat_model)
                     if _warn:
                         print(f"  {_warn}", flush=True)

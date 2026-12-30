@@ -2223,3 +2223,69 @@ class TestStartupWizardProviderSwitch:
         assert "wizard" in events
         assert "start_daemon" in events
         assert "unsupported_check" not in events
+
+
+class TestStartupVramCheck:
+    """The startup VRAM fallback must read ollama_chat_model from _provider_cfg, not an undefined cfg."""
+
+    def test_vram_check_uses_provider_cfg_ollama_chat_model_fallback(self, qapp, monkeypatch):
+        import desktop_app.app as app_mod
+        import desktop_app.setup_wizard as wiz
+        import desktop_app.splash_screen as splash_mod
+        import desktop_app.updater as updater
+        import jarvis.config as config_mod
+        import jarvis.utils.vram as vram_mod
+
+        seen = []
+
+        class FakeSplash:
+            def show(self): pass
+            def hide(self): pass
+            def isVisible(self): return True
+            def set_status(self, _text): pass
+            def close_splash(self): pass
+
+        class FakeTray:
+            def __init__(self, ollama_runtime_ownership=None):
+                self.log_viewer = SimpleNamespace(append_desktop_startup=lambda _lines: None)
+
+            def start_daemon(self): pass
+            def show_launch_windows(self): pass
+            def run(self): return 0
+
+        monkeypatch.setattr(app_mod.sys, "argv", ["jarvis"])
+        monkeypatch.setattr(app_mod, "acquire_single_instance_lock", lambda: True)
+        monkeypatch.setattr(app_mod, "check_previous_crash", lambda: None)
+        monkeypatch.setattr(app_mod, "setup_crash_logging", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_started", lambda: None)
+        monkeypatch.setattr(app_mod, "mark_session_clean_exit", lambda: None)
+        monkeypatch.setattr(app_mod, "apply_application_theme", lambda _app: None)
+        monkeypatch.setattr(app_mod, "confirm_launch_location", lambda: True)
+        monkeypatch.setattr(updater, "reconcile_pending_update", lambda: None)
+        monkeypatch.setattr(splash_mod, "SplashScreen", FakeSplash)
+        monkeypatch.setattr(wiz, "should_show_setup_wizard", lambda: False)
+        monkeypatch.setattr(wiz, "check_ollama_server", lambda: (True, "0.5.0"))
+        monkeypatch.setattr(wiz, "get_required_models", lambda: ["qwen3.5:27b"])
+        monkeypatch.setattr(wiz, "check_installed_models", lambda _p=None: ["qwen3.5:27b"])
+        monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
+        monkeypatch.setattr(
+            config_mod,
+            "load_settings",
+            lambda: SimpleNamespace(
+                llm_provider="ollama",
+                embedding_provider="",
+                llm_chat_model="",
+                ollama_chat_model="qwen3.5:27b",
+            ),
+        )
+        monkeypatch.setattr(vram_mod, "detect_total_vram_mb", lambda: 4096)
+        monkeypatch.setattr(
+            vram_mod,
+            "format_vram_warning",
+            lambda mb, model: seen.append((mb, model)) or "Low VRAM",
+        )
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: False)
+        monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
+
+        assert app_mod.main() == 0
+        assert seen == [(4096, "qwen3.5:27b")]
