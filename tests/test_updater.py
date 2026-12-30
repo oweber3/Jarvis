@@ -903,6 +903,69 @@ class TestInstallUpdateWindows:
         assert launch_idx != -1, "start line for upgraded exe missing"
         assert launch_idx > installer_idx, "launch must follow install"
 
+    @pytest.mark.unit
+    def test_batch_wait_loop_sleeps_without_input_redirection_error(self, tmp_path):
+        """Under CREATE_NO_WINDOW, timeout.exe exits immediately and busy-spins."""
+        if sys.platform != "win32":
+            pytest.skip("Windows cmd.exe behaviour test")
+        import re
+        import subprocess
+        import time
+        import zipfile
+        from unittest.mock import patch, MagicMock
+        from desktop_app.updater import install_update_windows
+
+        zip_path = tmp_path / "update.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("Jarvis.exe", b"mock executable content")
+        mock_app_path = tmp_path / "Jarvis.exe"
+        mock_app_path.write_bytes(b"old executable")
+
+        captured = []
+
+        def capture_popen(args, **kwargs):
+            if args[0] == "cmd" and args[1] == "/c":
+                captured.append(Path(args[2]).read_text())
+            return MagicMock()
+
+        with patch("desktop_app.updater.get_app_path", return_value=mock_app_path), \
+             patch("desktop_app.updater.subprocess.Popen", side_effect=capture_popen):
+            assert install_update_windows(zip_path) is True
+
+        batch = captured[0]
+        assert "timeout /t" not in batch.lower()
+        match = re.search(r"(:wait_loop\r?\n.*?\r?\n\))", batch, re.DOTALL)
+        assert match, f"wait loop not found in:\n{batch}"
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
+        try:
+            loop_block = match.group(1).replace(str(os.getpid()), str(child.pid))
+            loop_block = loop_block.replace(
+                "tasklist /fi",
+                "set /a COUNT+=1 >nul\ntasklist /fi",
+                1,
+            )
+            script = tmp_path / "wait_test.bat"
+            script.write_text(f"@echo off\nset COUNT=0\n{loop_block}\necho count=%COUNT%\n")
+            start = time.monotonic()
+            res = subprocess.run(
+                ["cmd", "/c", str(script)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            elapsed = time.monotonic() - start
+        finally:
+            child.wait(timeout=5)
+
+        assert res.returncode == 0
+        assert "Input redirection is not supported" not in res.stderr
+        assert elapsed >= 1.2
+        count_match = re.search(r"count=(\d+)", res.stdout)
+        assert count_match, res.stdout
+        assert int(count_match.group(1)) <= 4, f"loop spun too fast: {res.stdout!r}, stderr={res.stderr!r}"
+
 
 class TestInstallUpdateMacos:
     """Tests for macOS update installation."""
