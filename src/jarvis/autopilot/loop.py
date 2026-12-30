@@ -69,6 +69,7 @@ class _Pending:
     problem: Optional[Exception] = None
     done: Optional[str] = None
     running: bool = False
+    question_logged: bool = False
     missing: int = 0             # looks in a row at which its question was gone
 
 
@@ -78,6 +79,7 @@ class _ActionStop:
     cancel: Any
     loop: "ControlLoop"
     looked: float
+    trace: Any = None
 
     def is_set(self) -> bool:
         # Windows can take time to answer. Check takeover and cancellation after the lookup too.
@@ -218,6 +220,8 @@ class ControlLoop:
                 raise CannotAct("I stopped while you were using the mouse or keyboard. Ask me to carry on.")
             if not paused:
                 paused = True
+                if session.task:
+                    session.task.trace.event("pause", reason="mouse or keyboard input")
                 debug_log("paused: the user is using the mouse or keyboard", "autopilot")
                 self._service._phase(session, "paused")
             check()
@@ -271,6 +275,7 @@ class ControlLoop:
             self._spawn(session, task, work)
             return ON_IT if task.typed else ""
         self._rest(session, work)
+        task.trace.result(work, words)
         return words
 
     def go_on(self, session: Any, task: Any) -> None:
@@ -298,14 +303,18 @@ class ControlLoop:
         except RequestCancelled:
             return
         except (CannotLook, CannotAct, BrainError) as exc:
+            task.trace.exception(exc)
             words = str(exc)
         except Exception as exc:  # noqa: BLE001 - the request ends, the session does not
+            task.trace.exception(exc)
             debug_log(f"control stopped ({type(exc).__name__})", "autopilot")
             words = LOST
         if self._service._is_current(session, task):
             self._rest(session, work)
             if not signal.is_set():
                 task.progress.stop()
+                task.trace.result(work, words)
+                task.trace.event("reply", say=words)
                 self._service._deliver_text(words)
 
     def _rest(self, session: Any, work: _Work) -> None:
@@ -333,14 +342,14 @@ class ControlLoop:
             if first and first[0] > self._user_at:
                 looked, seen = first
             else:
-                seen = self._observer.look(capture=work.capture, read_text=not sees, cancel=signal)
+                seen = task.trace.look(self._observer, capture=work.capture, read_text=not sees, cancel=signal)
             check()
             self._service._phase(session, "thinking")
             task.steps += 1
             session.active_at = looked
             if task.voice:
                 task.voice.steps = task.steps
-            step = self._planner.act(brain, task.request(), seen, language=task.language,
+            step = task.trace.decide(self._planner.act, brain, task.request(), seen, language=task.language,
                                      history=tuple(work.history[-HISTORY:]),
                                      can_look=self._observer.captures_allowed, cancel=signal)
             check()
@@ -369,10 +378,12 @@ class ControlLoop:
             step = replace(step, actions=tuple(actions), last=step.last and len(actions) == len(step.actions))
         before = self._observer.glance(picture=True, cancel=signal)
         if before is None or before.hwnd != seen.hwnd or before.rect != seen.rect:
+            task.trace.event("outcome", outcome="changed", reason="window changed")
             work.history.append("the window changed before anything was done")
             return self._stuck(work)
         if any(a.target and a.target.id.startswith("e") and a.target.state
                and before.state_of(a.target) != a.target.state for a in step.actions):
+            task.trace.event("outcome", outcome="changed", reason="target changed state")
             work.history.append("a target changed state before anything was done")
             return self._stuck(work)
         complete = True
@@ -396,6 +407,7 @@ class ControlLoop:
                 next_focus = hands.focused()
                 previous = step.actions[index - 1]
                 if not _same_focus(focus, next_focus, previous) or not _expected_change(current, next_view, previous):
+                    task.trace.event("outcome", outcome="changed", reason="screen or focus changed")
                     work.history.append("the screen or focus changed, so the batch ended")
                     complete = False
                     break
@@ -406,11 +418,14 @@ class ControlLoop:
                 return None  # look again with their change in it
             check()
             try:
+                task.trace.action(act)
                 outcome = self._do(session, task, work, act, seen, looked, current, batch_hits)
             except ActionOutcomeUnknown:
+                task.trace.unknown()
                 debug_log("action outcome unknown, ending the request", "autopilot")
                 return OUTCOME_UNKNOWN_REPLY
             except Changed:
+                task.trace.event("outcome", outcome="changed")
                 if self._user_at >= looked:
                     work.history.append("the user took over during the action, check what happened before continuing")
                     return None
@@ -419,6 +434,7 @@ class ControlLoop:
                 complete = False
                 break
             except CannotAct as exc:
+                task.trace.event("outcome", outcome="refused", reason=str(exc))
                 work.refused += 1
                 if work.refused >= MAX_REFUSED:
                     return str(exc)
@@ -432,6 +448,7 @@ class ControlLoop:
         check()
         self._service._phase(session, "looking")
         changed, after = self._settle(before, signal, check, step.actions[-1].kind)
+        task.trace.event("screen", outcome="changed" if changed else "nothing changed")
         if changed:
             work.idle = 0
             if step.last and complete and self._user_at < looked:
@@ -481,6 +498,7 @@ class ControlLoop:
         """Take one action through central safety. Returns what came of it, or the question to ask with
         ``work.asked`` set. Raises ``Changed`` and ``CannotAct``."""
         if act.kind == WAIT:
+            task.trace.event("outcome", outcome="done", method="waited")
             return "waited"  # the normal settle loop watches for readiness
         self._service._phase(session, "acting")
         signal, check = self._checker(session, task)
@@ -545,15 +563,18 @@ class ControlLoop:
                 for point, hit in ((act.point, judgement.hit), (act.end, judgement.destination)):
                     if point in pending.batch_hits and pending.batch_hits[point] != hit:
                         raise Changed()
+            pending.task.trace.safety(judgement)
             if pending.task.partial and judgement.tier != SAFE:
                 debug_log("waiting for the full instruction before asking", "autopilot")
-                judgement = Judgement(DENY, reason="Waiting for the full instruction.")
+                judgement = Judgement(DENY, reason="Waiting for the full instruction.", rule="partial")
+                pending.task.trace.safety(judgement)
             if judgement.tier in (CONFIRM, DIALOG):
                 pending.focus = self._executor.hands.focused()
         except (Changed, CannotAct) as exc:
             pending.problem = exc
             return Judgement(DENY, reason="I could not verify the target.")
         except Exception as exc:
+            pending.task.trace.exception(exc)
             debug_log(f"control not identified ({type(exc).__name__})", "autopilot")
             return Judgement(DENY, reason="I could not verify the target.")
         with self._lock:
@@ -578,6 +599,7 @@ class ControlLoop:
         cfg = self._service.cfg
         request = evaluate_safety(tool, args, cfg, language=task.language)
         target = _catalogue_entry(act.text, cfg) if act.kind == APP else act.text
+        task.trace.launch(request)
         return request, (request.tier.value, request.action, request.target, request.consequence, target)
 
     def _launch_judgement(self, act: Act, task: Any) -> Judgement:
@@ -588,7 +610,7 @@ class ControlLoop:
             tier = CONFIRM
         return Judgement(tier, f'open "{act.text}"',
                          request.reason or "", proposed=act,
-                         destination=identity)
+                         destination=identity, rule="unnamed_launch" if tier != request.tier.value else request.tool_name)
 
     def _launch(self, pending: _Pending, stop: _ActionStop) -> str:
         from ..reply.cancellation import cancel_scope
@@ -645,7 +667,7 @@ class ControlLoop:
             pending.running = True
         session, task, act = pending.session, pending.task, pending.act
         signal, check = self._checker(session, task)
-        stop = _ActionStop(signal, self, pending.looked)
+        stop = _ActionStop(signal, self, pending.looked, task.trace)
         if pending.problem is None:
             try:
                 self._wait_for_the_user(session, check)
@@ -669,10 +691,13 @@ class ControlLoop:
                 except Exception as exc:
                     # A failed acknowledgement (including partial SendInput) cannot prove no effect.
                     raise ActionOutcomeUnknown() from exc
+                task.trace.event("outcome", outcome="done", method=pending.done)
                 # A revision may cancel the tool return even after Windows accepted the action.
                 if task.partial:
                     task.voice.done.append(_spoken_action(act))
-            except ActionOutcomeUnknown:
+            except ActionOutcomeUnknown as exc:
+                task.trace.exception(exc.__cause__ or exc)
+                task.trace.unknown()
                 if task.partial:
                     task.voice.uncertain = task.voice.failed = True
                 # Windows might still act. Never send this back to the planner as a failed attempt.
@@ -685,6 +710,7 @@ class ControlLoop:
                     debug_log("approved action outcome unknown, ending the request", "autopilot")
                 raise
             except (Changed, CannotAct) as exc:
+                task.trace.event("safety", stage="recheck", tier=DENY, rule="verification", reason=type(exc).__name__)
                 pending.problem = exc
             except RequestCancelled:
                 check()  # session or request cancelled: leave at once
@@ -692,12 +718,14 @@ class ControlLoop:
                     raise
                 pending.problem = Changed()  # user takeover or watcher loss: discard the batch
             except Exception as exc:  # noqa: BLE001 - Windows refused it
+                task.trace.exception(exc)
                 debug_log(f"action failed ({type(exc).__name__})", "autopilot")
                 pending.problem = CannotAct("Windows did not let me do that.")
         with self._lock:
             work = self._work.get(id(task))
         goes_on = work is not None and work.asked == token
         if goes_on:
+            task.trace.approved(pending)
             self._forget(pending)
             work.asked = None
             work.history.append(f"{told(act)}: " + (pending.done or "not done, the screen had changed"))
@@ -729,6 +757,7 @@ class ControlLoop:
             return
         pending.missing += 1  # one look may fall between a yes and the action it allows
         if pending.missing > 1 and not pending.running:
+            pending.task.trace.finish("not approved")
             debug_log("question not approved; the request ends", "autopilot")
             work.asked = None
             self._forget(pending)

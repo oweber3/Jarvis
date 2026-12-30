@@ -65,6 +65,7 @@ class VisibleControls:
     complete: bool = True              # the whole tree was read, so ``protected`` misses none
     text_rects: Tuple[Rect, ...] = ()  # in the same order as texts
     dialogs: tuple[tuple[str, Rect], ...] = ()  # nested windows, for local change detection only
+    title: str = field(default="", repr=False, compare=False)  # root caption for local diagnostics only
 
 
 def _clip(value: object, limit: int) -> str:
@@ -114,7 +115,7 @@ def flatten(root: Node, window: Rect) -> VisibleControls:
     names = {control.name for control in controls}
     labels = tuple(text for text in texts if text not in names)
     return VisibleControls(tuple(controls), labels, tuple(protected), complete, tuple(texts[t] for t in labels),
-                           tuple(dialogs))
+                           tuple(dialogs), _clip(root.name, 512))
 
 
 def _get(element, prop: str, default=None):

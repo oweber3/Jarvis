@@ -23,10 +23,11 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QInputDialog, QFrame, QPlainTextEdit,
     QStyle, QStyledItemDelegate, QStyleOptionViewItem,
 )
-from PyQt6.QtCore import Qt, QSize, QTimer, QEvent, pyqtSignal, QRect, QRectF
-from PyQt6.QtGui import QPainter, QColor, QPen, QShortcut, QKeySequence
+from PyQt6.QtCore import QUrl, Qt, QSize, QTimer, QEvent, pyqtSignal, QRect, QRectF
+from PyQt6.QtGui import QDesktopServices, QPainter, QColor, QPen, QShortcut, QKeySequence
 
 from jarvis import api_connection, credentials
+from jarvis.autopilot import diagnostics
 from jarvis.config import (
     LIVE_ASSISTANT_KEYS, ORB_COLOURS, get_default_config,
     _config_path as default_config_path, _load_json, read_migrated_config, update_config_values,
@@ -874,6 +875,10 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("autopilot_max_steps", "Steps per Request",
       "How many times Jarvis looks and decides for one request before it stops and asks.",
       "computer", "int", min_val=1, max_val=200, advanced=True, shown_when=autopilot)
+    f("autopilot_diagnostics", "Keep Autopilot Logs",
+      "Keeps requests (including unfinished speech), window titles, control names, decisions, approvals and replies "
+      "on this PC only. Logs may contain personal details. When logging starts, Jarvis deletes logs older than "
+      "14 days and keeps up to 50 MB, newest first. Changing this ends the session.", "computer", "bool")
     heading("Gesture control")
     gestures = _on("gesture_snap_enabled")
     f("gesture_snap_enabled", "Allow Gesture Control",
@@ -1286,7 +1291,7 @@ _SUMMARIES = {
 def _summary(fm):
     if fm.key in _SUMMARIES:
         return _SUMMARIES[fm.key]
-    if fm.key in ("api_enabled", "codex_enabled", "claude_enabled"):
+    if fm.key in ("api_enabled", "codex_enabled", "claude_enabled", "autopilot_diagnostics"):
         return fm.description
     if len(fm.description) < 106:
         return fm.description
@@ -1623,8 +1628,41 @@ class SettingsWindow(QDialog):
             from .autopilot_status import AutopilotStatus
             self.autopilot_status = AutopilotStatus(widget)
             grid.addWidget(self.autopilot_status, 6, 0, 1, 2)
+        if fm.key == "autopilot_diagnostics":
+            box = QWidget()
+            actions = QHBoxLayout(box)
+            actions.setSpacing(8)
+            actions.setContentsMargins(0, 6, 0, 0)
+            for label, role, delete in (("Open folder", "secondary", False), ("Delete logs", "danger", True)):
+                button = QPushButton(label)
+                button.setAccessibleName(label + " for Autopilot")
+                set_role(button, role)
+                button.clicked.connect(partial(self._autopilot_logs, delete))
+                actions.addWidget(button)
+                self._special[label] = ("computer", button)
+            actions.addStretch()
+            grid.addWidget(box, 6, 0, 1, 2)
         outer.addWidget(inner)
         return row
+
+    def _autopilot_logs(self, delete):
+        try:
+            directory = diagnostics.folder(self._merged["db_path"])
+            if delete:
+                if QMessageBox.question(
+                    self, "Delete Autopilot logs?", "Delete all saved Autopilot logs on this PC? This cannot be undone.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                diagnostics.prune(directory, delete_all=True)
+            else:
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+                    raise OSError
+            self._error("autopilot_diagnostics", "")
+        except (OSError, TypeError, ValueError):
+            self._error("autopilot_diagnostics", "Some logs could not be deleted. End Autopilot and try again."
+                        if delete else "Could not open the Autopilot logs folder.")
 
     def _add_privacy_actions(self, layout: QVBoxLayout, key: str) -> None:
         from desktop_app import activity_menu, documents_menu
@@ -1713,7 +1751,7 @@ class SettingsWindow(QDialog):
 
         if fm.field_type == "bool":
             w = Switch()
-            w.setChecked(current is True)
+            w.setChecked(diagnostics.enabled(current) if fm.key == "autopilot_diagnostics" else current is True)
             w.setToolTip(fm.description)
             return w
 
@@ -2666,7 +2704,7 @@ class SettingsWindow(QDialog):
             return
 
         if fm.field_type == "bool":
-            w.setChecked(value is True)
+            w.setChecked(diagnostics.enabled(value) if fm.key == "autopilot_diagnostics" else value is True)
 
         elif fm.field_type == "int" and fm.nullable:
             has_val = value is not None

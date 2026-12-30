@@ -15,11 +15,12 @@ from typing import Any, Callable, List, Optional, Tuple
 from ..debug import debug_log
 from ..llm.errors import RequestCancelled
 from ..reply.cancellation import Progress
-from . import brains
+from . import brains, diagnostics
 from .brains import BrainError
 from .observer import CannotLook, Glance, Observation
 from .planner import Mark, Step
 from .protocol import LEVEL_CONTROL, LEVEL_GUIDE
+from .trace import Trace
 
 # What a step says can quote the screen, so its turn is private under this name: withheld from the console log, never in
 # the diary and never shared with a cloud model (``memory.activity_log``).
@@ -81,6 +82,7 @@ class _Task:
     voice: Any = None
     partial: bool = False
     progress: Progress = field(default_factory=Progress)
+    trace: Trace = field(default_factory=Trace)
 
     def request(self):
         request = self.instruction
@@ -117,6 +119,7 @@ class _Session:
     trouble: str = ""                       # the failure last said to live speech, until something works
     generation: int = 0
     utterances: int = 0
+    log: Any = None
 
 
 def _reply_mode() -> str:
@@ -345,6 +348,7 @@ class AutopilotService:
                 if (why is None and opening.shown and not opening.over and _presenter is presenter
                         and not self._closed and cfg is self._cfg):
                     session = self._session = _Session(opening.number, self._clock(), mode, opening.level, brain, loop=loop)
+                    session.log = diagnostics.start(cfg, session)
                     self.capture = CaptureOwner(session.number, session.level)
             if session is None:
                 if loop is not None:
@@ -396,6 +400,10 @@ class AutopilotService:
                     session.task.progress.stop()
                 if session.speech is not None:
                     session.speech.progress.stop()
+                if session.log:
+                    session.log.send(0, "level", level=level)
+                if session.task:
+                    session.task.trace.finish("level changed")
                 session.generation += 1
                 session.speech = None
                 session.detail = ""
@@ -449,6 +457,12 @@ class AutopilotService:
             session.loop.close()  # lets go of every key and button first
         with self._present_lock:
             self._send({"type": "close", "session": session.number})
+        if session.task:
+            session.task.trace.finish(reason)
+        if session.speech:
+            session.speech.trace.finish(reason)
+        if session.log:
+            session.log.close(reason)
         if session.brain is not None:
             session.brain.close()
         debug_log(f"session {session.number} ended ({reason})", "autopilot")
@@ -526,6 +540,7 @@ class AutopilotService:
         """The user is saying something new: drop the step being worked out."""
         with self._lock:
             if self._session is not None and self._session.task is not None:
+                self._session.task.trace.finish("interrupted")
                 self._session.task.cancel.set()
                 self._session.task.progress.stop()
 
@@ -557,6 +572,9 @@ class AutopilotService:
                     before.progress.stop()
             task = _Task(text, (language or "en").split("-")[0], typed=typed, reply_cancel=cancel,
                          own_words=own_words, voice=voice, partial=partial)
+            task.trace = voice.trace if voice is not None else Trace(session.log)
+            if voice is None:
+                task.trace.request(text, typed=typed, control=session.loop is not None)
             if voice is not None:
                 task.steps = voice.steps
                 task.history = voice.history
@@ -572,6 +590,10 @@ class AutopilotService:
             self._phase(session, "listening")
             self._require(session, task)
             task.progress.stop()
+            if not partial:
+                task.trace.finish(words)
+                if voice is None:
+                    task.trace.event("reply", say=words)
             return words
 
         try:
@@ -580,6 +602,8 @@ class AutopilotService:
                 if words is not None:
                     if words and not partial:
                         task.progress.stop()
+                        if voice is None:
+                            task.trace.event("reply", say=words)
                     return words
                 step, seen = Step("other"), None
             else:
@@ -588,6 +612,7 @@ class AutopilotService:
                 self._phase(session, "listening")
                 return ""
             if step is not None and step.kind == "other":
+                task.trace.finish("side question")
                 # A question on the side. The step on screen stays, and guiding carries on from it.
                 with self._lock:
                     if self._is_current(session, task):
@@ -606,19 +631,30 @@ class AutopilotService:
                 voice.shown = text, step.say
             else:
                 task.progress.stop()
+                if voice is None:
+                    task.trace.event("reply", say=step.say)
+                if not task.following:
+                    task.trace.finish(step.kind)
             return step.say
         except (CannotLook, BrainError) as exc:
+            task.trace.exception(exc)
             if voice is not None:
                 voice.failed = True
             return without_step(str(exc))
         except RequestCancelled:
+            if not partial:
+                task.trace.finish("cancelled")
             self._phase(session, "listening")
             raise
         except Exception as exc:  # noqa: BLE001 - the model did not answer
+            task.trace.exception(exc)
             debug_log(f"no step ({type(exc).__name__})", "autopilot")
             if voice is not None:
                 voice.failed = True
             return without_step(NO_MODEL)
+        finally:
+            if before and before.trace is not task.trace and session.task is task:
+                before.trace.finish("superseded")
 
     def _require(self, session: _Session, task: Optional[_Task] = None) -> None:
         """Go on only while the session (and the request) is current and Windows is unlocked."""
@@ -645,14 +681,14 @@ class AutopilotService:
                 return Step("say", STEP_LIMIT), None
             self._phase(session, "looking")
             first = task.voice.first_look() if task.voice and not capture else None
-            observation = first[1] if first else self._observer.look(capture=capture, cancel=signal)
+            observation = first[1] if first else task.trace.look(self._observer, capture=capture, cancel=signal)
             check()
             self._phase(session, "thinking")
             task.steps += 1
             if task.voice:
                 task.voice.steps = task.steps
-            step = self._planner.plan(session.brain, task.request(), observation, language=task.language,
-                                      history=tuple(task.history[-HISTORY_STEPS:]), changed=changed, cancel=signal)
+            step = task.trace.decide(self._planner.plan, session.brain, task.request(), observation,
+                                     language=task.language, history=tuple(task.history[-HISTORY_STEPS:]), changed=changed, cancel=signal)
             check()
             if step is None or step.kind != "look" or observation.captured or not self._observer.captures_allowed:
                 break
@@ -705,6 +741,8 @@ class AutopilotService:
             debug_log("the same failure again; shown, not said", "autopilot")
             self._phase(session, session.phase, text)
         else:
+            if text:
+                voice.trace.event("reply", say=text)
             self._deliver_text(text)
 
     def _deliver_text(self, text: str) -> None:
@@ -754,8 +792,10 @@ class AutopilotService:
                 if task is not None and self._is_current(session, task):
                     text = slow[session.phase] + "."
                     if self._progress is not None:
+                        task.trace.event("progress", say=text)
                         self._progress(text, task.progress)
                     elif task.progress.claim():
+                        task.trace.event("reply", say=text)
                         self._deliver_text(text)
         if loop is not None:
             loop.tick(session)
@@ -790,6 +830,7 @@ class AutopilotService:
         except RequestCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - the model did not answer
+            task.trace.exception(exc)
             debug_log(f"no next step ({type(exc).__name__})", "autopilot")
             step = None
         if step is None or step.kind in ("other", "look"):
@@ -803,12 +844,15 @@ class AutopilotService:
             return
         self._apply(session, task, step, seen)
         task.progress.stop()
+        task.trace.event("reply", say=step.say)
+        if not task.following:
+            task.trace.finish(step.kind)
         self._deliver_text(step.say)
 
 
 # Settings a running session was started with.
-_SESSION_KEYS = ("autopilot_brain", "autopilot_local_model", "autopilot_codex_model", "autopilot_codex_effort",
-                 "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort",
+_SESSION_KEYS = ("autopilot_diagnostics", "autopilot_brain", "autopilot_local_model", "autopilot_codex_model",
+                 "autopilot_codex_effort", "autopilot_codex_fast", "autopilot_claude_model", "autopilot_claude_effort",
                  "autopilot_share_with_cloud", "autopilot_input_enabled", "codex_enabled", "claude_enabled",
                  "api_enabled", "api_base_url", "api_model", "api_reasoning_effort")
 

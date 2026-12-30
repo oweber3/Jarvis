@@ -11,6 +11,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 from ..debug import debug_log
 from ..utils.redact import redact, scrub_secrets
+from . import trace
 from .brains import first_object
 from .control import APP, CLICKS, MAX_NOTCHES, MAX_TEXT, SITE, WAIT, Act
 from .observer import Observation, Rect, Target
@@ -321,6 +322,7 @@ class Planner:
                 debug_log(f"step: kind={step.kind} marks={len(step.marks)} actions={len(step.actions)} "
                           f"more={step.more} last={step.last}", "autopilot")
                 return step
+            trace.unusable(answer, attempt)
             debug_log(f"unusable step from the model (attempt {attempt}, {len(answer)} chars)", "autopilot")
             if not answer or attempt == 2:
                 return None

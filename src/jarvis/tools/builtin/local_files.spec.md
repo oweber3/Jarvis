@@ -55,6 +55,7 @@ Classification goes through the central policy (`tools/confirmation.py`).
 
 ## Privacy and logging
 
+- The private Autopilot session folder beside the configured database is outside the model’s reach. Refuse reads and transfers of its contents, including transfers of a containing folder, to keep the records out of model input.
 - Searches use only local indexes and the local disk. Nothing is sent anywhere.
 - Debug logs record the operation, the backend, counts and exception types. They never contain names, paths, search words or file content.
 - Tool results are local data. In the cloud reply modes they pass through the shared redaction before reaching the model (`bridge/bridge.spec.md`).

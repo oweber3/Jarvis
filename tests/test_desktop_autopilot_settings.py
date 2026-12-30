@@ -37,6 +37,34 @@ def choose(window, key, value):
     combo.setCurrentIndex(combo.findData(value))
 
 
+def test_diagnostics_switch_and_confirmed_deletion(settings, tmp_path, monkeypatch):
+    switch = settings._widgets["autopilot_diagnostics"]
+    assert not switch.isChecked()
+    switch.click()
+    assert config.load_settings().autopilot_diagnostics is True
+    switch.click()
+    assert config.load_settings().autopilot_diagnostics is False
+    assert not sw.needs_restart("autopilot_diagnostics")
+    settings._merged["db_path"] = str(tmp_path / "custom.db")
+    opened = []
+    monkeypatch.setattr(sw.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    buttons = {button.text(): button for button in settings.findChildren(sw.QPushButton)}
+    buttons["Open folder"].click()
+    folder = tmp_path / "autopilot-logs"
+    assert opened == [folder.as_posix()]
+    ours = folder / "session-20261001T120000-abcdef123456.jsonl"
+    other = folder / "notes.jsonl"
+    ours.touch()
+    other.touch()
+    for reply in (sw.QMessageBox.StandardButton.No, sw.QMessageBox.StandardButton.Yes):
+        def confirm(*args):
+            assert args[-1] == sw.QMessageBox.StandardButton.No
+            return reply
+        monkeypatch.setattr(sw.QMessageBox, "question", confirm)
+        buttons["Delete logs"].click()
+        assert other.exists() and ours.exists() == (reply == sw.QMessageBox.StandardButton.No)
+
+
 def until(qapp, condition):
     end = time.monotonic() + 3
     while time.monotonic() < end:

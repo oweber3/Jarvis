@@ -181,6 +181,8 @@ The Inno Setup script also runs a `VerifyCudaInstall` hook after the CUDA downlo
 
 ### Action Confirmation Dialog
 
+The desktop updater and both forms of the daemon read the same build stamp through `jarvis.get_version()`. The development default for private Autopilot logs is independent of the update channel preference and voice debug. The desktop never imports these files into Logs, crash reports or issue reports. See [Autopilot](../jarvis/autopilot/autopilot.spec.md#local-session-logs).
+
 For `autopilotAction` alone the presenter reports the native dialog handle against its live request id. The handle only identifies activity on the confirmation window. It cannot approve the action. The target must still pass the normal checks after the dialog closes.
 
 The [selection editor](../jarvis/selection_edit/selection_edit.spec.md) uses the same presenter and expiry for a non-activating preview on the editor's display. Both fields are read-only plain text. The optional `preview` field on the open event carries base64-encoded JSON so untrusted text cannot introduce IPC markers or extra lines. Only for this preview, `shown` acknowledges the visible window and enables voice decisions, and `copy` and `retry` are separate decisions alongside the two boolean answers. None of these strings approves replacement.
