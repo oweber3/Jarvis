@@ -463,6 +463,16 @@ class AutopilotService:
         self._phase(session, "listening")
         debug_log(f"session {session.number} changed to {level}", "autopilot")
 
+    def hand_back(self) -> str:
+        """The user no longer wants Jarvis to act. Work in progress ends first. Returns what to say."""
+        try:
+            self.start(LEVEL_GUIDE)
+        except Exception as exc:  # noqa: BLE001 - Control never outlives this request
+            debug_log(f"could not return to Guide ({type(exc).__name__})", "autopilot")
+            self.stop("handed back")
+            return "I have stopped. Autopilot is off."
+        return "You have control. I will only guide you now."
+
     def stop(self, reason: str = "asked") -> bool:
         """End the session at once: nothing more is shown or said for it. Returns whether one was on or appearing."""
         with self._lock:

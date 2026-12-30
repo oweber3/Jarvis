@@ -918,10 +918,14 @@ class VoiceListener(threading.Thread):
         text_lower = text.strip().lower()
 
         if speaker_rejected:
-            from ..autopilot import session
-            if session.active() and self._is_bare_stop(extract_query_after_wake(
-                    text_lower, getattr(self.cfg, "wake_word", "jarvis"), list(getattr(self.cfg, "wake_aliases", [])))):
-                session.stop("stop phrase")
+            if (service := autopilot.get_service()) is not None and service.active:
+                from .rolling import hand_back
+                query = extract_query_after_wake(text_lower, getattr(self.cfg, "wake_word", "jarvis"),
+                                                 list(getattr(self.cfg, "wake_aliases", [])))
+                if self._is_bare_stop(query):
+                    service.stop("stop phrase")
+                else:
+                    hand_back(service, query, self._last_detected_language)
             debug_log("utterance ignored: not the owner's voice", "voice")
             print("  🔇 Heard another voice (ignored)", flush=True)
             self._wake_timestamp = None

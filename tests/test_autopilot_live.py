@@ -307,6 +307,54 @@ def test_a_stable_stop_ends_the_session_during_continuous_noise(microphone, rig)
     assert not rig.service.active
 
 
+@pytest.mark.parametrize("phrase", ["switch to guide", "just guide me", "Switch back to guide mode.",
+                                    "give me back control", "stop controlling my computer"])
+@pytest.mark.parametrize("fast,language", [(True, "en"), (False, "en"), (True, "cy")])
+def test_handing_control_back_needs_no_wake_word_and_stops_what_is_going_on(microphone, rig, phrase, fast, language):
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(2)
+        return act()
+
+    microphone.cfg.fast_commands_enabled = fast
+    rig.planner.steps = [slow]
+    rig.service.speech().submit("click save", "en", final=True)
+    assert started.wait(1)
+    feed(microphone, 22)
+    microphone._finalize_utterance()
+    microphone._transcribe_audio = lambda *_args, **_kwargs: (phrase, language, ())
+    microphone._transcribe_job(microphone._transcription_jobs_q.get(timeout=1))
+    microphone._transcription_jobs_q.task_done()
+    microphone._handle_transcription_result(microphone._transcription_results_q.get(timeout=1))
+    assert rig.service.level == "guide"
+    release.set()
+    time.sleep(.05)
+    assert not rig.hands.done and "guide" in rig.said[-1].lower()
+
+
+def test_handing_control_back_wins_over_an_open_question_and_steady_noise(microphone, rig):
+    rig.hands.at = hit(element("button", "Send"))
+    rig.planner.steps = [act(click("Send"))]
+    rig.service.instruct("Click Send")
+    assert get_confirmation_store().has_pending_voice()
+    reading(microphone, "just guide me")
+    feed(microphone, 60)
+    assert rig.service.level == "guide" and not get_confirmation_store().has_pending() and not rig.hands.done
+
+
+def test_a_strangers_voice_can_lower_but_never_raise_the_level(microphone, rig):
+    from jarvis.listening.speaker_verification import Verdict
+
+    microphone._speaker_verifier = SimpleNamespace(check=lambda _audio: Verdict.OTHER)
+    for phrase, level in (("switch to guide", "guide"), ("take control", "guide"), ("turn off autopilot", None)):
+        feed(microphone, 22)
+        microphone._finalize_utterance()
+        deliver(microphone, phrase)
+        assert rig.service.level == level
+
+
 def test_a_partial_answer_and_an_unheard_question_cannot_approve(microphone, rig):
     rig.hands.at = hit(element("button", "Send"))
     rig.screen.targets = (click("Send").target,)
