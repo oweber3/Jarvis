@@ -249,7 +249,7 @@ def timeline(directory):
                     event = "request" if row.get("final") else "partial"
                     row["text"] = words[number].popleft()
                 detail = " · ".join(str(row[k]) for k in (
-                    "level", "brain", "model", "text", "application", "title", "kind", "name", "key",
+                    "level", "brain", "model", "text", "application", "title", "kind", "operation", "name", "key",
                     "tier", "reason", "question", "outcome", "say", "failure", "exception") if row.get(k))
                 print(f"   {'🔹' if number else '🧭'} {row['elapsed_ms']:>6} ms  #{number} {event}  {detail[:300]}")
     except OSError:

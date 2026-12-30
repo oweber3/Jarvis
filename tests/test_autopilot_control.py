@@ -51,6 +51,9 @@ class Hands:
         self.alive = self.starts = True
         self.released = 0
 
+    def listed(self, hwnd, target, point, input_allowed):
+        return self.hit(*point)
+
     def hit(self, x, y):
         return self.at
 
@@ -68,6 +71,9 @@ class Hands:
 
     def window_class(self, hwnd):
         return self.classes
+
+    def windows(self, cfg, front, words):
+        return ()
 
     def own_processes(self):
         return {OWN_PID}
@@ -185,9 +191,9 @@ def test_a_click_is_judged_by_the_control_windows_reports(name, tier):
 def test_what_the_model_or_the_screen_calls_a_control_does_not_make_it_safe():
     pointed = Act("click", (35, 20))
     assert judge(pointed, element("text", "Next"), element("button", "Delete account")).tier != "SAFE"
-    assert judge(pointed, element("pane")).tier == "CONFIRM_VOICE", "it cannot be identified"
-    assert judge(click("", "button"), element("button", "")).tier == "CONFIRM_VOICE"
-    assert judge(click("", "edit"), element("edit", "")).tier == "CONFIRM_VOICE"
+    assert judge(pointed, element("pane")).tier == "SAFE"
+    assert judge(click("", "button"), element("button", "")).tier == "SAFE"
+    assert judge(click("", "edit"), element("edit", "")).tier == "SAFE"
 
 
 def test_a_general_yes_is_as_risky_as_what_the_window_offers():
@@ -220,20 +226,20 @@ def test_the_run_box_and_password_fields_are_refused():
     ((element("edit", "Address and search bar"),), dict(process="chrome.exe"), "SAFE"),
     ((element("document", "Text editor"),), {}, "SAFE"),
     ((element("edit", "Message", web=True), element("document", "Chat", web=True, ident="RootWebArea")),
-     dict(process="chrome.exe"), "CONFIRM_VOICE"),
+     dict(process="chrome.exe"), "SAFE"),
     ((element("document", "Message body", web=True), element("document", "Mail", web=True, ident="RootWebArea")),
-     dict(process="chrome.exe"), "CONFIRM_VOICE"),
-    ((element("edit", "Reply"),), dict(process="teams.exe"), "CONFIRM_VOICE")],
+     dict(process="chrome.exe"), "SAFE"),
+    ((element("edit", "Reply"),), dict(process="teams.exe"), "SAFE")],
     ids=["address bar", "text editor", "web chat", "web mail", "chat app"])
-def test_enter_is_asked_about_where_it_can_send_something(chain, window, tier):
+def test_enter_in_a_field_is_routine(chain, window, tier):
     assert judge(Act("key", text="enter"), *chain, **window).tier == tier
     assert judge(Act("type", text="hello"), *chain, **window).tier == "SAFE"
 
 
 @pytest.mark.parametrize("chord,tier", [("ctrl+s", "SAFE"), ("tab", "SAFE"), ("ctrl+t", "SAFE"),
                                         ("alt+f4", "CONFIRM_VOICE"), ("delete", "CONFIRM_VOICE"),
-                                        ("shift+delete", "CONFIRM_VOICE"), ("ctrl+enter", "CONFIRM_VOICE"),
-                                        ("win+l", "CONFIRM_VOICE")])
+                                        ("shift+delete", "CONFIRM_VOICE"), ("ctrl+enter", "SAFE"),
+                                        ("win+l", "SAFE")])
 def test_keys_that_only_move_or_edit_are_routine(chord, tier):
     assert judge(Act("key", text=chord), element("document", "Text")).tier == tier
 
@@ -273,7 +279,7 @@ def test_text_goes_only_into_a_field():
     page = element("document", "Mail", web=True, ident="RootWebArea")
     with pytest.raises(CannotAct):
         judge(Act("type", text="x"), page)
-    assert judge(Act("key", text="e"), page).tier == "CONFIRM_VOICE"
+    assert judge(Act("key", text="e"), page).tier == "SAFE"
 
 
 def test_line_breaks_and_tabs_are_never_typed_where_they_could_press_something():
@@ -296,12 +302,12 @@ def test_pressing_a_button_by_key_is_judged_like_clicking_it(chord):
     key = Act("key", text=chord)
     assert judge(key, element("button", "Send")).tier != "SAFE"
     assert judge(key, element("button", "OK"), texts=("Delete 12 files permanently?",)).tier != "SAFE"
-    assert judge(key, element("button", "")).tier != "SAFE"
+    assert judge(key, element("button", "")).tier == "SAFE"
     assert judge(key, element("button", "Bold")).tier == "SAFE"
 
 
-def test_enter_on_a_checkbox_is_asked_about_because_it_presses_the_default_button():
-    assert judge(Act("key", text="enter"), element("checkbox", "Remember me")).tier == "CONFIRM_VOICE"
+def test_enter_on_an_ordinary_checkbox_is_routine():
+    assert judge(Act("key", text="enter"), element("checkbox", "Remember me")).tier == "SAFE"
 
 
 def test_a_program_file_is_never_run_unasked():
@@ -317,12 +323,12 @@ def test_a_named_control_that_is_gone_is_looked_for_again():
     with pytest.raises(Changed):
         judge(click("Save"), element("pane"))
     read = Act("click", (35, 20), Target("t1", "text", "Save", (10, 10, 60, 30)))
-    assert judge(read, element("pane")).tier == "CONFIRM_VOICE", "words read off a picture identify nothing"
+    assert judge(read, element("pane")).tier == "SAFE"
 
 
-def test_a_field_whose_surroundings_are_unknown_is_no_address_bar():
+def test_an_incomplete_field_alone_does_not_need_approval():
     assert judge(Act("key", text="enter"), element("edit", "Message"), process="chrome.exe",
-                 complete=False).tier == "CONFIRM_VOICE"
+                 complete=False).tier == "SAFE"
 
 
 # -- doing it --------------------------------------------------------------------------------------------------
@@ -383,6 +389,7 @@ def test_text_can_still_be_set_without_real_input():
 
 def test_nothing_is_typed_when_the_click_moved_the_focus_somewhere_unexpected():
     hands = Hands(element("edit", "Name"))
+    hands.pattern = "unsupported"
     hands.focus = hit(element("edit", "", password=True))
     with pytest.raises(Changed):
         do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"))
@@ -391,6 +398,7 @@ def test_nothing_is_typed_when_the_click_moved_the_focus_somewhere_unexpected():
 
 def test_a_second_field_with_the_same_name_is_still_another_field():
     hands = Hands(element("edit", "Name", ident="first"))
+    hands.pattern = "unsupported"
     hands.focus = hit(element("edit", "Name", ident="second"))
     with pytest.raises(Changed):
         do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"))
@@ -405,6 +413,7 @@ def test_select_all_cannot_redirect_replacement_text_to_another_field(point):
         assert chord == "ctrl+a"
         hands.focus = hit(element("edit", "Recipient"))
 
+    hands.pattern = "unsupported"
     hands.press = redirect
     with pytest.raises(Changed):
         do(hands, Act("type", point, target("Name", "edit") if point else None, "Ada", clear=True))
@@ -696,6 +705,7 @@ class TestTransitions:
     def test_a_redirected_click_never_types_in_the_other_field(self, rig, surface):
         surface.controls_now = (Control("edit", "Reference", (10, 10, 60, 30)),)
         rig.hands.at = hit(element("edit", "Reference"))
+        rig.hands.pattern = "unsupported"
         rig.hands.focus = hit(element("edit", "Address"))
         rig.planner.steps = [act(Act("type", (35, 20), target("Reference", "edit"), "A5", clear=True)),
                              Step("say", "The field changed.")]
@@ -832,26 +842,21 @@ def test_what_cannot_be_undone_waits_for_a_yes_and_then_the_request_goes_on(rig)
     assert rig.hands.done == [("click", "Send")] and "It is sent." in rig.said
 
 
-def test_an_unidentified_target_is_marked_before_each_question(rig):
+def test_an_unidentified_point_is_routine_and_still_marked(rig):
     rig.hands.at = hit(element("pane"))
-    blind = act(Act("click", (35, 20)))
-    rig.planner.steps = [blind, blind, Step("done", "Finished.")]
-    assert "cannot identify" in rig.service.instruct("play the game")
-    assert rig.overlay.last("cursor")["x"] == 35
-    store = get_confirmation_store()
-    store.handle_voice_response("yes")
-    store.schedule(store.claim_approved(), cfg=rig.cfg)
+    rig.planner.steps = [act(Act("click", (35, 20))), Step("done", "Finished.")]
+    rig.service.instruct("play the game")
     wait(lambda: rig.said)
-    assert "cannot identify" in rig.said[-1] and store.has_pending_voice()
-    assert len(rig.hands.done) == 1
+    assert rig.overlay.last("cursor")["x"] == 35
+    assert not get_confirmation_store().has_pending() and rig.hands.done == [("mouse", "left", 1)]
 
 
 def test_one_yes_does_not_reach_another_window_of_the_application(rig):
-    rig.hands.at = hit(element("pane"))
+    rig.hands.at = hit(element("button", "Send"))
 
     def covered():
         rig.screen.hwnd = APP_WINDOW + 1
-        rig.hands.at = hit(element("pane"), hwnd=rig.screen.hwnd)
+        rig.hands.at = hit(element("button", "Send"), hwnd=rig.screen.hwnd)
         return blind
     blind = act(Act("click", (35, 20)))
     rig.planner.steps = [blind, covered, blind]  # a fresh look at the second window still needs its own yes
@@ -859,7 +864,7 @@ def test_one_yes_does_not_reach_another_window_of_the_application(rig):
     store = get_confirmation_store()
     store.handle_voice_response("yes")
     store.schedule(store.claim_approved(), cfg=rig.cfg)
-    wait(lambda: any("cannot identify" in words for words in rig.said))
+    wait(lambda: any("Send" in words for words in rig.said))
     assert len(rig.hands.done) == 1
 
 
@@ -1026,3 +1031,24 @@ def test_nothing_logged_names_the_screen_the_request_or_the_text(rig, monkeypatc
     assert logged
     for private in ("Contoso", "forty", "price", "Editor"):
         assert private not in text
+
+
+def test_ordinary_double_clicks_and_drags_are_routine_but_both_drag_ends_count():
+    assert judge(Act("double", (35, 20)), element("listitem", "Report")).tier == "SAFE"
+    action = Act("drag", (35, 20), end=(220, 210))
+    assert judge(action, element("listitem", "Report")).tier == "SAFE"
+    hands = Hands()
+    hands.hit = lambda x, y: hit(element("button", "Delete" if x > 100 else "Save"))
+    assert Executor(SimpleNamespace(), hands).judge(action, seen()).tier == "CONFIRM_VOICE"
+
+
+def test_value_and_scroll_patterns_take_priority_even_when_the_mouse_is_allowed():
+    hands = Hands(element("edit", "Name"))
+    do(hands, Act("type", (35, 20), target("Name", "edit"), "Ada"))
+    do(hands, Act("scroll", (35, 20), notches=3))
+    assert hands.done == [("fill_empty", "Name", "Ada"), ("scroll_down", "Name")]
+
+
+@pytest.mark.parametrize("name", ["Confirm", "Replace", "Replace all", "Sign out", "Program Files"])
+def test_an_ordinary_control_needs_an_identified_effect_before_asking(name):
+    assert judge(click(name), element("button", name)).tier == "SAFE"

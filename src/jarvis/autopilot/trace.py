@@ -35,6 +35,8 @@ def _action(act):
         data["name"] = diagnostics.host(act.text)
     elif act.kind == "app":
         data["name"] = act.text
+    elif act.kind == "window":
+        data.update(application=act.window.application, operation=act.text, title=act.window.title)
     if act.target and getattr(act.target, "id", "").startswith("e"):
         data.update(name=act.target.name, type=act.target.kind)
     return data
@@ -202,7 +204,7 @@ class Trace:
         if hit and hit.chain and not any(e.password for e in hit.chain):
             data.update(name=hit.chain[0].name, type=hit.chain[0].kind)
         rule = judged.rule or ("routine" if judged.tier == "SAFE" else "protected target")
-        reason = "The user did not name the launch target" if rule == "unnamed_launch" else rule.replace("_", " ")
+        reason = rule.replace("_", " ")
         self.event("safety", stage=stage, tier=judged.tier, rule=rule, reason=judged.reason or reason, **data)
 
     @_optional

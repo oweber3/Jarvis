@@ -33,6 +33,14 @@ class Element:
 
 
 @dataclass(frozen=True)
+class Listed:
+    hwnd: int
+    kind: str
+    name: str
+    rect: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
 class Hit:
     hwnd: int
     pid: int
@@ -40,6 +48,7 @@ class Hit:
     elevated: bool
     chain: tuple[Element, ...]
     complete: bool = True  # the chain reaches the window, so what is not in it is not there
+    listed: Listed | None = None  # only a UI Automation pattern can act on this evidence
 
     def find(self, kind, name) -> Element | None:
         return next((e for e in self.chain if e.kind == kind and e.name == name), None)
@@ -79,25 +88,63 @@ def _window(hwnd):
     return root, pid, process, elevation != 0
 
 
+def _listed_nodes(client, cache, target):
+    """Match a unique control in this window, without inspecting anything covering it."""
+    cache.TreeScope = client.m.TreeScope_Subtree
+    cache.TreeFilter = client.uia.ControlViewCondition
+    root = client.uia.ElementFromHandleBuildCache(target.hwnd, cache)
+    if uia._cached(root, 30020) != target.hwnd:
+        return []
+    found = []
+    stack = [(root, ())]
+    remaining = visible_controls.MAX_NODES
+    while stack:
+        node, parents = stack.pop()
+        remaining -= 1
+        if uia.cached_password(client, node):
+            continue
+        if (uia.CONTROL_TYPES.get(uia._cached(node, 30003)) == target.kind
+                and not uia._cached(node, 30022, False)):
+            box = node.CachedBoundingRectangle
+            if ((box.left, box.top, box.right, box.bottom) == target.rect and
+                    visible_controls.listed_name(uia._cached(node, 30005), uia._cached(node, 30011)) == target.name):
+                if found:
+                    return []
+                found = [node, *parents]
+        children = node.GetCachedChildren()
+        if children and children.Length:
+            if len(parents) >= visible_controls.MAX_DEPTH or children.Length + len(stack) > remaining:
+                return []
+            ancestors = (node, *parents)
+            stack.extend((children.GetElement(i), ancestors) for i in range(children.Length))
+    return found
+
+
 def _inspect(client, point):
     cache = client.uia.CreateCacheRequest()
     for prop in _PROPERTIES:
         cache.AddProperty(prop)
-    if point is None:
-        node = client.uia.GetFocusedElementBuildCache(cache)
+    listed = point if isinstance(point, Listed) else None
+    if listed:
+        nodes = _listed_nodes(client, cache, listed)
+        hwnd = listed.hwnd
+        kinds = [uia.CONTROL_TYPES.get(uia._cached(n, 30003), 'custom') for n in nodes]
     else:
-        node = client.uia.ElementFromPointBuildCache(client.m.tagPOINT(*point), cache)
-    nodes = []
-    kinds = []
-    hwnd = 0
-    while node:
-        kind = uia.CONTROL_TYPES.get(uia._cached(node, 30003), 'custom')
-        nodes.append(node)
-        kinds.append(kind)
-        hwnd = hwnd or uia._cached(node, 30020, 0)
-        if kind == 'window' or len(nodes) == _MAX_PARENTS:
-            break
-        node = client.walker.GetParentElementBuildCache(node, cache)
+        if point is None:
+            node = client.uia.GetFocusedElementBuildCache(cache)
+        else:
+            node = client.uia.ElementFromPointBuildCache(client.m.tagPOINT(*point), cache)
+        nodes = []
+        kinds = []
+        hwnd = 0
+        while node:
+            kind = uia.CONTROL_TYPES.get(uia._cached(node, 30003), 'custom')
+            nodes.append(node)
+            kinds.append(kind)
+            hwnd = hwnd or uia._cached(node, 30020, 0)
+            if kind == 'window' or len(nodes) == _MAX_PARENTS:
+                break
+            node = client.walker.GetParentElementBuildCache(node, cache)
     if not nodes:
         return None, ()
     hwnd = hwnd or _native_window(point)
@@ -114,7 +161,7 @@ def _inspect(client, point):
                              bool(uia._cached(node, 30010, False)), str(uia._cached(node, 30011, '')),
                              'document' in kinds[index:], tuple(uia._cached(node, 30000, ()) or ()),
                              str(uia._cached(node, 30012, '')), visible_controls._state(node, kinds[index])))
-    return Hit(*window, tuple(chain), complete), nodes
+    return Hit(*window, tuple(chain), complete, listed), nodes
 
 
 def _perform(client, hit, nodes, expected, kind, name, action, text, send):
@@ -225,6 +272,10 @@ def _run(point, request=None, stop=None):
         deadline = result + 0.4
 
 
+def listed_hit(hwnd, kind, name, rect) -> Hit | None:
+    return _run(Listed(hwnd, kind, name, rect))
+
+
 def hit_test(x, y) -> Hit | None:
     return _run((x, y))
 
@@ -236,4 +287,4 @@ def focused() -> Hit | None:
 def act(x, y, expected: Hit, kind, name, action, text=None, stop=None) -> str:
     """``done``, ``changed`` (no such control there any more), ``unsupported`` or ``stopped`` (``stop`` was set
     before anything was done)."""
-    return _run((x, y), (expected, kind, name, action, text), stop)
+    return _run(expected.listed or (x, y), (expected, kind, name, action, text), stop)

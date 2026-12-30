@@ -29,7 +29,8 @@ _WORDS_DIR = Path(__file__).resolve().parent / 'control_words'
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
 
 _TABLE_NAMES = ('irreversible', 'generic_accept', 'needs_dialog', 'search_fields',
-                'autopilot_dialog', 'autopilot_console')
+                'autopilot_dialog', 'autopilot_console', 'autopilot_delete', 'autopilot_confirm',
+                'autopilot_system', 'autopilot_accept')
 _TABLE_LOCK = threading.Lock()
 _TABLES: Optional[Dict[str, List[Tuple[str, ...]]]] = None
 
@@ -82,9 +83,19 @@ def autopilot_risk(name: str) -> str:
     tables = _control_words()
     if needs_dialog(name) or _contains_phrase(name, tables['autopilot_dialog']):
         return 'dialog'
-    if is_irreversible(name):
+    if _contains_phrase(name, tables['autopilot_delete']):
+        return 'delete'
+    if _contains_phrase(name, tables['autopilot_confirm']):
         return 'confirm'
     return ''
+
+
+def autopilot_accept(name: str) -> bool:
+    return is_generic_accept(name) or tuple(_words(name)) in _control_words()['autopilot_accept']
+
+
+def system_location(name: str) -> bool:
+    return _contains_phrase(name, _control_words()['autopilot_system'])
 
 
 def is_search_field(name: str) -> bool:

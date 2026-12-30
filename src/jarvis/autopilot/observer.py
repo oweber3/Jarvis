@@ -42,6 +42,19 @@ class Target:
 
 
 @dataclass(frozen=True)
+class OpenWindow:
+    """A Control id belongs to this look only. Handles and process identities stay local."""
+    id: str
+    hwnd: int
+    pid: int
+    process: str
+    application: str
+    title: str = field(default="", repr=False)
+    state: str = ""
+    monitor: str = ""
+
+
+@dataclass(frozen=True)
 class Observation:
     hwnd: int
     application: str
@@ -54,6 +67,7 @@ class Observation:
     text_rects: Tuple[Rect, ...] = ()             # optional positions of the static texts, in order
 
     title: str = field(default="", repr=False, compare=False)  # local diagnostics only
+    windows: tuple[OpenWindow, ...] = ()
 
     def target(self, ident: str) -> Optional[Target]:
         return next((t for t in self.targets if t.id == ident), None)

@@ -8,6 +8,7 @@ says how to choose the model:
 """
 import base64
 import io
+from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -150,3 +151,18 @@ def test_a_place_in_a_picture_is_hit(ask):
     step = ask("Press shuffle", screen)
     x, y = step.actions[0].point
     assert 1000 < x < 1440 and 1200 < y < 1360, step
+
+
+@pytest.mark.eval
+def test_move_mistral_to_the_other_screen(ask):
+    from jarvis.autopilot.observer import OpenWindow
+
+    screen = replace(window("T3 Code", "button:New thread", "edit:Message"), windows=(
+        OpenWindow("w1", 1, 10, "t3", "T3 Code"),
+        OpenWindow("w2", 2, 20, "chrome", "Google Chrome", "Mistral | Le Chat - Google Chrome"),
+    ))
+    step = ask("move Mistral to the other screen", screen)
+    assert step and step.kind == "act" and len(step.actions) == 1, step
+    action = step.actions[0]
+    assert action.kind == "window", step
+    assert (action.window, action.text, action.monitor) == (screen.windows[1], "move", "other"), step

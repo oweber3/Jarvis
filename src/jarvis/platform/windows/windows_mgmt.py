@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Callable
 import time
 
 from .apps import name_tokens
@@ -43,6 +44,7 @@ def _user32():
         'GetForegroundWindow': ([], wintypes.HWND),
         'GetShellWindow': ([], wintypes.HWND),
         'GetClassNameW': ([wintypes.HWND, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+        'BringWindowToTop': ([wintypes.HWND], wintypes.BOOL),
         'SetForegroundWindow': ([wintypes.HWND], wintypes.BOOL),
         'ShowWindowAsync': ([wintypes.HWND, ctypes.c_int], wintypes.BOOL),
         'PostMessageW': ([wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM], wintypes.BOOL),
@@ -101,7 +103,7 @@ def _is_desktop(user, hwnd, shell) -> bool:
     return name.value in DESKTOP_WINDOW_CLASSES
 
 
-def list_windows() -> list[Window]:
+def list_windows(*, accept: Callable[[int, int, str], bool] | None = None) -> list[Window]:
     """Visible, unowned, titled, non-cloaked application windows; never the desktop itself."""
     import psutil
     user = _user32()
@@ -117,14 +119,16 @@ def list_windows() -> list[Window]:
         length = user.GetWindowTextLengthW(hwnd)
         if not length:
             return True
-        title = ctypes.create_unicode_buffer(length + 1)
-        user.GetWindowTextW(hwnd, title, len(title))
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         try:
             process = Path(psutil.Process(pid.value).name()).stem
         except (psutil.Error, OSError):
             process = ''
+        if accept is not None and not accept(int(hwnd), pid.value, process):
+            return True  # an excluded window's caption is never copied
+        title = ctypes.create_unicode_buffer(length + 1)
+        user.GetWindowTextW(hwnd, title, len(title))
         windows.append(Window(int(hwnd), title.value, process, pid.value))
         return True
 
@@ -227,12 +231,18 @@ def _focus_window(hwnd: int) -> bool:
         current = kernel.GetCurrentThreadId()
         foreground = user.GetForegroundWindow()
         other = user.GetWindowThreadProcessId(foreground, None) if foreground else 0
-        attached = bool(other and other != current and user.AttachThreadInput(current, other, True))
+        target = user.GetWindowThreadProcessId(hwnd, None)
+        attached = []
         try:
+            for thread in (other, target):
+                if thread and thread != current and thread not in attached and user.AttachThreadInput(current, thread, True):
+                    attached.append(thread)
+            _check_window(user, hwnd)
+            user.BringWindowToTop(hwnd)
             user.SetForegroundWindow(hwnd)
         finally:
-            if attached:
-                user.AttachThreadInput(current, other, False)
+            for thread in reversed(attached):
+                user.AttachThreadInput(current, thread, False)
     deadline = time.monotonic() + 1
     while time.monotonic() < deadline:
         if user.GetForegroundWindow() == hwnd:

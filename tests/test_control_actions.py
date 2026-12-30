@@ -14,6 +14,12 @@ class Node:
         self.props = {30003: kind, 30005: name, 30010: True, 30019: False, 30020: 42 if not parent else 0}
         self.parent = parent
         self.patterns = {}
+        self.children = []
+        if parent:
+            parent.children.append(self)
+
+    def GetCachedChildren(self):
+        return SimpleNamespace(Length=len(self.children), GetElement=self.children.__getitem__)
 
     def GetCachedPropertyValueEx(self, prop, ignore_default):
         return self.props[prop]
@@ -26,8 +32,10 @@ class Node:
 def target(monkeypatch):
     node = Node(50000, 'Save', Node(50030, 'Page', Node(50032, 'Window')))
     client = SimpleNamespace(
-        m=SimpleNamespace(tagPOINT=lambda x, y: (x, y)),
+        m=SimpleNamespace(TreeScope_Subtree=7, tagPOINT=lambda x, y: (x, y)),
         uia=SimpleNamespace(CreateCacheRequest=lambda: SimpleNamespace(AddProperty=lambda p: None),
+                            ControlViewCondition=True,
+                            ElementFromHandleBuildCache=lambda hwnd, cache: node.parent.parent,
                             ElementFromPointBuildCache=lambda point, cache: node,
                             GetFocusedElementBuildCache=lambda cache: node),
         walker=SimpleNamespace(GetParentElementBuildCache=lambda el, cache: el.parent),
@@ -166,3 +174,35 @@ def test_deep_control_uses_point_window(target, monkeypatch):
 def test_default_false_does_not_allow_missing_password_property(target):
     target.GetCachedPropertyValueEx = lambda prop, ignore_default: None
     assert c.focused().chain[0].password
+
+
+@pytest.mark.parametrize('change', ['none', 'moved', 'duplicate', 'password', 'different window', 'unsupported'])
+def test_listed_control_is_rechecked_by_window_without_using_the_pointer(target, monkeypatch, change):
+    from jarvis.autopilot.control import Act, Changed, CannotAct, Executor, Hands
+    from jarvis.autopilot.observer import Observation, Target
+    hands = Hands()
+    monkeypatch.setattr(hands, 'own_processes', lambda: set())
+    monkeypatch.setattr(hands, 'hit', lambda *args: pytest.fail('Do not inspect an overlapping window'))
+    invoked = []
+    if change != 'unsupported':
+        target.patterns['invoke'] = SimpleNamespace(Invoke=lambda: invoked.append(True))
+    entry = Target('e1', 'button', 'Save', (-10, 10, 50, 80))
+    action = Act('click', (20, 45), entry)
+    seen = Observation(42, 'Editor', (-100, 0, 100, 100), (entry,))
+    executor = Executor(SimpleNamespace(autopilot_input_enabled=False), hands)
+    judged = executor.judge(action, seen)
+    if change == 'none':
+        executor.perform(action, seen, judged, threading.Event())
+        assert invoked == [True]
+        return
+    if change == 'duplicate':
+        Node(50000, 'Save', target.parent)
+    if change == 'moved':
+        target.CachedBoundingRectangle = SimpleNamespace(left=10, top=10, right=50, bottom=80)
+    if change == 'password':
+        target.parent.props[30019] = True
+    if change == 'different window':
+        target.parent.parent.props[30020] = 44
+    with pytest.raises(CannotAct if change == 'unsupported' else Changed):
+        executor.perform(action, seen, judged, threading.Event())
+    assert not invoked

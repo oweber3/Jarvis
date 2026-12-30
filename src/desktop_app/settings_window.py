@@ -840,7 +840,7 @@ def _build_field_metadata() -> List[FieldMeta]:
 
     f("autopilot_share_with_cloud", "Let a Cloud Model See Your Screen",
       "While Autopilot is on, the controls, text and pictures of the window in front go to the chosen provider after "
-      "every step. Without this, Autopilot starts only with a model on this PC.", "computer", "bool",
+      "every step. Control also shares open app names and redacted titles that share a word with your request.", "computer", "bool",
       shown_when=lambda get: bool(get("autopilot_enabled")) and not brain_is("local")(get))
     f("autopilot_local_model", "Local Model", "An installed model for Autopilot alone, best one that can see pictures. "
       "Empty uses the chat model.", "computer", "str", shown_when=brain_is("local"))
@@ -856,9 +856,9 @@ def _build_field_metadata() -> List[FieldMeta]:
     f("autopilot_claude_effort", "Claude Effort", "Lower is faster. Raise it when Control makes mistakes.",
       "computer", "choice", choices=speeds + [("", "Model default")], shown_when=brain_is("claude"))
     f("autopilot_input_enabled", "Use the Real Mouse and Keyboard",
-      "Lets Control move your mouse, type, press keys and drag where a control cannot be used directly. Move the mouse "
-      "or press a key and it pauses. Sending, buying and deleting still ask you first. Without this, Control can only "
-      "press buttons and fill in fields.", "computer", "bool", shown_when=autopilot)
+      "Control tries Windows controls first and returns the pointer unless you move it. Your input pauses it. "
+      "Without this it can still arrange windows, open apps and sites, and use accessible controls. Sending, buying "
+      "and deleting still need approval.", "computer", "bool", shown_when=autopilot)
     f("autopilot_resume_ms", "Go On After Your Input",
       "How long Control waits after you last used the mouse or keyboard.",
       "computer", "int", min_val=300, max_val=10000, suffix="ms", advanced=True, shown_when=autopilot)

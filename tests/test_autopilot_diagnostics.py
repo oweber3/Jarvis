@@ -11,11 +11,11 @@ import pytest
 
 from jarvis import config
 from jarvis.autopilot.control import Act
-from jarvis.autopilot.observer import Observer, Target
+from jarvis.autopilot.observer import Observer, OpenWindow, Target
 from jarvis.autopilot.planner import Planner, Step
 from jarvis.platform.windows.visible_controls import Node, flatten
 from jarvis.tools.confirmation import get_confirmation_store
-from tests.test_autopilot_control import WINDOW, act, element, hit, rig, wait  # noqa: F401
+from tests.test_autopilot_control import WINDOW, act, click, element, hit, rig, wait  # noqa: F401
 
 
 @pytest.fixture
@@ -45,8 +45,9 @@ def find(rows, event):
 
 def test_control_file_explains_why_jarvis_asked_and_what_happened(recorded, capsys):
     r = recorded
-    r.planner.steps = [act(Act("app", text="Editor")), Step("done", "The editor is open.")]
-    assert "Editor" in r.service.instruct("open that app")
+    r.hands.at = hit(element("button", "Send"))
+    r.planner.steps = [act(click("Send")), Step("done", "The message is sent.")]
+    assert "Send" in r.service.instruct("send that message")
     store = get_confirmation_store()
     store.handle_voice_response("yes")
     assert store.run_approved(store.claim_approved(), cfg=r.cfg).success
@@ -58,30 +59,44 @@ def test_control_file_explains_why_jarvis_asked_and_what_happened(recorded, caps
     assert all(datetime.fromisoformat(row["utc"]).utcoffset().total_seconds() == 0 for row in rows)
     assert all(row["session"] == rows[0]["session"] and row["elapsed_ms"] >= 0 for row in rows)
     assert {row["request"] for row in rows} == {0, 1}
-    assert "open that app" in json.dumps(rows)
+    assert "send that message" in json.dumps(rows)
     assert find(rows, "look")["application"] == "Editor"
     assert find(rows, "look")["duration_ms"] >= 0 and find(rows, "decision")["duration_ms"] >= 0
-    assert find(rows, "action")["name"] == "Editor"
+    assert find(rows, "action")["name"] == "Send"
     safety = next(row for row in rows if row.get("tier") == "CONFIRM_VOICE")
-    assert safety["rule"] == "unnamed_launch" and "did not name" in safety["reason"]
-    assert "Editor" in find(rows, "question")["question"]
+    assert safety["rule"] == "control_effect" and "control effect" in safety["reason"]
+    assert "Send" in find(rows, "question")["question"]
     assert find(rows, "answer")["outcome"] == "approved"
     assert find(rows, "outcome")["outcome"] == "done"
-    assert find(rows, "request_end")["reason"] and "The editor is open." in json.dumps(rows)
-    assert "open that app" not in capsys.readouterr().out
+    assert find(rows, "request_end")["reason"] and "The message is sent." in json.dumps(rows)
+    assert "send that message" not in capsys.readouterr().out
     from jarvis.autopilot import diagnostics
     diagnostics.timeline(r.folder)
     output = capsys.readouterr().out
-    assert "did not name" in output and "approved" in output and "Editor" in output and "🧭" in output
-    assert output.index("open that app") < output.index("did not name") < output.index("approved")
-    assert output.count("open that app") == 1
+    assert "control effect" in output and "approved" in output and "Editor" in output and "🧭" in output
+    assert output.index("send that message") < output.index("control effect") < output.index("approved")
+    assert output.count("send that message") == 1
+
+
+def test_window_action_records_app_and_operation_and_a_redacted_title_only(recorded):
+    r = recorded
+    window = OpenWindow("w2", 8, 80, "chrome", "Chrome", "Draft for user@example.org", "normal", "display1")
+    r.hands.windows = lambda *_: (window,)
+    r.planner.steps = [act(Act("window", text="switch", window=window)), Step("done", "Switched.")]
+    r.service.instruct("switch to the draft")
+    rows = read(r)
+    action = find(rows, "action")
+    assert (action["kind"], action["application"], action["operation"]) == ("window", "Chrome", "switch")
+    assert "Draft" in action["title"] and "user@example.org" not in json.dumps(rows)
+    assert not {"hwnd", "pid", "process", "monitor"} & set(action)
 
 
 @pytest.mark.parametrize("answer", ["denied", "expired"])
 def test_answer_comes_from_confirmation_store(recorded, answer):
     r = recorded
-    r.planner.steps = [act(Act("app", text="Editor"))]
-    r.service.instruct("open it")
+    r.hands.at = hit(element("button", "Send"))
+    r.planner.steps = [act(click("Send"))]
+    r.service.instruct("send it")
     store = get_confirmation_store()
     if answer == "expired":
         store.get_pending().expires_at = time.time() - 1
@@ -224,7 +239,6 @@ def test_maximum_size_includes_the_open_session(rig, tmp_path, monkeypatch):
 def test_rechecks_and_changed_target_are_visible(recorded):
     r = recorded
     r.hands.at = hit(element("button", "Send"))
-    from tests.test_autopilot_control import click
     r.planner.steps = [act(click("Send")), Step("done", "Stopped.")]
     r.service.instruct("send this")
     r.hands.at = hit(element("button", "Buy now"))

@@ -13,8 +13,10 @@ from ..debug import debug_log
 from ..utils.redact import redact, scrub_secrets
 from . import trace
 from .brains import first_object
-from .control import APP, CLICKS, MAX_NOTCHES, MAX_TEXT, SITE, WAIT, Act
+from .control import APP, CLICKS, MAX_NOTCHES, MAX_TEXT, SITE, WAIT, WINDOW, Act
 from .observer import Observation, Rect, Target
+from .windows import OPERATIONS
+from ..platform.windows.window_states import normalise_window_word
 from .protocol import LEVEL_CONTROL, LEVEL_GUIDE, MAX_LABEL_CHARS, MAX_MARKS, SHAPES
 
 MAX_SAY_CHARS = 600
@@ -67,7 +69,7 @@ class Step:
     last: bool = False       # proposed finish, subject to verification on the settled screen
 
 
-CONTROL_PROMPT = """You are Jarvis, operating the user's Windows PC for them. Each message is complete on its own: it shows the window in front now and gives the user's request, which comes last. Do the request in as few messages as you can.
+CONTROL_PROMPT = """You are Jarvis, operating the user's Windows PC for them. Each message is complete on its own: it lists open windows, shows controls in the front one and gives the user's request, which comes last. Do the request in as few messages as you can.
 
 Answer with one JSON object and nothing else, as short as possible:
 {{"do": [{{"a": "click", "t": "ID"}}], "kind": "act", "last": false, "say": ""}}
@@ -78,14 +80,16 @@ Answer with one JSON object and nothing else, as short as possible:
 - {{"a": "key", "k": "ctrl+t"}} one key or combination, such as enter, esc, tab, down, ctrl+s.
 - {{"a": "scroll", "t": "ID", "n": 5}} n is wheel steps, negative scrolls up.
 - {{"a": "drag", "x": 10, "y": 20, "x2": 300, "y2": 20}} in the picture.
-- {{"a": "app", "name": "Notepad"}} opens an installed app. {{"a": "site", "url": "https://example.com"}} opens a website. Prefer these to clicking your way there. Each must be the last action in its answer.
+- {{"a":"window","t":"w2","op":"move","monitor":"other"}} moves that exact window, even in the background. Monitor is other, primary, left, right or a number. Other ops: left or right (half of its current or specified monitor), maximise, minimise, restore, switch (bring to front). End the batch here.
+- Prefer an open window. Switch to it yourself to use its controls. For a possible browser tab, switch to the open browser, find and select the tab, then act. Never ask the user to click or bring a window forward.
+- {{"a":"app","name":"Notepad"}} opens or switches to an app. Add "new":true only for an explicitly requested new window. {{"a":"site","url":"https://example.com"}} opens a site. End the batch here.
 - {{"a": "wait"}} when something is still loading.
 
 "kind" is one of:
 - "act": do the actions.
 - "look": the list is not enough and you need a picture first.
-- "done": the screen shows that the request is finished. "say" tells the user in a few words. Never claim what the screen does not show.
-- "say": answer a question about the screen, ask the user something you need to know, or explain why you cannot go on.
+- "done": the screen shows that the request is finished. "say" tells the user in a few words. A window action verified by Windows also proves success.
+- "say": ask only for a genuinely missing fact, answer a screen question or hand back protected work. Never ask permission yourself. Jarvis asks when required.
 - "other": the request is not about using the computer's windows, such as the weather, a timer or a general question. Jarvis answers those elsewhere.
 
 "last" is true when these actions complete the whole request and nothing needs checking afterwards; "say" then says in a few words what you did. Otherwise leave "say" empty.
@@ -142,7 +146,14 @@ def describe(observation: Observation) -> str:
         lines = names
     else:
         lines = [_line(replace(t, name=name), observation.rect) for t, name in zip(targets, names)]
-    parts = [f"Application: {observation.application or 'unknown'}",
+    windows = []
+    if observation.windows:
+        windows.append("Open windows (id | app | state | matching title):")
+        for w in observation.windows:
+            front = " (front)" if w.hwnd == observation.hwnd else ""
+            windows.append(f"{w.id}{front} | {redact(w.application, MAX_NAME_CHARS)} | {w.state}"
+                           + (f" | {redact(w.title, 120)}" if w.title else ""))
+    parts = [f"Application: {observation.application or 'unknown'}", *windows,
              "Targets (id | centre x,y from top left as % of window | type | name | state):",
              *lines]
     content = scrub_secrets("\n".join(" ".join(part.split()) for part in parts))
@@ -202,7 +213,9 @@ def _control_schema() -> dict:
             "do": {"type": "array", "maxItems": MAX_ACTIONS, "items": {
                 "type": "object",
                 "properties": {"a": {"type": "string", "enum": [*CLICKS, "type", "key", "scroll", "drag", APP, SITE,
-                                                                WAIT]},
+                                                                WINDOW, WAIT]},
+                               "op": {"type": "string", "enum": list(OPERATIONS)}, "monitor": text,
+                               "new": {"type": "boolean"},
                                "t": text, "text": text, "k": text, "name": text, "url": text, "n": {"type": "integer"},
                                "x": number, "y": number, "x2": number, "y2": number, "clear": {"type": "boolean"}},
                 "required": ["a"]}},
@@ -226,9 +239,20 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
 
     if kind == WAIT:
         return Act(WAIT)
+    if kind == WINDOW:
+        window = next((w for w in observation.windows if w.id == words("t")), None)
+        op = normalise_window_word(words("op").strip().casefold())
+        monitor = words("monitor").strip()
+        if (window is None or op not in OPERATIONS or "monitor" in item and not monitor
+                or op == "move" and not monitor or monitor and op not in ("move", "left", "right")
+                or len(monitor) > MAX_NAME_CHARS):
+            return None
+        return Act(WINDOW, text=op, window=window, monitor=monitor)
     if kind in (APP, SITE):
+        if not isinstance(item.get("new", False), bool):
+            return None
         name = " ".join(words("name" if kind == APP else "url").split())
-        return Act(kind, text=name) if 0 < len(name) <= 300 else None
+        return Act(kind, text=name, new=kind == APP and item.get("new") is True) if 0 < len(name) <= 300 else None
     if kind == "key":
         return Act(kind, text=words("k").strip().lower()) if words("k").strip() else None
     target = point = None
@@ -287,7 +311,7 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
             actions += [replace(act, text=act.text.rstrip("\n")), Act("key", text="enter")]
             continue
         actions.append(act)
-        if act.kind in (APP, SITE, WAIT):
+        if act.kind in (APP, SITE, WINDOW, WAIT):
             whole = act.kind != WAIT and item is items[-1]
             break
     if not actions:
@@ -302,6 +326,8 @@ def told(act: Act) -> str:
     if act.kind == "type":
         text = act.text if len(act.text) <= MAX_NAME_CHARS else act.text[:MAX_NAME_CHARS] + "…"
         return f"type {text!r}" + (f" in{name}" if name else "")
+    if act.kind == WINDOW:
+        return f"{act.text} {act.window.application} window {act.monitor}".strip()
     if act.kind in ("key", APP, SITE):
         return f"{act.kind} {act.text}"
     if act.kind == "scroll":
@@ -377,4 +403,4 @@ class Planner:
         return self._ask(brain, self.system(LEVEL_CONTROL), "\n\n".join(parts), observation, cancel,
                          _control_schema(), parse_control,
                          "That could not be used. Answer with the JSON object only, with ids from the list, or with "
-                         "\"say\" when you cannot go on.")
+                         "\"say\" only for a missing fact or protected work. Jarvis handles permissions.")

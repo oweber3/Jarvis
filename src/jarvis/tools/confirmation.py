@@ -185,7 +185,7 @@ def _is_short_approval(words: tuple, affirmatives: List[tuple], fillers: Set[str
     return approved
 
 
-def match_voice_response(text: str, language: Optional[str] = "en") -> VoiceResponseStatus:
+def match_voice_response(text: str, language: Optional[str] = "en", *, autopilot: bool = False) -> VoiceResponseStatus:
     """Classify an answer to a pending confirmation as affirmative, negative or unrelated.
 
     Uses the locale phrase table (``phrases/<language>.json``). A refusal anywhere in a short answer
@@ -206,6 +206,8 @@ def match_voice_response(text: str, language: Optional[str] = "en") -> VoiceResp
         return VoiceResponseStatus.UNRELATED
 
     affirmatives = [w for w in (_phrase_words(p) for p in phrases.get("affirmative", [])) if w]
+    if autopilot:
+        affirmatives.extend(_phrase_words(p) for p in phrases.get("autopilot_affirmative", []) if p)
     negatives = [w for w in (_phrase_words(p) for p in phrases.get("negative", [])) if w]
     fillers = {word for p in phrases.get("filler", []) for word in _phrase_words(p)}
 
@@ -743,6 +745,15 @@ class ConfirmationStore:
 
     # -- voice -------------------------------------------------------------
 
+    def answer_autopilot(self, question: PendingConfirmation, transcript: str, language: str, started_at: float):
+        """Approve and claim exactly the Control question heard at the PC, under one lock."""
+        with self._lock:
+            if (question is not self._pending or question.request.tool_name != "autopilotAction"
+                    or not question.spoken_at or started_at <= question.spoken_at):
+                return VoiceResponseStatus.UNRELATED, None
+            status = self.handle_voice_response(transcript, language, started_at=started_at)
+            return status, self._claim_locked() if status == VoiceResponseStatus.AFFIRMATIVE else None
+
     def handle_voice_response(self, transcript: str, language: Optional[str] = "en", *,
                               started_at: Optional[float] = None, own_words: bool = True) -> VoiceResponseStatus:
         """Process spoken transcript against the active voice confirmation."""
@@ -767,11 +778,11 @@ class ConfirmationStore:
                 origin = request_origin() or ORIGIN_VOICE
                 if (not own_words or request_origin() not in (None, ORIGIN_CHAT)
                         or origin != pending.execution_context["origin"]
-                        or started_at is not None and started_at < pending.request.created_at):
+                        or started_at is not None and (not pending.spoken_at or started_at <= pending.spoken_at)):
                     return VoiceResponseStatus.UNRELATED
             if pending.request.preview is not None and started_at is not None and started_at < pending.preview_shown_at:
                 return VoiceResponseStatus.UNRELATED
-            status = match_voice_response(transcript, language)
+            status = match_voice_response(transcript, language, autopilot=autopilot and started_at is not None)
             if status == VoiceResponseStatus.AFFIRMATIVE:
                 pending.authorised = True
                 pending.authorised_at = time.time()

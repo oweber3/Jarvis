@@ -996,6 +996,13 @@ class VoiceListener(threading.Thread):
         autopilot_active, controlling = _autopilot.active(), _autopilot.in_control()
         autopilot_on = autopilot_active and (live is not None or not controlling or speaker_accepted)
 
+        if controlling:
+            from ..autopilot.answers import answer
+            query = extract_query_after_wake(text_lower, self.cfg.wake_word, list(self.cfg.wake_aliases))
+            if (not self._is_bare_stop(query)
+                    and answer(self, live, query, onset, echo_possible or received_during_tts, speaker_accepted)):
+                return
+
         # --- Early echo check + early engagement ---
         # Check for echo BEFORE starting engagement and BEFORE intent judge.
         # Echo neither starts an engagement nor extends the hot window.
@@ -1152,7 +1159,7 @@ class VoiceListener(threading.Thread):
         # Check hot window expiry
         self.state_manager.check_hot_window_expiry(self.cfg.voice_debug)
 
-        # Speech that only an Autopilot session engaged answers no confirmation, here or in the reply engine.
+        # A Control answer has its own capture and playback checks above. Keep all other confirmations gated.
         self._speaker_accepted = speaker_accepted
         if (autopilot_active or getattr(self.cfg, "autopilot_enabled", False) is True) and self._wake_timestamp is None:
             # The normal hot window can skip wake detection. It confers no Control authority.
@@ -1468,7 +1475,7 @@ class VoiceListener(threading.Thread):
         """
         from ..tools.confirmation import get_confirmation_store, VoiceResponseStatus
         store = get_confirmation_store()
-        if not store.has_pending_voice():
+        if not store.has_pending_voice() or autopilot.in_control() and store.autopilot_question() is not None:
             return False
 
         wake_word = getattr(self.cfg, "wake_word", "jarvis")
@@ -1534,7 +1541,24 @@ class VoiceListener(threading.Thread):
             if self.tts is not None and self.tts.enabled:
                 debug_log("announcement queued behind the request in progress", "voice")
                 self.track_tts_start(text, **options)
-                self.tts.speak(text)
+                from ..autopilot.answers import playback
+                finished = playback(text, private_sources)
+                if finished:
+                    current = self.echo_detector.playback
+
+                    def end(played=True):
+                        if self.echo_detector.playback is current:
+                            self.echo_detector.track_tts_finish()
+                        finished(played)
+
+                    callbacks = {"completion_callback": end}
+                    if getattr(self.tts, "reports_playback_failure", False) is True:
+                        callbacks["failure_callback"] = lambda: end(False)
+                    self.tts.speak(text, **callbacks)
+                else:
+                    self.tts.speak(text)
+            else:
+                self._show_silent_question(text, private_sources)
             return
         self._speak_reply(text, **options)
 
@@ -1901,7 +1925,15 @@ class VoiceListener(threading.Thread):
         if self._turn is not None:
             self._turn.mark(stage, duration_ms)
 
+    @staticmethod
+    def _show_silent_question(text, private_sources):
+        from ..autopilot.answers import playback
+        if finished := playback(text, private_sources):
+            finished(False)
+
     def _playback_failed(self, spoken: threading.Event) -> None:
+        if finished := getattr(spoken, "_control_question", None):
+            finished(False)
         from ..tools.confirmation import get_confirmation_store
         get_confirmation_store().voice_question_finished(spoken, False)
         self._stop_waiting(spoken)
@@ -1920,8 +1952,15 @@ class VoiceListener(threading.Thread):
 
         from ..tools.confirmation import get_confirmation_store
 
+        from ..autopilot.answers import playback
+        finished = playback(text, private_sources)
+        if finished:
+            spoken._control_question = finished
+
         def _on_tts_complete():
             debug_log("TTS completion callback triggered", "voice")
+            if finished and not spoken.is_set():
+                finished()
             get_confirmation_store().voice_question_finished(spoken, True)
             self._stop_waiting(spoken)
             self.activate_hot_window(spoken)
@@ -1995,6 +2034,8 @@ class VoiceListener(threading.Thread):
             if callbacks is not None:
                 self.tts.speak(reply, cancel=spoken, **callbacks)
         else:
+            if reply and not spoken.is_set():
+                self._show_silent_question(reply, private_sources)
             from ..tools.confirmation import get_confirmation_store
             get_confirmation_store().voice_question_finished(spoken, False)
             self._stop_waiting(spoken)
