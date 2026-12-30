@@ -2047,6 +2047,15 @@ class TestListeningWindowVisibility:
         )
 
 
+@pytest.fixture
+def existing_install():
+    """A settings file means ``main()`` does not open first-time setup."""
+    from jarvis.config import default_config_path
+
+    default_config_path().write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.usefixtures("existing_install")
 class TestStartupWizardProviderSwitch:
     """Switching to an OpenAI-compatible server in the Setup Wizard during startup
     must reload provider flags so Jarvis starts instead of exiting."""
@@ -2135,7 +2144,7 @@ class TestStartupWizardProviderSwitch:
         monkeypatch.setattr(app_mod.subprocess, "Popen", lambda *a, **k: FakeProcess())
         monkeypatch.setattr(time, "sleep", fake_sleep)
         monkeypatch.setattr(app_mod, "_run_setup_wizard", fake_wizard)
-        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: events.append("unsupported_check") or False)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s, _setup: events.append("unsupported_check") or False)
         monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
 
         rc = app_mod.main()
@@ -2214,7 +2223,7 @@ class TestStartupWizardProviderSwitch:
         monkeypatch.setattr(wiz, "resolve_ollama_path", lambda: "ollama")
         monkeypatch.setattr(config_mod, "load_settings", fake_load_settings)
         monkeypatch.setattr(app_mod, "_run_setup_wizard", fake_wizard)
-        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: events.append("unsupported_check") or False)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s, _setup: events.append("unsupported_check") or False)
         monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
 
         rc = app_mod.main()
@@ -2225,6 +2234,7 @@ class TestStartupWizardProviderSwitch:
         assert "unsupported_check" not in events
 
 
+@pytest.mark.usefixtures("existing_install")
 class TestStartupVramCheck:
     """The startup VRAM fallback must read ollama_chat_model from _provider_cfg, not an undefined cfg."""
 
@@ -2284,7 +2294,7 @@ class TestStartupVramCheck:
             "format_vram_warning",
             lambda mb, model: seen.append((mb, model)) or "Low VRAM",
         )
-        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: False)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s, _setup: False)
         monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
 
         assert app_mod.main() == 0
@@ -2348,6 +2358,7 @@ class TestSingleInstanceTakeover:
         assert attempts[0] == 2
 
 
+@pytest.mark.usefixtures("existing_install")
 class TestSplashChecksOffGuiThread:
     """Ollama waiting and model listing must run off the Qt main thread so the splash stays alive."""
 
@@ -2419,7 +2430,7 @@ class TestSplashChecksOffGuiThread:
         )
         monkeypatch.setattr(app_mod.subprocess, "Popen", lambda *a, **k: FakeProcess())
         monkeypatch.setattr(time, "sleep", lambda _s: None)
-        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s: False)
+        monkeypatch.setattr(app_mod, "_warn_if_unsupported_model", lambda _s, _setup: False)
         monkeypatch.setattr(app_mod, "JarvisSystemTray", FakeTray)
 
         assert app_mod.main() == 0

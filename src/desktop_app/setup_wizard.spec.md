@@ -1,10 +1,14 @@
 # Setup Wizard Specification
 
-First-run wizard that sets up Whisper and a local model provider before Jarvis starts.
+First-time setup: it meets what Jarvis needs to run, then makes Jarvis personal.
 
 ## Overview
 
-The setup wizard is shown only when **user action is required** — it is not shown merely because the Ollama server isn't running (Jarvis can auto-start it), unless auto-start has already been attempted and failed. The triggers are:
+The wizard opens at launch in two cases.
+
+**A new install.** At launch, before anything creates files, `_mark_new_install()` in `app.py` looks for the settings file and the Jarvis database. When both are confirmed missing it saves `first_setup_pending: true`. A file that exists but cannot be examined counts as existing. While the flag is true, launch opens the wizard even when nothing is missing. Finishing the wizard clears it (`finish_first_setup()`, however the wizard was opened). An existing install never has the flag set for it and reaches the personal pages through Help > Setup Wizard.
+
+**Something is missing** (user action is required; a stopped Ollama server alone is not, because Jarvis starts it):
 
 1. Ollama CLI is not installed.
 2. Ollama server is running but required models are missing.
@@ -12,20 +16,27 @@ The setup wizard is shown only when **user action is required** — it is not sh
 
 An OpenAI-compatible user has opted out of the local Ollama stack, so `should_show_setup_wizard()` returns `False` for them regardless of Ollama state. They can still choose Help > Setup Wizard from the tray to switch providers.
 
+Launch opens the wizard at most once, whatever later checks find. Leaving it (Exit, Esc or closing the window):
+
+- While first-time setup is pending and everything required is in place (checked again, including that the server answers), the flag is cleared and Jarvis starts.
+- While something required is missing, the app exits and the flag stays.
+
+A wizard that cannot be opened leaves the flag set, and a flag that cannot be saved is logged and never blocks start-up.
+
 ## Design Principles
 
-1. **Minimal friction**: Skip pages whose requirements are already met. Auto-detect as much as possible.
-2. **Guided, not blocking**: The wizard resolves prerequisites; it does not configure every setting. Fine-tuning happens in the Settings Window.
+1. **Few decisions**: the recommended route asks only for what is missing, then moves on to the person. Auto-detect as much as possible.
+2. **Guided, not blocking**: every personal page can be passed with nothing chosen. The wizard does not configure every setting; fine-tuning happens in the Settings Window.
 3. **Platform-aware**: Apple Silicon gets MLX Whisper options. Windows gets hidden-console Ollama serve. macOS opens the Ollama app.
-4. **Safe re-entry**: Running the wizard again never destroys existing config — it only fills in missing values.
+4. **Safe re-entry**: running the wizard again and editing nothing leaves `config.json` byte for byte as it was. A page writes only what differs from the setting in effect. Choosing a route writes nothing. The one exception: starting a model download records the models being downloaded.
 
 Each page saves under the shared config lock. A failed read or save reports the problem and prevents the page claiming success. An unreadable file is never replaced.
 
 ## Layout and overflow
 
 The wizard follows the desktop appearance through the shared stylesheet in themes.py.
-Pages use plain titles and a four-stage header with Voice,
-Intelligence, Capabilities, Ready. Titles, buttons, status rows and messages are plain text, never
+Pages use plain titles and a four-stage header with Start,
+Set up, Personalise, Ready, which only moves forwards on either route. Titles, buttons, status rows and messages are plain text, never
 emoji; status rows show their state in the status colour (`[tone]`), and the final page shows a
 line icon from the palette. The standard window is 960 × 780, bounded
 by the available screen. Normal page content fits without scrolling at this
@@ -45,37 +56,53 @@ page transitions and model installation do not force a larger window.
 ## Page Flow
 
 ```
-Whisper Setup (start) → Provider Choice ─┬─ Ollama → Welcome/Status → [Ollama Install] → [Ollama Server] → Models ─┐
-                                          └─ OpenAI-compat → OpenAI-compatible config ───────────────────────────────────────┤
-                                                                                                                              ▼
-                              Cloud Reply Modes → Dictation → MCP Servers → Search Providers → [Location] → Complete
+Start ─┬─ Recommended: [Ollama Install] → [Ollama Server] → [Models] ──────────────────────────────┐
+       │                                                                                          ▼
+       └─ Everything: Whisper → Provider Choice ─┬─ Welcome/Status → [Install] → [Server] → Models ─┐
+                                                 └─ OpenAI-compatible config ──────────────────────┤
+                                                                                                    ▼
+                                   Cloud Reply Modes → Dictation → MCP Servers → Search Providers → [Location]
+                                                                                                    ▼
+          About you → Make Jarvis yours → Bring your memories → Connect what you use → Try it → Complete
 ```
 
-**Whisper Setup** is the first step (`setStartId`), so its model choice informs the later memory budget. **Provider Choice** then branches: the Ollama path goes through the Welcome/Status dashboard and install/server/models; the OpenAI-compatible path uses a connection and model page. Both branches then reach the optional **Cloud Reply Modes** page before Dictation. Pages in brackets are conditional, skipped when their prerequisite is already satisfied.
+Pages in brackets are conditional. **Back** retraces the pages actually shown, on both routes, and Exit is offered on every page before Complete.
+
+**Recommended route.** Keeps whatever is configured and otherwise the defaults. It skips Whisper, the provider choice, the status dashboard, cloud modes, dictation, MCP, search and location. It shows an Ollama page only while that requirement is unmet (install when the CLI is missing, server when it is not running, models when any are missing), because models are never downloaded without the user asking. After an install or server start the page checks again before choosing the next one, so a requirement met along the way is not asked about. A saved OpenAI-compatible provider skips all Ollama pages and checks.
+
+**Everything route.** Every technical page, in the order above. **Whisper Setup** comes first, so its model choice informs the later memory budget. **Provider Choice** then branches: the Ollama path goes through the Welcome/Status dashboard and install/server/models; the OpenAI-compatible path uses a connection and model page. Both branches then reach the optional **Cloud Reply Modes** page before Dictation.
 
 ### Pages
 
 | # | Page | Condition to show | Config written |
 |---|------|-------------------|----------------|
-| 1 | **Whisper Setup** (start) | Always | `whisper_model` |
-| 2 | **Provider Choice** | Always | `llm_provider` (Ollama clears the OpenAI-compatible overrides) |
-| 3 | **OpenAI-compatible** | Provider Choice = OpenAI-compatible | `llm_provider`, `llm_base_url`, `llm_chat_model`, `llm_api_key`? (credential store), `embedding_model`?, `embedding_provider` (set to `ollama` when the embeddings-fallback box is ticked, else cleared), `fast_model` |
-| 4 | **Welcome / Status** | Ollama path | — |
-| 5 | **Ollama Install** | Ollama path + CLI not found | — |
-| 6 | **Ollama Server** | Ollama path + server not running | — |
-| 7 | **Models** | Ollama path | `ollama_chat_model`, `fast_model` |
-| 8 | **Cloud Reply Modes** | Always (optional, skippable) | `claude_enabled`, `codex_enabled` (`true` when ticked, key removed when unticked; never `reply_mode`) |
-| 9 | **Dictation** | Always | `dictation_enabled`, `dictation_hotkey`, `dictation_filler_removal` |
-| 10 | **MCP Servers** | Always | `mcps` |
-| 11 | **Search Providers** | Always | `brave_search_api_key` (credential store), `wikipedia_fallback_enabled` |
-| 12 | **Location** | Location enabled but detection failing | `location_ip_address` |
-| 13 | **Complete** | Always | — |
+| 1 | **Start** | Always | None |
+| 2 | **Whisper Setup** | Everything route | `whisper_model` |
+| 3 | **Provider Choice** | Everything route | `llm_provider` (Ollama clears the OpenAI-compatible overrides) |
+| 4 | **OpenAI-compatible** | Provider Choice = OpenAI-compatible | `llm_provider`, `llm_base_url`, `llm_chat_model`, `llm_api_key`? (credential store), `embedding_model`?, `embedding_provider` (set to `ollama` when the embeddings-fallback box is ticked, else cleared), `fast_model` |
+| 5 | **Welcome / Status** | Everything route, Ollama path | None |
+| 6 | **Ollama Install** | Ollama path + CLI not found | None |
+| 7 | **Ollama Server** | Ollama path + server not running | None |
+| 8 | **Models** | Ollama path (recommended route: models missing) | `ollama_chat_model`, `fast_model` |
+| 9 | **Cloud Reply Modes** | Everything route (optional) | `claude_enabled`, `codex_enabled` (`true` when ticked, a `true` removed when unticked; never `reply_mode`) |
+| 10 | **Dictation** | Everything route | `dictation_enabled`, `dictation_hotkey`, `dictation_filler_removal` |
+| 11 | **MCP Servers** | Everything route | `mcps` |
+| 12 | **Search Providers** | Everything route | `brave_search_api_key` (credential store), `wikipedia_fallback_enabled` |
+| 13 | **Location** | Everything route, location enabled but detection failing | `location_ip_address` |
+| 14 | **About you** | Always (optional) | Memories, not config |
+| 15 | **Make Jarvis yours** | Always (optional) | `personality`, `personality_custom_text`, voice keys, `personality_voices` |
+| 16 | **Bring your memories** | Always (optional) | Memories; `<mode>_share_long_term_memory` when ticked |
+| 17 | **Connect what you use** | Always (optional) | `apple_music_enabled` |
+| 18 | **Try it** | Always (optional) | `voice_device` |
+| 19 | **Complete** | Always | `first_setup_pending` cleared on finish |
 
 Fields suffixed `?` are written only when non-empty (minimal-config invariant).
 
 ### Page Details
 
 Each page's title and subtitle say what that step is for, in short British English, and no two pages share a title. The Provider Choice page is about *how* the language models run; the Models page is about *which* models to download and use; the Welcome / Status page is a check of Ollama on this PC, not a greeting.
+
+**StartPage**: one sentence of welcome and two choices, "Use recommended settings" (chosen to begin with) and "Choose everything myself". Unless the saved provider is OpenAI-compatible, a `StatusCheckWorker` checks Ollama off the UI thread when the page opens. Next waits for its answer while the recommended route is chosen, since that route depends on it. A check that fails reads as nothing ready. `recommended_chosen()` and `choose(recommended=...)` are the route's interface.
 
 **ProviderChoicePage** — Titled "Choose how your models run"; the subtitle says the models themselves are chosen on a later step. Two cards (radio buttons in a shared `QButtonGroup` so they are mutually exclusive across the separate card frames): Ollama (recommended) and OpenAI-compatible server. The copy makes clear both options are local: the OpenAI-compatible card describes pointing at another local app (LM Studio, oMLX, llama.cpp, vLLM, LocalAI) on your own machine or network, not a cloud service. Preselects from the current `llm_provider`. On validate, writes `llm_provider`, omitting it for Ollama. Switching from the OpenAI-compatible server to Ollama also clears `embedding_provider` and `embedding_base_url`, so memory text is embedded by the configured Ollama and no longer sent to a separate server. Confirming the provider already in use changes neither. Chat connection details and stored keys are kept for both providers. Removing a key is a separate, confirmed action in Settings. `nextId` routes to the selected provider path.
 
@@ -101,9 +128,9 @@ While model downloads are in progress the Models page keeps its list fixed, even
 
 **WhisperSetupPage** — Always shown first (it has no LLM dependencies and its model selection informs the later memory budget). Language mode toggle (multilingual vs English-only), then model size selection from hardcoded options via a slider. An unlisted saved model has its own Current stop and retains its exact identifier or path until another choice is made. Each model name sits above its slider stop and its download size and memory (two lines) below it, with the selected model's description underneath. The labels are centred on their stops (the first and last align to the slider's ends), are reused rather than recreated when the language changes, and never overlap: the row's minimum width keeps neighbours apart, so a window too narrow for them scrolls instead. Apple Silicon: additional FFmpeg and MLX Whisper installation buttons. Both backends offer `large-v3-turbo` in multilingual mode. The wizard saves that name and the listener resolves the pinned faster-whisper snapshot or MLX repository. Switching from Turbo to English-only selects `medium.en`. Exposes a `get_whisper_vram_mb()` static method used by both provider paths for memory estimates. `nextId` routes to Provider Choice.
 
-**CloudModesPage** — "Cloud reply modes (optional)", reached from Models (Ollama path) and from the OpenAI-compatible page, and leading to Dictation. It offers the optional Claude and Codex reply modes (`jarvis/bridge/bridge.spec.md`) without replacing the local setup. Two cards, each with an unticked switch, "Allow Claude Mode" and "Allow Codex Mode", preselected only from an existing `claude_enabled` / `codex_enabled` of `true` (safe re-entry). Each card says plainly that in that mode requests, the chosen context and tool results are sent to Anthropic or OpenAI using the user's own sign-in. Each card shows whether the CLI is installed and signed in: on open, and again on its "Check again" button, a `_CloudCheckWorker` runs `check_cloud_mode(mode)` off the UI thread, which calls the bridge's own `lifecycle.check_sign_in` (Claude: `claude auth status`; Codex: start the app-server child, `account/read`, stop it). No session, thread or turn starts and no request content is sent. When the CLI is missing, signed out, signed in with an API key, too old or cannot be checked (a check that raises counts as this), the status is a warning and a note says how to fix it (install link, sign-in command); the switch stays usable, since the bridge checks again whenever the mode starts. `isComplete` is always true, so the page can be skipped with nothing ticked. On validate, a ticked switch writes `<mode>_enabled: true` and an unticked one removes the key; nothing else is written and `reply_mode` is never touched, so Jarvis still starts in local mode and the offline path is unchanged. A footer says that allowing a mode does not switch to it. It explains separate API billing and sharing, and directs the owner to Settings > Assistant > Custom API. The wizard neither probes nor changes that connection.
+**CloudModesPage** — "Cloud reply modes (optional)", reached from Models (Ollama path) and from the OpenAI-compatible page, and leading to Dictation. It offers the optional Claude and Codex reply modes (`jarvis/bridge/bridge.spec.md`) without replacing the local setup. Two cards, each with an unticked switch, "Allow Claude Mode" and "Allow Codex Mode", preselected only from an existing `claude_enabled` / `codex_enabled` of `true` (safe re-entry). Each card says plainly that in that mode requests, the chosen context and tool results are sent to Anthropic or OpenAI using the user's own sign-in. Each card shows whether the CLI is installed and signed in: on open, and again on its "Check again" button, a `_CloudCheckWorker` runs `check_cloud_mode(mode)` off the UI thread, which calls the bridge's own `lifecycle.check_sign_in` (Claude: `claude auth status`; Codex: start the app-server child, `account/read`, stop it). No session, thread or turn starts and no request content is sent. When the CLI is missing, signed out, signed in with an API key, too old or cannot be checked (a check that raises counts as this), the status is a warning and a note says how to fix it (install link, sign-in command); the switch stays usable, since the bridge checks again whenever the mode starts. `isComplete` is always true, so the page can be skipped with nothing ticked. On validate, a ticked switch writes `<mode>_enabled: true` and an unticked one removes a `true` value; nothing else is written and `reply_mode` is never touched, so Jarvis still starts in local mode and the offline path is unchanged. A footer says that allowing a mode does not switch to it. It explains separate API billing and sharing, and directs the owner to Settings > Assistant > Custom API. The wizard neither probes nor changes that connection.
 
-**DictationPage** — Enable/disable dictation, hotkey selection dropdown (4 presets), filler word removal toggle with delay warning. Reads current config values on open so re-running the wizard preserves user choices.
+**DictationPage** — Enable/disable dictation, hotkey selection dropdown (4 presets, plus the saved hotkey marked current when it is none of them), filler word removal toggle with delay warning. Reads current config values on open so re-running the wizard preserves user choices.
 
 **MCPPage** — Shows the wizard-featured entries from `mcp_catalogue.py` that work on this platform (`get_wizard_entries()` filters by each entry's `platforms`; macOS Automation is offered on macOS only) as selectable cards (checkbox + name + description), and says the servers are optional. Already-configured servers start checked. On validate, selected servers are added to `config.mcps` and deselected wizard entries are removed (entries not shown on this platform are left alone). Includes a tip pointing users to Settings → Connections → Tool servers (MCP) for the full catalogue and custom servers.
 
@@ -113,7 +140,21 @@ Node.js is not bundled. While a ticked server needs it (`MCPEntry.needs_node`, l
 
 **LocationPage** — Tests location auto-detection. If it fails (private/CGNAT IP), offers manual IP input with OpenDNS resolution and GeoLite2 validation.
 
-**CompletePage** — Success summary with tips. Hides Cancel button.
+### Personal pages (`meet_pages.py`)
+
+Each can be passed untouched. An unchanged page writes nothing. A save runs off the UI thread, and Exit, Esc and closing the window wait for it to finish. A voice sample or microphone test is stopped by leaving.
+
+**AboutYouPage**: what Jarvis should call the user, and one fact per line. Saved as memories through `store_facts` (`jarvis/memory/memory_import.spec.md`). The import keeps or refuses a whole batch, so the page first checks each line and the name with the import's own cleaning and limits (`MAX_ITEM_CHARS`, `MAX_ITEMS`), names the one to change and leaves the text for editing. Nothing is cut or dropped. Saved memories are not edited here, so a name changed after saving is stored as "The user now prefers to be called ...".
+
+**PersonalityPage**: Butler, Friendly, Plain or Custom, a voice, and a Play button that renders a local sample (`jarvis/personality.spec.md`, `jarvis/output/tts.spec.md`).
+
+**BringMemoriesPage**: copy a question to another assistant, paste its answer, review the items and save the ticked ones. Over-long or empty edited items are named by number before saving. With ticked items unsaved, the first Next stays on the page and says to press "Remember these" or press Next again to leave them out; the next Next with the same selection continues. The review survives going Back. For each allowed cloud mode, an unticked box offers to share long-term memory with it.
+
+**ConnectPage**: says whether calendar, email and smart home are on and where to set them up (no sign-in happens in the wizard), and offers Apple Music.
+
+**TryItPage**: choose a microphone and test its level for up to five seconds. A silent or refused microphone is met with advice that names the operating system's microphone permission setting, since a blocked microphone can deliver only silence.
+
+**CompletePage**: success summary with tips about follow-up speech, the tray and History > Memory. Hides Exit, which returns on going Back.
 
 ## Detection Functions
 
@@ -130,6 +171,7 @@ Node.js is not bundled. While a ticked server needs it (`MCPEntry.needs_node`, l
 | `get_recommended_model_id(vram_mb)` | `str` | Best model ID for the given VRAM (low-VRAM models win when nothing larger fits) |
 | `node_setup.node_available()` | `bool` | `npx` can start, including a Node.js installed after Jarvis started (Windows: current system PATH, default install folder) |
 | `node_setup.install_command()` | `Optional[list]` | The winget command for the Node.js LTS release; None without winget |
+| `first_setup_pending()` / `finish_first_setup()` | `bool` / None | Read and clear the first-time setup flag |
 | `check_cloud_mode(mode)` | `Optional[str]` | Whether the Claude or Codex CLI is installed and signed in, via the bridge's `lifecycle.check_sign_in`; None when ready, else its failure reason |
 
 ## Threading
@@ -148,12 +190,14 @@ Node.js is not bundled. While a ticked server needs it (`MCPEntry.needs_node`, l
 - `CommandWorker` — runs shell commands (e.g. `ollama pull`, the Node.js winget install), emits stdout line-by-line via `output` and completion status via `completed`.
 - `_ModelFetchWorker` — fetches the OpenAI-compatible model list off the UI thread, emits via `done`.
 - `_CloudCheckWorker` — runs one cloud mode's sign-in check off the UI thread, emits `(mode, failure reason or None)` via `checked`.
+- `_PageWorker` (`meet_pages.py`): one saving, voice sample or microphone job for a personal page, with a stop flag.
 
 ## Settings NOT Configured by Wizard
 
-The wizard is deliberately limited to prerequisites. These are configured via the Settings Window:
+These are configured via the Settings Window:
 
-- TTS settings (engine, voice, rate)
+- Voice rate and other TTS details (the wizard offers only the voice)
+- Account sign-ins for calendar and email, and smart home connections
 - VAD / timing parameters
 - Wake word customisation
 - Dictation hotkey

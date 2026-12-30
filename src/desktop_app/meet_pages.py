@@ -2,10 +2,12 @@
 
 from contextlib import contextmanager
 from functools import partial
+import sys
 from threading import Event
 from time import monotonic
 
 from PyQt6.QtCore import QEvent, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
@@ -18,6 +20,7 @@ from desktop_app.themes import line_icon, set_state, window_heading
 from desktop_app.voice_panel import PREVIEW_KEYS
 from jarvis import config
 from jarvis.debug import debug_log
+from jarvis.memory import memory_import
 from jarvis.output import voice_preview
 from jarvis.output.kokoro import KOKORO_DOWNLOAD_MB, KOKORO_VOICES
 from jarvis.output.piper_voices import piper_voices
@@ -159,7 +162,7 @@ class _OptionalPage(ScrollableWizardPage):
             return True
         defaults = config.get_default_config()
         try:
-            with _edit_config(config.default_config_path(), only_changes=True) as settings:
+            with _edit_config(config.default_config_path()) as settings:
                 for mode in _CLOUD_MODES:
                     key = f"{mode}_share_long_term_memory"
                     if key in changes and settings.get(f"{mode}_enabled") is not True:
@@ -269,24 +272,32 @@ class _OptionalPage(ScrollableWizardPage):
 
 
 def _store_facts(facts, _worker):
-    from jarvis.memory.memory_import import store_facts
-
-    return store_facts(config.load_settings().db_path, facts)
+    return memory_import.store_facts(config.load_settings().db_path, facts)
 
 
 def _memory_error(error):
-    try:
-        from jarvis.memory.memory_import import ImportFailed
-
-        if isinstance(error, ImportFailed):
-            return str(error)
-    except ImportError:
-        pass
+    if isinstance(error, memory_import.ImportFailed):
+        return str(error)
     return "Could not save your memories. Please try again."
 
 
+def _refusal(fact):
+    """Why the memory import would not keep this fact whole, or None when it will.
+
+    The import refuses a whole batch over one such fact, so each is checked with the import's own
+    cleaning and limits first, and the person is told which one to change.
+    """
+    cleaned = memory_import._clean_fact(fact)
+    if len(cleaned) > memory_import.MAX_ITEM_CHARS:
+        return (f"is too long to save ({len(cleaned)} characters, the limit is "
+                f"{memory_import.MAX_ITEM_CHARS}). Shorten it")
+    if not memory_import._has_content(cleaned):
+        return "has nothing Jarvis can remember (passwords and keys are never saved). Change it"
+    return None
+
+
 class AboutYouPage(_OptionalPage):
-    setup_stage: int = 0
+    setup_stage: int = 2
 
     def __init__(self, parent=None):
         super().__init__("About you", "Give Jarvis a little context for future conversations. You can skip this.", parent)
@@ -297,16 +308,30 @@ class AboutYouPage(_OptionalPage):
         self._facts.setPlaceholderText("Optional. One thing per line.")
         body.addWidget(_label("Jarvis saves these as memories on this PC.", "hint"))
         self._saved_facts = set()
+        self._saved_name = ""
         self._pending = ()
+        self._pending_name = ""
         self._finish_layout()
 
     def validatePage(self):
         if self._storing:
             return False
         name = self._name.text().strip()
-        facts = [f"The user's name is {name}."] if name else []
-        facts.extend(line.strip() for line in self._facts.toPlainText().splitlines() if line.strip())
-        self._pending = tuple(fact for fact in dict.fromkeys(facts) if fact not in self._saved_facts)
+        entries = []
+        if name and name != self._saved_name:
+            # Saved memories are not edited here, so a later name says that it replaces the earlier one.
+            wording = "now prefers to be called" if self._saved_name else None
+            entries.append((None, f"The user {wording} {name}." if wording else f"The user's name is {name}."))
+        entries.extend((number, line.strip())
+                       for number, line in enumerate(self._facts.toPlainText().split("\n"), 1) if line.strip())
+        pending = {}
+        for number, fact in entries:
+            if fact not in self._saved_facts:
+                pending.setdefault(fact, number)
+        if not self._accept(pending):
+            return False
+        self._pending = tuple(pending)
+        self._pending_name = name
         if not self._pending:
             return True
         self._name.setEnabled(False)
@@ -315,6 +340,30 @@ class AboutYouPage(_OptionalPage):
         self._start_work("Save about-you memories", partial(_store_facts, self._pending), storing=True)
         return False
 
+    def _accept(self, pending):
+        """Whether every answer can be saved whole; if not, say which one and leave it to be edited."""
+        if len(pending) > memory_import.MAX_ITEMS:
+            self._show_status(f"That is {len(pending)} things to remember, and Jarvis can save at most "
+                              f"{memory_import.MAX_ITEMS} at once. Please remove some.", "error")
+            return False
+        for fact, number in pending.items():
+            reason = _refusal(fact)
+            if reason is None:
+                continue
+            if number is None:
+                self._show_status("Your name is too long to save. Please shorten it.", "error")
+                self._name.setFocus()
+            else:
+                self._show_status(f"Line {number} {reason}.", "error")
+                # Put the cursor on that line. No selection: highlighted text is hard to read.
+                cursor = QTextCursor(self._facts.document().findBlockByNumber(number - 1))
+                cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+                self._facts.setTextCursor(cursor)
+                self._facts.setFocus()
+            debug_log("About-you answers not saved: one needs editing", _LOG)
+            return False
+        return True
+
     def _work_finished(self, worker):
         self._name.setEnabled(True)
         self._facts.setEnabled(True)
@@ -322,6 +371,7 @@ class AboutYouPage(_OptionalPage):
             self._show_status(_memory_error(worker.error), "error")
             return
         self._saved_facts.update(self._pending)
+        self._saved_name = self._pending_name or self._saved_name
         debug_log("About-you memories saved", _LOG)
         self._show_status("")
         wizard = self.wizard()
@@ -390,7 +440,7 @@ def _play_preview(values, worker):
 
 
 class PersonalityPage(_OptionalPage):
-    setup_stage: int = 0
+    setup_stage: int = 2
 
     _STYLES = (
         ("butler", "Butler", "Polite, composed and dry."),
@@ -598,10 +648,11 @@ class BringMemoriesPage(_OptionalPage):
     def __init__(self, parent=None):
         super().__init__("Bring your memories", "Bring things another assistant knows about you, if you want to.", parent)
         self._items = []
+        self._warned = None
         self._sharing = {}
         question = _card(self._body)
         question.addWidget(_label("1. Ask your other assistant", "heading_large"))
-        self._prompt = _label()
+        self._prompt = _label(memory_import.EXPORT_PROMPT)
         self._prompt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         question.addWidget(self._prompt)
         self._copy = _action("Copy question", "document")
@@ -658,14 +709,8 @@ class BringMemoriesPage(_OptionalPage):
         self._finish_layout()
 
     def initializePage(self):
-        try:
-            from jarvis.memory.memory_import import EXPORT_PROMPT
-
-            self._prompt.setText(EXPORT_PROMPT)
-            self._copy.setEnabled(True)
-        except ImportError:
-            self._prompt.setText("Memory import is unavailable.")
-            self._copy.setEnabled(False)
+        self._warned = None
+        self._show_status("")
         settings = self._read_settings()
         self._enabled_modes = {key for key in _CLOUD_MODES if settings.get(f"{key}_enabled") is True}
         already_shared = []
@@ -677,22 +722,19 @@ class BringMemoriesPage(_OptionalPage):
         self._already_shared.setText(f"Already allowed in Settings: {', '.join(already_shared)}.")
         self._already_shared.setVisible(bool(already_shared))
         self._sharing_panel.setVisible(bool(self._enabled_modes))
-        self._paste_changed()
 
     def _copy_question(self):
         QApplication.clipboard().setText(self._prompt.text())
         self._show_status("Question copied.")
 
     def _paste_changed(self):
-        self._review.setEnabled(bool(self._paste.toPlainText().strip()) and self._copy.isEnabled())
+        self._review.setEnabled(bool(self._paste.toPlainText().strip()))
         self._review_panel.hide()
         self._remember.setEnabled(False)
 
     def _review_memories(self):
         try:
-            from jarvis.memory.memory_import import parse_import
-
-            parsed = parse_import(self._paste.toPlainText())
+            parsed = memory_import.parse_import(self._paste.toPlainText())
         except Exception as exc:
             debug_log(f"Memory review failed ({type(exc).__name__})", _LOG)
             self._show_status("Could not read the pasted reply.", "error")
@@ -755,6 +797,14 @@ class BringMemoriesPage(_OptionalPage):
         facts = self._selection()
         if not facts or self._storing or not self._review_panel.isVisible():
             return
+        for index, (box, editor) in enumerate(self._items, 1):
+            fact = editor.toPlainText().strip()
+            reason = _refusal(fact) if box.isChecked() and fact else None
+            if reason is not None:
+                self._show_status(f"Memory {index} {reason}, or untick it.", "error")
+                editor.setFocus()
+                debug_log("Reviewed memories not saved: one needs editing", _LOG)
+                return
         self._paste.setEnabled(False)
         self._review.setEnabled(False)
         for box, editor in self._items:
@@ -781,6 +831,14 @@ class BringMemoriesPage(_OptionalPage):
 
     def validatePage(self):
         if self._storing:
+            return False
+        waiting = self._selection() if self._review_panel.isVisibleTo(self) else ()
+        if waiting and waiting != self._warned:
+            # One warning for this selection; Next again leaves them out.
+            self._warned = waiting
+            self._show_status("These memories are not saved yet. Press “Remember these” to keep them, "
+                              "or press Next again to leave them out.", "warning")
+            debug_log("Ticked memories are unsaved: warned before moving on", _LOG)
             return False
         return self._save_settings({
             f"{key}_share_long_term_memory": True
@@ -846,6 +904,14 @@ class ConnectPage(_OptionalPage):
         return True
 
 
+def _microphone_permission_place():
+    if sys.platform == "win32":
+        return "Windows Settings > Privacy & security > Microphone"
+    if sys.platform == "darwin":
+        return "System Settings > Privacy & Security > Microphone"
+    return "your system sound settings"
+
+
 def _list_microphones(_worker):
     from desktop_app.settings_window import get_input_devices
 
@@ -880,7 +946,9 @@ def _test_microphone(device, worker):
         return "Heard you."
     if peak >= 0.002:
         return "Very quiet. Try speaking closer to the microphone."
-    return "Nothing heard. Check that your microphone is connected and unmuted."
+    # A blocked microphone can open and deliver only silence, so permission is named here too.
+    return ("Nothing heard. Check that your microphone is connected and unmuted, and that microphone "
+            f"permission is on in {_microphone_permission_place()}.")
 
 
 class TryItPage(_OptionalPage):
@@ -986,7 +1054,8 @@ class TryItPage(_OptionalPage):
         if isinstance(worker.error, PermissionError) or any(
             term in message for term in ("permission", "access denied", "access is denied", "0x80070005", "-2147024891")
         ):
-            self._show_status("No microphone permission. Check microphone access in Windows Settings.", "error")
+            self._show_status(f"No microphone permission. Check microphone access in {_microphone_permission_place()}.",
+                              "error")
         else:
             self._show_status("Could not open the microphone. Check that it is connected and available.", "error")
 

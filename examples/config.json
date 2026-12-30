@@ -1,4 +1,5 @@
 {
+  "first_setup_pending": false,
   "windows_tools_enabled": true,
   "windows_app_aliases": {},
   "windows_path_aliases": {},
@@ -177,6 +178,7 @@
   "autopilot_claude_effort": "low",
   "autopilot_share_with_cloud": false,
   "autopilot_input_enabled": false,
+  "autopilot_diagnostics": "auto",
   "autopilot_resume_ms": 1500,
   "gesture_snap_enabled": false,
   "gesture_snap_camera": 0,
@@ -284,7 +286,7 @@
   "whisper_hint_words": [],
   "whisper_language": "",
   "vad_enabled": true,
-  "speech_detector": "webrtc",
+  "speech_detector": "auto",
   "vad_aggressiveness": 2,
   "vad_frame_ms": 20,
   "vad_pre_roll_ms": 240,
@@ -346,6 +348,7 @@
   "dictation_custom_dictionary": [],
   "wake_overlay_enabled": true,
   "open_logs_on_startup": false,
+  "ready_sound_enabled": true,
   "orb_colour": "blue",
   "update_check_on_startup": false,
   "mcps": {}
