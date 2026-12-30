@@ -13,9 +13,9 @@ from ..debug import debug_log
 from ..utils.redact import redact, scrub_secrets
 from . import trace
 from .brains import first_object
-from .control import APP, CLICKS, MAX_NOTCHES, MAX_TEXT, SITE, WAIT, WINDOW, Act
+from .control import APP, CLICKS, DESKTOP, MAX_NOTCHES, MAX_TEXT, SITE, WAIT, WINDOW, Act
 from .observer import Observation, Rect, Target
-from .windows import OPERATIONS
+from .windows import OPERATIONS, PLACES
 from ..platform.windows.window_states import normalise_window_word
 from .protocol import LEVEL_CONTROL, LEVEL_GUIDE, MAX_LABEL_CHARS, MAX_MARKS, SHAPES
 
@@ -24,6 +24,7 @@ MAX_NAME_CHARS = 80
 KINDS = ("show", "say", "look", "wait", "done", "other")
 CONTROL_KINDS = ("act", "say", "look", "done", "other")
 MAX_ACTIONS = 8
+MAX_SCREEN_CHARS = 12000     # with the instructions, what the context window of a local model holds
 FENCE_BEGIN = "<<<BEGIN UNTRUSTED SCREEN CONTENT>>>"
 FENCE_END = "<<<END UNTRUSTED SCREEN CONTENT>>>"
 
@@ -80,9 +81,10 @@ Answer with one JSON object and nothing else, as short as possible:
 - {{"a": "key", "k": "ctrl+t"}} one key or combination, such as enter, esc, tab, down, ctrl+s.
 - {{"a": "scroll", "t": "ID", "n": 5}} n is wheel steps, negative scrolls up.
 - {{"a": "drag", "x": 10, "y": 20, "x2": 300, "y2": 20}} in the picture.
-- {{"a":"window","t":"w2","op":"move","monitor":"other"}} moves that exact window, even in the background. Monitor is other, primary, left, right or a number. Other ops: left or right (half of its current or specified monitor), maximise, minimise, restore, switch (bring to front). End the batch here.
+- {{"a":"window","t":"w2","op":"move","monitor":"other"}} moves that exact window, even in the background. Monitor is other, primary, left, right or a number. Other ops: left or right (half of its current or specified monitor), maximise, minimise, restore, switch (bring to front).
 - Prefer an open window. Switch to it yourself to use its controls. For a possible browser tab, switch to the open browser, find and select the tab, then act. Never ask the user to click or bring a window forward.
-- {{"a":"app","name":"Notepad"}} opens or switches to an app. Add "new":true only for an explicitly requested new window. {{"a":"site","url":"https://example.com"}} opens a site. End the batch here.
+- {{"a":"app","name":"Notepad"}} opens or switches to an app. Add "new":true only for an explicitly requested new window. {{"a":"site","url":"https://example.com"}} opens a site by itself, so never click or type to open one. Either can say where its window goes: "place" is left, right or maximise, "monitor" as above. Sites side by side need "place" on each.
+- After a window, app or site action, only more of those three may follow in the same answer. Give them all at once and set "last": opening YouTube on the left and Notepad on the right is {{"do":[{{"a":"site","url":"https://www.youtube.com","place":"left"}},{{"a":"app","name":"Notepad","place":"right"}}],"kind":"act","last":true,"say":"They are side by side."}}
 - {{"a": "wait"}} when something is still loading.
 
 "kind" is one of:
@@ -165,7 +167,7 @@ def describe(observation: Observation) -> str:
             labels = [f"{_position(rect, observation.rect)} | {text}"
                       for rect, text in zip(observation.text_rects, labels)]
         content += "\nOther text in the window:\n" + "\n".join(labels)
-    return f"{FENCE_BEGIN}\n{neutralised(content[:8000])}\n{FENCE_END}"
+    return f"{FENCE_BEGIN}\n{neutralised(content[:MAX_SCREEN_CHARS])}\n{FENCE_END}"
 
 
 def _meant(ident: str, label: str, observation: Observation) -> Optional[Target]:
@@ -216,6 +218,7 @@ def _control_schema() -> dict:
                 "properties": {"a": {"type": "string", "enum": [*CLICKS, "type", "key", "scroll", "drag", APP, SITE,
                                                                 WINDOW, WAIT]},
                                "op": {"type": "string", "enum": list(OPERATIONS)}, "monitor": text,
+                               "place": {"type": "string", "enum": list(PLACES)},
                                "new": {"type": "boolean"},
                                "t": text, "text": text, "k": text, "name": text, "url": text, "n": {"type": "integer"},
                                "x": number, "y": number, "x2": number, "y2": number, "clear": {"type": "boolean"}},
@@ -255,7 +258,11 @@ def _act(item: Any, observation: Observation) -> Optional[Act]:
         if not isinstance(item.get("new", False), bool):
             return None
         name = " ".join(words("name" if kind == APP else "url").split())
-        return Act(kind, text=name, new=kind == APP and item.get("new") is True) if 0 < len(name) <= 300 else None
+        place, monitor = normalise_window_word(words("place").strip().casefold()), words("monitor").strip()
+        if ("place" in item and place not in PLACES or "monitor" in item and not monitor
+                or len(monitor) > MAX_NAME_CHARS or not 0 < len(name) <= 300):
+            return None
+        return Act(kind, text=name, new=kind == APP and item.get("new") is True, place=place, monitor=monitor)
     if kind == "key":
         return Act(kind, text=words("k").strip().lower()) if words("k").strip() else None
     target = point = None
@@ -303,7 +310,8 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
     items = raw["do"] if isinstance(raw.get("do"), list) else []
     for item in items[:MAX_ACTIONS]:
         act = _act(item, observation)
-        if act is None or len(actions) >= MAX_ACTIONS:
+        if (act is None or len(actions) >= MAX_ACTIONS
+                or actions and actions[-1].kind in DESKTOP and act.kind not in DESKTOP):
             whole = False
             break
         if act.kind == "type" and act.text.endswith("\n") and act.text.strip("\n"):
@@ -311,11 +319,13 @@ def parse_control(text: str, observation: Observation) -> Optional[Step]:
             if len(actions) + 2 > MAX_ACTIONS:
                 whole = False
                 break
-            actions += [replace(act, text=act.text.rstrip("\n")), Act("key", text="enter")]
+            actions += [replace(act, text=act.text.rstrip("\n"), submit=True), Act("key", text="enter")]
             continue
+        if act.kind == "key" and act.text == "enter" and actions and actions[-1].kind == "type":
+            actions[-1] = replace(actions[-1], submit=True)
         actions.append(act)
-        if act.kind in (APP, SITE, WINDOW, WAIT):
-            whole = act.kind != WAIT and item is items[-1]
+        if act.kind == WAIT:
+            whole = False
             break
     if not actions:
         return None
@@ -332,7 +342,7 @@ def told(act: Act) -> str:
     if act.kind == WINDOW:
         return f"{act.text} {act.window.application} window"  # what came of it names the display
     if act.kind in ("key", APP, SITE):
-        return f"{act.kind} {act.text}"
+        return f"{act.kind} {act.text}" + (f" ({act.place})" if act.place else "")
     if act.kind == "scroll":
         return f"scroll {'down' if act.notches > 0 else 'up'}{name}"
     return f"{act.kind}{name or (' at a point' if act.point else '')}"

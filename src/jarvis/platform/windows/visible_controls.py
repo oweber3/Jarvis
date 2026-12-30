@@ -17,7 +17,7 @@ from . import ui_automation as uia
 
 Rect = Tuple[int, int, int, int]
 
-MAX_CONTROLS = 80
+MAX_CONTROLS = 140
 MAX_NODES = 3000
 MAX_DEPTH = 40
 MAX_NAME = 80

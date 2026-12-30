@@ -20,7 +20,7 @@ def words(text):
 
 def _placement(text, data):
     commands = direct.parse(text, data, partial=True)
-    return bool(commands and commands[0].operation in direct.PLACEMENTS)
+    return bool(commands and commands[0].operation in direct.EARLY)
 
 
 class Speech:
@@ -47,6 +47,7 @@ class Speech:
         self._finished = False
         self.history = []
         self.placed = []        # exact placement clauses and their dispatched actions, in order
+        self.note = ""          # what the reply must add about them
         self.interrupted = ""   # a failed early dispatch ends the whole instruction
         self.hold_moves = False
         self.steps = 0

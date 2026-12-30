@@ -5,7 +5,10 @@ tools, replies or models. See ``apps_paths.spec.md`` (Websites).
 """
 from __future__ import annotations
 
+from functools import lru_cache
+import json
 import os
+from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
@@ -14,6 +17,12 @@ from ...debug import debug_log
 
 # One deadline covers launch, window discovery and placement, inside the tools' twelve-second limit.
 PLACE_BUDGET_SEC = 10.0
+
+
+def _check_launch(url) -> None:
+    from ._bounded import launch_guard
+    if guard := launch_guard.get():
+        guard.check(url)
 
 
 def normalise_url(text) -> str:
@@ -46,6 +55,25 @@ def normalise_url(text) -> str:
     return address
 
 
+@lru_cache(maxsize=1)
+def _sites() -> dict:
+    return json.loads((Path(__file__).parent / 'sites.json').read_text(encoding='utf-8'))
+
+
+def known_site(name: str) -> str | None:
+    """The address of a site named in ``sites.json``, or of a name that is itself a web address such as
+    ``example.org``. ``None`` for every other name: an address is never made up."""
+    wanted = ' '.join(str(name or '').casefold().split())
+    if wanted in _sites()['sites']:
+        return _sites()['sites'][wanted]
+    if '.' not in wanted or wanted.split('/', 1)[0].rpartition('.')[2] not in _sites()['endings']:
+        return None
+    try:
+        return normalise_url(wanted)
+    except ValueError:
+        return None
+
+
 def open_website(url: str, browser: str | None = None, placement=None) -> dict:
     """Open ``url``. ``placement`` is ``(monitor, rectangle, state)`` for a new placed window.
 
@@ -61,9 +89,7 @@ def open_website(url: str, browser: str | None = None, placement=None) -> dict:
             workspaces._spawn([chosen.executable, address])
             name = chosen.name
         else:
-            from ._bounded import launch_guard
-            if guard := launch_guard.get():
-                guard.check(url)
+            _check_launch(url)
             os.startfile(address)
             name = 'default'
         debug_log(f'Website open requested ({name} browser).', 'windows')
@@ -74,6 +100,7 @@ def open_website(url: str, browser: str | None = None, placement=None) -> dict:
     if not workspaces._launch_lock.acquire(blocking=False):
         raise ValueError('A browser window is already opening. Wait for it to finish.')
     try:
+        _check_launch(url)
         debug_log(f'Website window launch requested ({chosen.name}); waiting to place it.', 'windows')
         placed = workspaces.open_browser_window(chosen, [address], monitor, rectangle, state,
                                                 time.monotonic() + PLACE_BUDGET_SEC)

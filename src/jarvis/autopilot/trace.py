@@ -37,6 +37,8 @@ def _action(act):
         data["name"] = act.text
     elif act.kind == "window":
         data.update(application=act.window.application, operation=act.text, title=act.window.title)
+    if act.place:
+        data["operation"] = act.place
     if act.target and getattr(act.target, "id", "").startswith("e"):
         data.update(name=act.target.name, type=act.target.kind)
     return data

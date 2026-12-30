@@ -21,6 +21,7 @@ from . import windows
 
 CLICKS = {"click": ("left", 1), "double": ("left", 2), "right": ("right", 1)}
 APP, SITE, WAIT, WINDOW = "app", "site", "wait", "window"
+DESKTOP = frozenset({APP, SITE, WINDOW})   # these reach other windows, so the front window's controls say nothing of them
 MAX_TEXT = 4000
 MAX_NOTCHES = 20
 _CLIP = 60
@@ -70,6 +71,8 @@ class Act:
 
     window: Optional[OpenWindow] = None
     monitor: str = ""
+    place: str = ""                               # the part of the display a newly opened app or site goes to
+    submit: bool = False                          # Enter follows the text, so the focus must really be in the field
     new: bool = False                             # an explicitly requested new app window
     tab_move: Optional[windows.TabMove] = None     # local only, never supplied by the planner
 
@@ -398,7 +401,13 @@ class Executor:
                                   rule=next((j.rule for j in ends if j.tier == tier), ""))
         else:
             judgement = Judgement(SAFE)
-        return replace(judgement, hit=hit, destination=destination, proposed=act)
+        return self.allowed(replace(judgement, hit=hit, destination=destination, proposed=act))
+
+    def allowed(self, judgement: Judgement) -> Judgement:
+        """The user can switch the questions off. What is refused outright stays refused."""
+        if judgement.tier in (CONFIRM, DIALOG) and getattr(self._cfg, "autopilot_ask_first", True) is False:
+            return replace(judgement, tier=SAFE)
+        return judgement
 
     @staticmethod
     def _activation(act: Act, observation: Observation, hit: Any, verb: str, where: str) -> Judgement:
@@ -539,7 +548,9 @@ class Executor:
 
     def _do_type(self, act: Act, hit: Any, stop: Any) -> str:
         by_value = bool(set(act.text) & {"\n", "\t"}) and not _native_document(hit)
-        if self._pattern(act, hit, "set_text" if act.clear else "fill_empty", stop, act.text):
+        # Filling a field through its pattern leaves the focus elsewhere, where Enter would then go.
+        typed = act.submit and self.input_allowed and not by_value
+        if not typed and self._pattern(act, hit, "set_text" if act.clear else "fill_empty", stop, act.text):
             return "the field now holds the text"
         if by_value:
             raise CannotAct("That field takes one line at a time.")

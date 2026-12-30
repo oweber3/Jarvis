@@ -25,6 +25,7 @@ class LaunchGuard:
     """The exact destination and cancellation signal of a confirmed launch."""
     destination: Any
     stop: Any
+    zone: Any = None  # the exact part of the display for the new window, ahead of any named zone
     expired: threading.Event = field(default_factory=threading.Event)
 
     def check(self, destination: Any) -> None:

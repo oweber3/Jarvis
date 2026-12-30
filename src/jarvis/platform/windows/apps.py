@@ -382,6 +382,9 @@ def open_application_placed(target: str, app_aliases: dict, monitor, rectangle=N
     app = resolve_application(target, APP_INDEX.applications(), app_aliases)
     _refuse_unapproved_uninstaller(app, allow_uninstaller)
     known = {w.hwnd for w in wm.list_windows() if window_belongs(app, w)}
+    from ._bounded import launch_guard
+    if guard := launch_guard.get():
+        guard.check(app)
     os.startfile(app.target)
     debug_log('Application launch requested; waiting to place its window.', 'windows')
     base = {'launch': 'accepted', 'application': app.name}

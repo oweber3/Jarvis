@@ -16,6 +16,7 @@ from .observer import OpenWindow, _app_key
 MAX_WINDOWS = 20
 OPERATIONS = ("switch", "move", "left", "right", "maximise", "minimise", "restore")
 PLACED = ("move", "left", "right")
+PLACES = {"left": (0, 0, .5, 1), "right": (.5, 0, .5, 1), "maximise": None}   # of a display, for a new window
 SECURITY = frozenset({"consent", "credentialuibroker", "logonui", "lsass", "securityhealthui", "securityhealthhost",
                       "useraccountcontrolsettings"})
 
@@ -202,8 +203,32 @@ def _placement(act, monitor):
     w = act.window
     if act.text == "move":
         return monitor, None, "maximise" if w.state == "maximised" else "restore"
-    zone = (0 if act.text == "left" else .5, 0, .5, 1)
-    return monitor, displays.zone_rectangle(monitor, zone), "restore"
+    return monitor, displays.zone_rectangle(monitor, PLACES[act.text]), "restore"
+
+
+def landing(act, front, cfg, known):
+    """``act`` with the display its new window goes to named outright: the one asked for, or that of the window in
+    front when the request began. ``known`` holds that display, because each new window comes to the front."""
+    if not (act.place or act.monitor):
+        return act
+    try:
+        monitors = displays.list_monitors()
+        if "front" not in known:
+            try:
+                device = ui.window_facts(front or ui._foreground_hwnd())["monitor"]
+            except Exception:  # Windows without a front window still has a primary display.
+                device = ""
+            known["front"] = next((m for m in monitors if m.device == device),
+                                  None) or next(m for m in monitors if m.primary)
+        monitor = known["front"]
+        if act.monitor == "other":
+            monitor, = (m for m in monitors if m != monitor)
+        elif act.monitor:
+            monitor = displays.resolve_monitor(act.monitor, monitors, getattr(cfg, "windows_monitor_aliases", {}))
+    except (ValueError, OSError, StopIteration):
+        from .control import CannotAct
+        raise CannotAct("I cannot identify that display. Please specify a connected screen.") from None
+    return replace(act, monitor=monitor.device)
 
 
 def perform(act, cfg, stop):

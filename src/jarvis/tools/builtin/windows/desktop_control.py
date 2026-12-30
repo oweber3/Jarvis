@@ -282,7 +282,11 @@ def _resolve_placement(cfg, placement):
     monitors = displays.list_monitors()
     monitor = displays.resolve_monitor(placement['monitor'], monitors, cfg.windows_monitor_aliases)
     label = rectangle = None
-    if placement.get('zone'):
+    from ....platform.windows._bounded import launch_guard
+    guard = launch_guard.get()
+    if guard is not None and guard.zone is not None:
+        rectangle = displays.zone_rectangle(monitor, guard.zone)
+    elif placement.get('zone'):
         fancy = _fancyzone_sets(cfg, monitors).get(monitor.device)
         label, rectangle = displays.resolve_zone(cfg.windows_window_zones, monitor, placement['zone'], fancy)
     return monitor, rectangle, label, placement['state']

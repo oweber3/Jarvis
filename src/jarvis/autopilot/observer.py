@@ -244,9 +244,10 @@ class Observer:
                 hidden.append(covered)
         return hidden
 
-    def _capture(self, hwnd: int, rect: Rect, controls: Any, cancel: Any) -> Any:
+    def _capture(self, hwnd: int, rect: Rect, controls: Any, cancel: Any, *, shared: bool = True) -> Any:
         """The window's pixels, with password fields and everything of an excluded application blacked out. Raises
-        ``OSError`` when it cannot be known what has to be hidden."""
+        ``OSError`` when it cannot be known what has to be hidden. A picture that is not ``shared`` is only compared
+        here and forgotten, so the window is not read a second time to prove that nothing moved meanwhile."""
         if controls is None or not controls.complete:
             raise OSError("password fields unknown")
         def take():
@@ -259,11 +260,12 @@ class Observer:
         image = _bounded(take, _CAPTURE_TIMEOUT_SEC)
         if cancel is not None and cancel.is_set():
             raise RequestCancelled()
-        after = _bounded(lambda: self._screen.controls(hwnd, rect), _CONTROLS_TIMEOUT_SEC)
-        if (not after.complete or after.protected != controls.protected
-                or self._front()["hwnd"] != hwnd or self._screen.bounds(hwnd) != rect
-                or self._hidden(hwnd, rect) != hidden):
-            raise OSError("the window or its protected regions changed during capture")
+        if shared:
+            after = _bounded(lambda: self._screen.controls(hwnd, rect), _CONTROLS_TIMEOUT_SEC)
+            if (not after.complete or after.protected != controls.protected
+                    or self._front()["hwnd"] != hwnd or self._screen.bounds(hwnd) != rect
+                    or self._hidden(hwnd, rect) != hidden):
+                raise OSError("the window or its protected regions changed during capture")
         hidden += [covered for field_rect in controls.protected if (covered := overlaps(rect, field_rect))]
         for left, top, right, bottom in hidden:
             image.paste((0, 0, 0), (left - rect[0], top - rect[1], right - rect[0], bottom - rect[1]))
@@ -370,7 +372,7 @@ class Observer:
         thumb = None
         if not controls_only and self.captures_allowed and (picture or len(named) < MIN_NAMED_CONTROLS):
             try:
-                thumb = self._capture(hwnd, rect, found, cancel).convert("L")
+                thumb = self._capture(hwnd, rect, found, cancel, shared=False).convert("L")
                 thumb.thumbnail((_THUMB_EDGE, _THUMB_EDGE))
             except Exception as exc:  # noqa: BLE001 - without a picture the controls alone tell
                 debug_log(f"glance capture unavailable ({type(exc).__name__})", "autopilot")
