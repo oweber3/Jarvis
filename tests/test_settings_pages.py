@@ -1,6 +1,7 @@
 """Public behaviour of the searchable, autosaving Settings window."""
 from collections import Counter
 import json
+import sys
 
 import pytest
 from PyQt6.QtCore import Qt
@@ -91,6 +92,7 @@ def test_all_settings_have_one_home_and_the_seven_pages_are_reachable(window):
     assert not any(b.text() == "Save" and b.isVisible() for b in window.findChildren(QPushButton))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Ready Sound uses Windows winsound playback")
 def test_ready_sound_is_on_by_default_and_saves_without_a_restart(window):
     window.set_daemon_state("listening")
     option = window._widgets["ready_sound_enabled"]
@@ -99,6 +101,12 @@ def test_ready_sound_is_on_by_default_and_saves_without_a_restart(window):
     option.click()
     assert config.read_config_file()["ready_sound_enabled"] is False
     assert "No restart" in window.save_status.text()
+
+
+@pytest.mark.parametrize("platform,shown", [("win32", True), ("darwin", False), ("linux", False)])
+def test_ready_sound_is_offered_only_on_windows(platform, shown):
+    keys = {fm.key for fm in sw.fields_for_platform(sw.FIELD_METADATA, platform)}
+    assert ("ready_sound_enabled" in keys) is shown
 
 
 def test_search_opens_collapsed_field_and_focuses_it(window, qapp):

@@ -107,7 +107,8 @@ def fields_for_platform(fields, platform):
     store = credentials.store_name(platform)
     result = []
     for fm in fields:
-        if platform != "win32" and (fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
+        if platform != "win32" and (fm.key == "ready_sound_enabled"
+                                    or fm.key.startswith(("windows_", "activity_log_", "gesture_snap_", "apple_music_"))
                                     or fm.key.endswith(("_share_activity_log", "_share_foreground_window", "_share_selected_text"))):
             continue
         description = fm.description.replace("Windows Credential Manager", store).replace("PC", "computer")
