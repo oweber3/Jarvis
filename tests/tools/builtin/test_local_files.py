@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch, mock_open
 import tempfile
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from src.jarvis.tools.builtin.local_files import LocalFilesTool
 from src.jarvis.tools.base import ToolContext
@@ -17,7 +18,7 @@ class TestLocalFilesTool:
     def setup_method(self):
         """Set up test fixtures."""
         self.tool = LocalFilesTool()
-        self.context = Mock(spec=ToolContext)
+        self.context = Mock(spec=ToolContext, cfg=SimpleNamespace(db_path=":memory:"))
         self.context.user_print = Mock()
 
     def test_tool_properties(self):
