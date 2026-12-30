@@ -166,9 +166,9 @@ Each can be passed untouched or skipped. An unchanged page writes nothing. A sav
 
 **ConnectPage** ("What else do you use?"): three rows saying whether calendar, email and smart home are on and where to set them up (no sign-in happens in the wizard), with the Apple Music switch.
 
-**TryItPage** ("Say something."): the test starts only from "Test microphone", listens for up to five seconds and shows the level on the orb. The verdict is in plain words. "Change microphone" reveals the list. A silent or refused microphone is met with advice that names the operating system's microphone permission setting, since a blocked microphone can deliver only silence.
+**TryItPage** ("Say something."): the test starts only from "Test microphone", listens for up to five seconds and shows the level on the orb. When it hears speech the question becomes "I can hear you."; otherwise the verdict is in plain words under the button. "Change microphone" reveals the list. A silent or refused microphone is met with advice that names the operating system's microphone permission setting, since a blocked microphone can deliver only silence.
 
-**CompletePage**: "I'm ready, Sam." (or "I'm ready."), up to three tips (follow-up speech, the tray, History > Memory) and **Start Jarvis**. It checks Ollama again, off the UI thread. When something is missing the question becomes "Almost ready" and a note says plainly what, and where to fix it; Jarvis speaks only once the check has answered. Exit is hidden, and returns on going Back. Opened on its own, as the screenshot tools do, it checks nothing.
+**CompletePage**: "I'm ready, Sam." (or "I'm ready."), four tips (a first question with the configured wake word, follow-up speech, the tray, History > Memory) and **Start Jarvis**. It checks Ollama again, off the UI thread. When something is missing the question becomes "Almost ready" and a note says plainly what, and where to fix it; Jarvis speaks only once the check has answered. Exit is hidden, and returns on going Back. Opened on its own, as the screenshot tools do, it checks nothing.
 
 ## Detection Functions
 

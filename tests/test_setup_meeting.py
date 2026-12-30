@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QWizard
+from PyQt6.QtWidgets import QLabel, QWizard
 
 from desktop_app import orb_widget, setup_look, setup_voice, setup_wizard, themes
 from desktop_app.orb_light import OrbState
@@ -610,6 +610,14 @@ def test_finishing_says_plainly_what_is_still_missing(speaker, open_wizard, worl
     # Jarvis never says he is ready while something he needs is missing.
     assert speaking(speaker, wizard).startswith("Almost ready")
     assert not any(line.startswith("I'm ready") for line in speaker.started)
+
+
+def test_the_finish_page_suggests_a_question_with_the_chosen_wake_word(speaker, open_wizard, world):
+    path = config.default_config_path()
+    settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    path.write_text(json.dumps({**settings, "wake_word": "friday"}), encoding="utf-8")
+    page = open_wizard().complete_page
+    assert any("Friday, what time is it?" in label.text() for label in page.findChildren(QLabel))
 
 
 def test_the_finish_page_has_nothing_to_warn_about_when_all_is_well(speaker, open_wizard, world):

@@ -458,7 +458,7 @@ def fake_microphone(audio, amplitude):
 
 
 @pytest.mark.parametrize("amplitude,verdict", [
-    (0.2, "Heard you"), (0.006, "Very quiet"), (0.0, "Nothing heard"),
+    (0.2, "Your microphone is working"), (0.006, "Very quiet"), (0.0, "Nothing heard"),
 ])
 def test_microphone_verdict_uses_levels(show_page, local_data, monkeypatch, amplitude, verdict):
     monkeypatch.setattr(meet_pages, "_MIC_TEST_SECONDS", 0.16)
@@ -468,6 +468,17 @@ def test_microphone_verdict_uses_levels(show_page, local_data, monkeypatch, ampl
     control(page, QPushButton, "Test microphone").click()
     wait_for(lambda: text_shown(page, verdict))
     assert closed.is_set()
+
+
+def test_choosing_another_microphone_withdraws_the_last_verdict(show_page, local_data, monkeypatch):
+    monkeypatch.setattr(meet_pages, "_MIC_TEST_SECONDS", 0.16)
+    fake_microphone(local_data.audio, 0.2)
+    _, page = show_page(meet_pages.TryItPage)
+    control(page, QPushButton, "Test microphone").click()
+    wait_for(lambda: text_shown(page, "Your microphone is working"))
+    page._microphone.activated.emit(0)
+    assert text_shown(page, "Say something")
+    assert not text_shown(page, "Your microphone is working")
 
 
 def test_microphone_reports_permission_denied(show_page, local_data):

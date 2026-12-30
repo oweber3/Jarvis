@@ -32,6 +32,7 @@ from jarvis.voice_levels import level_from_rms
 
 _LOG = "setup"
 _MIC_TEST_SECONDS = 5
+_HEARD = "Heard you."
 _MIC_TIMEOUT_MESSAGE = "The microphone took too long to respond. Try again or choose a different one."
 _CLOUD_MODES = {"codex": "Codex", "claude": "Claude", "api": "Custom API"}
 _VOICE_SELECTION_KEYS = {"tts_engine", "tts_piper_voice", "tts_piper_model_path", "tts_kokoro_voice"}
@@ -1159,7 +1160,7 @@ def _test_microphone(device, wait_until_quiet, worker):
                 break
     worker.check_cancelled()
     if peak >= 0.02:
-        return "Heard you."
+        return _HEARD
     if peak >= 0.002:
         return "Very quiet. Try speaking closer to the microphone."
     # A blocked microphone can open and deliver only silence, so permission is named here too.
@@ -1174,8 +1175,10 @@ class TryItPage(_OptionalPage):
     rings = True
     dot = "mic"
 
+    _ASK = ("Say something.", "I'll show you that I can hear you.")
+
     def __init__(self, parent=None):
-        super().__init__("Say something.", "I'll show you that I can hear you.", parent)
+        super().__init__(*self._ASK, parent=parent)
         self._test = _button("Test microphone", icon="microphone")
         self._test.clicked.connect(self._start_test)
         self._test.setEnabled(False)
@@ -1191,6 +1194,7 @@ class TryItPage(_OptionalPage):
         self._microphone.setMinimumContentsLength(24)
         self._microphone.hide()
         self._change.toggled.connect(self._microphone.setVisible)
+        self._microphone.activated.connect(self._microphone_chosen)
         _centred(self._body, self._microphone)
         self._body.addWidget(text_label(
             "The test listens for up to five seconds. It only checks the sound level.", "hint", centred=True))
@@ -1201,6 +1205,7 @@ class TryItPage(_OptionalPage):
         self.setLayout(self._body)
 
     def initializePage(self):
+        self.question(*self._ASK)
         settings = self._read_settings()
         saved = settings.get("voice_device")
         self._saved_device = str(saved) if saved not in (None, "", "system", "default") else ""
@@ -1233,6 +1238,11 @@ class TryItPage(_OptionalPage):
             index = self._microphone.count() - 1
         self._microphone.setCurrentIndex(max(0, index))
 
+    def _microphone_chosen(self, _index):
+        """What an earlier test heard says nothing about a different microphone."""
+        self.question(*self._ASK)
+        self._show_status("")
+
     def _quiet(self, quiet):
         """Jarvis never speaks into an open microphone."""
         voice = getattr(self.wizard(), "voice", None)
@@ -1245,6 +1255,7 @@ class TryItPage(_OptionalPage):
             return
         self._test.setEnabled(False)
         self._microphone.setEnabled(False)
+        self.question(*self._ASK)
         voice = self._quiet(True)
         wait_until_quiet = voice.wait_until_quiet if voice is not None else lambda _check: None
         self._show_status("Listening… speak normally.")
@@ -1287,7 +1298,11 @@ class TryItPage(_OptionalPage):
             self._show_status(_MIC_TIMEOUT_MESSAGE, "warning")
             return
         if worker.error is None:
-            self._show_status(worker.outcome)
+            if worker.outcome == _HEARD:
+                self.question("I can hear you.", "Your microphone is working.")
+                self._show_status("")
+            else:
+                self._show_status(worker.outcome)
             debug_log("Microphone test finished", _LOG)
             return
         message = str(worker.error).casefold()

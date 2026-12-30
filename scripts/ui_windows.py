@@ -66,9 +66,19 @@ class _MemoryCredentialStore:
         self.items.pop((service, username), None)
 
 
+class _SilentVoice:
+    """Stands in for setup's speaking voice: never ready, never downloaded."""
+
+    def ready(self, values):
+        return False
+
+    def fetch(self, values, check_cancelled):
+        pass
+
+
 @contextmanager
 def isolated() -> Iterator[Path]:
-    """Isolate configuration, credentials, the orb state file, the network and worker threads."""
+    """Isolate configuration, credentials, the orb state file, the network, worker threads and speech."""
     with TemporaryDirectory(prefix="jarvis-ui-") as temporary, ExitStack() as stack:
         root = Path(temporary)
         stack.enter_context(patch.dict(os.environ, {
@@ -78,11 +88,12 @@ def isolated() -> Iterator[Path]:
         }))
         stack.enter_context(patch.object(
             socket.socket, "connect", side_effect=AssertionError("UI rendering must be offline")))
-        from desktop_app import face_widget
+        from desktop_app import face_widget, setup_voice
         from desktop_app.qt_worker import KeepAliveWorker
         import jarvis.credentials as credentials
         stack.enter_context(patch.object(
             KeepAliveWorker, "start", side_effect=AssertionError("UI rendering must not start workers")))
+        stack.enter_context(patch.object(setup_voice, "default_engine", _SilentVoice))
         stack.enter_context(patch.object(credentials, "_backend", _MemoryCredentialStore()))
         stack.enter_context(patch.object(face_widget, "_get_jarvis_state_file", lambda: str(root / "jarvis_state")))
         stack.enter_context(patch.object(face_widget, "_jarvis_state_instance", None))

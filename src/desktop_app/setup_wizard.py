@@ -3729,13 +3729,12 @@ class LocationPage(ScrollableWizardPage):
             status_parts.append("GeoIP2 library not installed (pip install geoip2)")
         elif not is_location_available():
             db_path = _get_database_path()
-            status_parts.append("GeoLite2 database not found")
-            status_parts.append(f"   Expected location: {db_path}")
+            status_parts.append("Jarvis needs a free location file (GeoLite2) to work this out on your PC.")
+            status_parts.append("You can skip this and name the place when you ask.")
             status_parts.append("")
-            status_parts.append("   To set up:")
-            status_parts.append("   1. Register at: maxmind.com/en/geolite2/signup")
-            status_parts.append("   2. Download GeoLite2-City (MMDB format)")
-            status_parts.append(f"   3. Save as: {db_path}")
+            status_parts.append("1. Sign up at maxmind.com/en/geolite2/signup")
+            status_parts.append("2. Download GeoLite2-City (MMDB format)")
+            status_parts.append(f"3. Save it as {db_path}")
         else:
             status_parts.append("GeoLite2 database found")
             try:
@@ -4307,7 +4306,7 @@ class MCPPage(ScrollableWizardPage):
 
         # One row for each wizard-featured entry
         inner_layout = QVBoxLayout()
-        inner_layout.setSpacing(2)
+        inner_layout.setSpacing(18)
 
         self._checkboxes: Dict[str, QCheckBox] = {}
         for entry in get_wizard_entries():
@@ -4641,6 +4640,7 @@ class CompletePage(ScrollableWizardPage):
     skippable = False
 
     _TIPS = (
+        "Say \"{wake_word}, what time is it?\" to try me out.",
         "After I reply, carry straight on. There's no need to say my name again.",
         "I live in your system tray (the menu bar on macOS). Right-click me for settings.",
         "Open History > Memory there to see what I remember.",
@@ -4658,8 +4658,9 @@ class CompletePage(ScrollableWizardPage):
         self._missing = text_label("", "notice_warning", centred=True)
         self._missing.hide()
         layout.addWidget(self._missing)
+        wake_word = str(_saved_settings().get("wake_word") or get_default_config()["wake_word"]).strip().title()
         for tip in self._TIPS:
-            layout.addWidget(text_label(tip, "setupTip", centred=True))
+            layout.addWidget(text_label(tip.format(wake_word=wake_word), "setupTip", centred=True))
         self.setLayout(layout)
 
     def initializePage(self):

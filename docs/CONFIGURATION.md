@@ -17,7 +17,7 @@ Most users won't need to change anything. Open **Settings…** from the tray men
 
 By default Jarvis runs everything locally through [Ollama](https://ollama.com): no API keys, nothing leaves your machine. If you already run an OpenAI-compatible server you can point Jarvis at it instead. Your data still only travels to the servers you control.
 
-Pick the provider in the Setup Wizard (**Choose everything myself**, after speech recognition), or under **Settings → Advanced**. No JSON editing required. On the OpenAI-compatible page the wizard does the legwork for you: it auto-detects running local servers, offers a one-click preset for your app, and when you press **Connect** it loads the server's model list and checks the chosen model for chat, tool calling, and embeddings, so you know it works before you finish setup.
+Pick the provider in the Setup Wizard (**I'd rather choose every setting**, after speech recognition), or under **Settings → Advanced**. No JSON editing required. On the OpenAI-compatible page the wizard does the legwork for you: it auto-detects running local servers, offers a one-click preset for your app, and when you press **Connect** it loads the server's model list and checks the chosen model for chat, tool calling, and embeddings, so you know it works before you finish setup.
 
 Both provider paths include a model-memory budget. Ollama uses its known model estimates; the OpenAI-compatible page lets you edit estimates because servers usually expose model names but not their memory needs. A server on another machine has a separate budget from Whisper on this machine. Estimates are guidance, not a guarantee: quantisation, context length and concurrent workloads affect actual use.
 
@@ -537,7 +537,7 @@ Hold a hotkey to record speech, release to paste the transcription into your edi
 - 🧹 **Filler word removal**: optional LLM-powered cleanup removes "um", "uh", "like", "you know" while preserving meaning
 - 📖 **Custom dictionary**: define `"wrong -> right"` replacements for jargon, names, and technical terms
 - 📜 **History window**: browse, copy, or delete past dictations from the system tray
-- 🎛️ **Easy setup**: configure dictation during the setup wizard (**Choose everything myself**) or anytime in Settings (hotkey dropdown, filler removal toggle, custom dictionary editor)
+- 🎛️ **Easy setup**: configure dictation during the setup wizard (**I'd rather choose every setting**) or anytime in Settings (hotkey dropdown, filler removal toggle, custom dictionary editor)
 
 Customise the hotkey in Settings or `config.json`:
 ```json
@@ -614,7 +614,7 @@ If your ISP uses carrier-grade NAT (CGNAT), Jarvis automatically resolves your t
 }
 ```
 
-**Setup:** Register for a free [MaxMind GeoLite2](https://www.maxmind.com/en/geolite2/signup) account, download the City database (MMDB format), and save it to `~/.local/share/jarvis/geoip/GeoLite2-City.mmdb`. The setup wizard's **Choose everything myself** route guides you through this when location detection fails.
+**Setup:** Register for a free [MaxMind GeoLite2](https://www.maxmind.com/en/geolite2/signup) account, download the City database (MMDB format), and save it to `~/.local/share/jarvis/geoip/GeoLite2-City.mmdb`. The setup wizard's **I'd rather choose every setting** route guides you through this when location detection fails.
 
 </details>
 
