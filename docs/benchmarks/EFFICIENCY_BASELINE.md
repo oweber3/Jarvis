@@ -287,6 +287,22 @@ Start-up timeline after the change (first after run): the listener's microphone 
 | 11 | Trim imports | Not done | Measured on `develop`: the only avoidable import is `pkg_resources` (0.13 s, pulled in by `webrtcvad`), and avoiding it means depending on that package's private C module. The other heavy imports (`rapidfuzz`, `requests`, `sounddevice`, `numpy`) are needed during start-up anyway, so deferring them only moves the time. |
 | 12 | Web chat hub idle sleep | Not done | `remote/remote.spec.md` promises the phone's poll wakes "within half a second" (the hub's 0.5 s tick), and `webchat/webchat.spec.md` requires every turn to be mirrored into the open chat whether or not a page is open; the gain was 0.06 % of one core |
 
+## Desktop start, from the click to being heard
+
+Measured on the real display with `efficiency_harness/time_startup.py`: the real desktop app, the real microphone opened with its sound replaced, a copy of the owner's settings, the owner's GPU, and every Ollama model unloaded first. "Personal copy" is `main` of the owner's private copy (`f4f72dfe`), which loads everything before it listens. Runs alternated between the two, five each, so other work on the PC affected both equally.
+
+| Median of 5 (range) | Personal copy | Microphone first | Ratio |
+|---|---:|---:|---:|
+| First window | 0.96 s (0.95 to 1.05) | **0.45 s** (0.43 to 0.46) | 2.1x |
+| Speech is being kept | 9.99 s (9.65 to 10.25) | **0.71 s** (0.68 to 0.75) | **14x** |
+| "Listening!", every model loaded | 9.99 s (9.65 to 10.25) | **4.55 s** (4.43 to 4.88) | 2.2x |
+
+On an idle PC the same measures are 7.85 s for the personal copy (3 runs), and 0.60 s and 3.34 s with the microphone first (3 runs).
+
+Speech check: "Jarvis, what time is it?" played into the microphone stream 1.0 s after the click. With the microphone first it is answered aloud at 4.3 s. `develop` at `ab8c7d4` never hears it, because it starts listening at 6.8 s.
+
+What is left between 0.7 s and "Listening!" is loading the speech model onto the graphics card and the voice; both run at the same time.
+
 ## Reproducing
 
 1. Copy `~/.config/jarvis/config.json` and the database to a temporary folder, point `db_path` at the copy, and turn off anything that acts on the outside world (extensions, gestures, TV, phone access). Point `JARVIS_CONFIG_PATH` at the copy.
@@ -304,3 +320,5 @@ QT_QPA_PLATFORM=offscreen python docs/benchmarks/efficiency_harness/bench_deskto
 ```
 
 `run_bench.py` writes logs and JSON to `BENCH_OUT` (default: the current folder). `BENCH_CHAT="..."` sends one chat message after start-up, to measure shutdown with a conversation to save. Imports: `python -X importtime -c "import jarvis.daemon" 2> imports.txt`. Main-thread profile: `python -m cProfile -o smoke.prof docs/benchmarks/efficiency_harness/bench_daemon.py smoke`, then `pst.py smoke.prof`.
+
+Desktop start: `python docs/benchmarks/efficiency_harness/time_startup.py <checkout> <config.json> --runs 5 --cold-models`, with no other Jarvis running. `--speech <file.f32> --speech-at 1.0` plays a recording into the microphone stream.
