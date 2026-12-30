@@ -9,6 +9,8 @@ Jarvis's own voice.
 
 from collections import deque
 import queue
+import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -399,3 +401,71 @@ def test_stopping_the_listener_closes_the_capture_stream(audio, clock):
     stream = obj._capture_stream
     obj._close_capture()
     assert not stream.alive and obj._capture_stream is None
+
+
+@pytest.mark.parametrize('mode', ['mic', 'no_mic', 'busy', 'still_missing', 'start_failed'])
+def test_output_recovery_only_retries_before_playback_and_preserves_capture(audio, monkeypatch, mode):
+    from tests.test_tts_utterance import Voice, make_tts
+    from tests.test_tts_voice_outputs import ManualStream
+
+    listener = make_listener(audio, voice_device='1') if mode == 'mic' else None
+    other = audio.other_stream() if mode == 'busy' else None
+    playback, restarts, attempts = [], [], []
+    done = threading.Event()
+    player = make_tts(Voice())
+    monkeypatch.setattr(ManualStream, 'instances', [])
+
+    def terminate():
+        restarts.append([s for s in audio.streams if s.alive])
+        original_stop()
+        audio.present.reverse()  # the selected microphone changes index
+
+    class Speaker(ManualStream):
+        def start(self):
+            super().start()
+            self.play_block()
+            if mode == 'start_failed':
+                raise OSError()
+
+    def open_output(**kwargs):
+        attempts.append(audio.refreshes)
+        if mode == 'still_missing' or (not audio.refreshes and mode != 'start_failed'):
+            raise OSError()
+        return Speaker(**kwargs)
+
+    monkeypatch.setattr('sounddevice._terminate', terminate)
+    monkeypatch.setattr('sounddevice._initialize', audio._initialize)
+    monkeypatch.setattr('sounddevice.OutputStream', open_output)
+    original_stop = audio._terminate
+    monkeypatch.setattr(audio, '_terminate', terminate)
+
+    def finish(outcome):
+        playback.append(outcome)
+        done.set()
+
+    try:
+        player.speak('One.', completion_callback=lambda: finish('done'), failure_callback=lambda: finish('failed'))
+        deadline = time.monotonic() + 3
+        while not done.wait(.01) and time.monotonic() < deadline:
+            if listener:
+                listener._recover_capture()
+            for stream in ManualStream.instances:
+                if stream.active:
+                    stream.play_all()
+        assert done.is_set()
+        recovered = mode in ('mic', 'no_mic')
+        assert playback == ['done' if recovered else 'failed']
+        retry = mode not in ('busy', 'start_failed')
+        assert attempts == ([0, 1] if retry else [0])
+        assert restarts == ([[]] if retry else [])
+        if recovered or mode == 'start_failed':
+            assert sum(np.count_nonzero(s.played) for s in ManualStream.instances) == 1024
+        if listener:
+            assert listener._capture_stream.handle[0] == 'Microphone (USB Mic)'
+            assert listener._capture_stream.deliver()
+        if other:
+            assert other.active
+    finally:
+        player.stop()
+        if listener:
+            listener._close_capture()

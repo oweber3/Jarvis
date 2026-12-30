@@ -46,6 +46,20 @@ The first-audio callback runs once when playback starts. The duration callback r
 
 `utterance.spoken_text` records preprocessed submissions as their first samples reach an audible output. `get_last_spoken_text()` returns the text of the most recent utterance to reach an output. A new submission waiting in the synthesiser, the PC buffer or a cancelled queue contributes nothing. The unit of echo tracking is one append, including the single submission made by `speak`. There is no word alignment within a submission. `utterance.timeline` pairs each of those submissions with the wall time its playback began, and `utterance.interrupted` tells whether the utterance was cancelled before it had played to its end.
 
+## Speaker recovery
+
+If the PC output stream cannot open, Piper and Kokoro retry the open once
+after a successful device refresh. The player keeps the first audio block.
+It never retries a start or playback failure, since audio may already have
+reached an output. Cancellation also prevents the retry.
+
+The shared PortAudio lock protects device refreshes. A refresh requires
+every stream to be closed, including previews and the microphone permission
+probe. When only listener capture is open, the player asks the listener to
+refresh between utterances and waits up to 1.5 seconds outside the lock.
+If a refresh is unsafe, times out or fails, the usual playback failure
+path applies.
+
 ## Engines
 
 - **Piper** (`PiperTTS`): synthesis yields one chunk per sentence and playback starts with the first chunk while the rest are synthesised. Piper inserts the configured silence between non-empty chunks, including across appends, with no initial or trailing gap. The same samples reach the PC, extra voice outputs and `render`. Each utterance uses one playback stream and one selection of extra voice output (`extensions/extensions.spec.md`, Voice outputs). Ducking, interruption, timing and voice levels apply across all its sentences.

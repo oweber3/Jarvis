@@ -611,13 +611,13 @@ def _close_stream(stream: Any) -> None:
     if stream is None:
         return
     with portaudio_lock:
-        stream_closed(stream)
         try:
             stream.stop()
         except Exception as exc:
             debug_log(f"stream.stop() failed: {exc}", "dictation")
         try:
             stream.close()
+            stream_closed(stream)
         except Exception as exc:
             debug_log(f"stream.close() failed: {exc}", "dictation")
 
@@ -991,13 +991,13 @@ class DictationEngine:
                 rms = math.sqrt(float((frame.astype("float32") ** 2).mean()))
                 voice_levels.publish(voice_levels.Voice.MICROPHONE, voice_levels.level_from_rms(rms))
 
-        with _suppress_stderr():
+        with _suppress_stderr(), portaudio_lock:
             stream, rate, _channels = open_input_stream(
                 sd, native_rate, 100, stream_kwargs,
                 callback=callback, log_category='dictation',
                 fallback_rate=self._target_sample_rate,
             )
-        stream_opened(stream)
+            stream_opened(stream)
         try:
             with portaudio_lock:
                 stream.start()
@@ -1309,13 +1309,13 @@ class DictationEngine:
             native_rate = self._target_sample_rate
 
         try:
-            with _suppress_stderr():
+            with _suppress_stderr(), portaudio_lock:
                 stream, self._stream_sample_rate, channels = open_input_stream(
                     sd, native_rate, 100, stream_kwargs,
                     callback=self._audio_callback, log_category='dictation',
                     fallback_rate=self._target_sample_rate,
                 )
-            stream_opened(stream)
+                stream_opened(stream)
             debug_log(
                 f'dictation stream at {self._stream_sample_rate} Hz, {channels} channel(s) '
                 f'(resamples to {self._target_sample_rate} Hz)', 'dictation',

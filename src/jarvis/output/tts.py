@@ -17,7 +17,7 @@ from ..assistant_state import AssistantState, set_state
 from .. import voice_levels
 from ..debug import debug_log
 from ..desktop_events import DesktopEvent, emit as emit_desktop_event
-from ..utils.audio_lock import portaudio_lock, stream_closed, stream_opened
+from ..utils.audio_lock import portaudio_lock, refresh_audio_devices, stream_closed, stream_opened
 from . import kokoro
 from .model_download import download_verified
 from .piper_voices import PIPER_DEFAULT_VOICE, piper_models_dir, piper_voice_path
@@ -1080,12 +1080,20 @@ class PiperTTS(_QueuedTTS):
                     return
                 audio.append(samples, pcm, text)
                 if audio.stream is None:
+                    for attempt in range(2):
+                        try:
+                            with portaudio_lock:
+                                if reply._cancelled.is_set():
+                                    return
+                                audio.stream = sd.OutputStream(samplerate=rate, channels=1, dtype="int16",
+                                                               blocksize=1024, callback=audio_callback)
+                                stream_opened(audio.stream)
+                            break
+                        except Exception:
+                            if attempt or reply._cancelled.is_set() or not refresh_audio_devices(sd, pause_listener=True):
+                                raise
+                            debug_log("retrying speaker after device refresh", "tts")
                     with portaudio_lock:
-                        if reply._cancelled.is_set():
-                            return
-                        audio.stream = sd.OutputStream(samplerate=rate, channels=1, dtype="int16",
-                                                       blocksize=1024, callback=audio_callback)
-                        stream_opened(audio.stream)
                         if reply._cancelled.is_set():
                             return
                         audio.stream.start()
@@ -1116,8 +1124,8 @@ class PiperTTS(_QueuedTTS):
             with portaudio_lock:
                 if audio.stream is not None:
                     stream, audio.stream = audio.stream, None
-                    stream_closed(stream)
                     stream.close()
+                    stream_closed(stream)
 
 
 class KokoroTTS(PiperTTS):

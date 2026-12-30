@@ -25,7 +25,7 @@ from rapidfuzz import fuzz
 from .echo_detection import EchoDetector, Playback
 from ..autopilot import session as autopilot
 from .state_manager import StateManager, ListeningState
-from ..utils.audio_lock import open_stream_count, portaudio_lock, stream_closed, stream_opened
+from ..utils.audio_lock import portaudio_lock, refresh_audio_devices, stream_closed, stream_opened, take_refresh_request
 from ..utils.audio_capture import import_sounddevice, mono_capture, open_input_stream, resolve_input_device
 from .wake_detection import is_wake_word_detected, extract_query_after_wake, is_bare_wake_word
 from .transcript_buffer import TranscriptBuffer
@@ -2633,18 +2633,19 @@ class VoiceListener(threading.Thread):
 
     def _start_capture(self, stream_kwargs) -> int:
         """Open and start the capture stream on the selected input; returns its channel count."""
-        stream, rate, channels = open_input_stream(
-            sd, self._samplerate, self._frame_ms, stream_kwargs, callback=self._on_audio,
-        )
+        with portaudio_lock:
+            stream, rate, channels = open_input_stream(
+                sd, self._samplerate, self._frame_ms, stream_kwargs, callback=self._on_audio,
+            )
+            stream_opened(stream, listener=True)
         try:
             with portaudio_lock:
-                stream_opened(stream)
                 stream.start()
         except Exception:
             with portaudio_lock:
-                stream_closed(stream)
                 try:
                     stream.close()
+                    stream_closed(stream)
                 except Exception:
                     pass
             raise
@@ -2667,12 +2668,15 @@ class VoiceListener(threading.Thread):
         if stream is None:
             return
         with portaudio_lock:
-            stream_closed(stream)
-            for teardown in (stream.abort, stream.close):
-                try:
-                    teardown()
-                except Exception:
-                    pass
+            try:
+                stream.abort()
+            except Exception:
+                pass
+            try:
+                stream.close()
+                stream_closed(stream)
+            except Exception:
+                debug_log("microphone close failed, device refresh blocked", "voice")
 
     def _recover_capture(self, now=None) -> None:
         """Reopen the microphone after its stream stopped delivering audio.
@@ -2682,7 +2686,21 @@ class VoiceListener(threading.Thread):
         back in and the current default input, and are spaced further apart
         up to a cap so a missing microphone keeps being looked for.
         """
-        if not self._capture_lost or self._dictation_active or self._should_stop:
+        if self._dictation_active or self._should_stop:
+            return
+        if not self._capture_lost:
+            if not self.is_speech_active and (request := take_refresh_request(self._capture_stream)):
+                self._close_capture()
+                refreshed = self._refresh_audio_devices()
+                try:
+                    self._start_capture(self._capture_device_kwargs())
+                    self._clear_audio_buffers()
+                    self._last_audio_callback = time.monotonic()
+                except Exception as exc:
+                    debug_log(f"microphone reopen failed ({type(exc).__name__})", "voice")
+                    self._capture_lost = True
+                finally:
+                    request.set_result(refreshed)
             return
         now = time.monotonic() if now is None else now
         if now < self._capture_retry_at:
@@ -2728,29 +2746,10 @@ class VoiceListener(threading.Thread):
         raise ValueError("the selected microphone is not connected")
 
     def _refresh_audio_devices(self) -> bool:
-        """Re-read the system's audio devices; returns whether the list was refreshed.
-
-        PortAudio keeps the device list from when it started, and restarting it
-        closes every open stream, so this waits while any other stream is open
-        (Jarvis speaking, dictation recording) or the startup microphone check,
-        which opens its stream without the lock, is still running.
-        """
-        with portaudio_lock:
-            probe = self._mic_probe_thread
-            if open_stream_count() or (probe is not None and probe.is_alive()):
-                debug_log("audio device refresh deferred: other audio in use", "voice")
-                return False
-            try:
-                sd._terminate()
-            except Exception as exc:
-                debug_log(f"PortAudio stop before device refresh failed: {exc}", "voice")
-            try:
-                sd._initialize()
-            except Exception as exc:
-                debug_log(f"audio device refresh failed: {exc}", "voice")
-                return False
-        debug_log("audio device list refreshed", "voice")
-        return True
+        probe = self._mic_probe_thread
+        if probe is not None and probe.is_alive():
+            return False
+        return refresh_audio_devices(sd)
 
     def _check_audio_health(self, now=None):
         """Report capture failures outside the real-time callback, without recording audio."""
@@ -3547,6 +3546,8 @@ class VoiceListener(threading.Thread):
                     # the residual open/open race is minimal; the quick
                     # stop/close after a successful start stays guarded.
                     stream = None
+                    probe = threading.current_thread()
+                    stream_opened(probe)
                     try:
                         stream, _, _ = open_input_stream(
                             sd, self._samplerate, 100, stream_kwargs, serialise=False,
@@ -3564,8 +3565,12 @@ class VoiceListener(threading.Thread):
                             try:
                                 with portaudio_lock:
                                     stream.close()
+                                stream = None
                             except Exception:
                                 pass
+                    finally:
+                        if stream is None:
+                            stream_closed(probe)
 
                 check_thread = threading.Thread(target=_mic_check, daemon=True)
                 self._mic_probe_thread = check_thread

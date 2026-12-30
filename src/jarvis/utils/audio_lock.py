@@ -34,18 +34,22 @@ Accepted exceptions:
 """
 
 import threading
+from concurrent.futures import Future
+
+from ..debug import debug_log
 
 # Re-entrant so a guarded close inside a guarded open-fallback path is safe.
 portaudio_lock = threading.RLock()
 
 
 _open_streams: dict = {}
+_refresh_requests: dict[int, Future] = {}
 
 
-def stream_opened(stream) -> None:
+def stream_opened(stream, *, listener=False) -> None:
     """Record a PortAudio stream as open until ``stream_closed``."""
     with portaudio_lock:
-        _open_streams[id(stream)] = stream
+        _open_streams[id(stream)] = (stream, listener)
 
 
 def stream_closed(stream) -> None:
@@ -58,3 +62,52 @@ def open_stream_count() -> int:
     """How many recorded streams are open in this process."""
     with portaudio_lock:
         return len(_open_streams)
+
+
+def take_refresh_request(stream):
+    """Only the listener thread may interrupt its own capture for a refresh."""
+    if not _refresh_requests:
+        return None
+    with portaudio_lock:
+        if len(_open_streams) == 1 and id(stream) in _open_streams:
+            return _refresh_requests.pop(id(stream), None)
+    return None
+
+
+def refresh_audio_devices(sd, *, pause_listener=False) -> bool:
+    """Refresh an idle PortAudio, or ask the listener to do it between frames.
+
+    The player never waits with the device lock held. A busy listener can
+    miss the deadline without a stale request interrupting a later recording.
+    """
+    with portaudio_lock:
+        if not _open_streams:
+            try:
+                sd._terminate()
+            except Exception as exc:
+                debug_log(f"PortAudio stop failed ({type(exc).__name__})", "voice")
+            try:
+                sd._initialize()
+            except Exception as exc:
+                debug_log(f"Audio device refresh failed ({type(exc).__name__})", "voice")
+                return False
+            debug_log("audio device list refreshed", "voice")
+            return True
+        if not pause_listener or len(_open_streams) != 1:
+            return False
+        stream, listener = next(iter(_open_streams.values()))
+        if not listener or _refresh_requests:
+            return False
+        request = _refresh_requests[id(stream)] = Future()
+    try:
+        return request.result(timeout=1.5)
+    except TimeoutError:
+        debug_log("audio device refresh timed out", "tts")
+        return False
+    finally:
+        # A listener already servicing this request may still be inside a
+        # native device call. Do not wait for it again after the deadline.
+        if _refresh_requests.get(id(stream)) is request:
+            with portaudio_lock:
+                if _refresh_requests.get(id(stream)) is request:
+                    del _refresh_requests[id(stream)]

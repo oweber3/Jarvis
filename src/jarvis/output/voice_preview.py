@@ -70,8 +70,13 @@ def render_preview(values: Mapping[str, Any], text: str,
 def play(result: PreviewResult) -> None:
     """Play the preview on this PC's default output and wait for it to finish."""
     import sounddevice as sd
-    from ..utils.audio_lock import portaudio_lock
+    from ..utils.audio_lock import portaudio_lock, stream_closed, stream_opened
 
     with portaudio_lock:
         sd.play(result.samples, result.sample_rate)
-    sd.wait()
+        stream = sd.get_stream()
+        stream_opened(stream)
+    try:
+        sd.wait()
+    finally:
+        stream_closed(stream)

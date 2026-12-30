@@ -85,8 +85,12 @@ reopened by the listener loop, so listening never needs a restart:
   failures are debug logs. The desktop receives `MICROPHONE_UNAVAILABLE`
   once at the first reconnect attempt and `LISTENER_READY` once when
   non-silent audio returns. Opening the stream alone does not signal recovery.
-- A working stream stays on its device: a change of the system default input
-  is followed only when the stream stops delivering audio.
+- A working stream stays on its device until capture recovery or a speaker
+  refresh. If a speaker cannot open, the listener can briefly close its own
+  input between utterances, refresh the devices and reopen the selected
+  microphone using the same identity rules as capture recovery. A failed
+  reopen enters normal capture recovery. Dictation, other streams and the
+  permission probe prevent a refresh.
 
 Captured audio still queued from the lost stream is discarded with the
 utterance in progress.
