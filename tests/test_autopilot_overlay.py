@@ -10,93 +10,90 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+_ORB_CHOICES = ("blue", "grey", "violet", "emerald")
+
+
+def _over(colour, alpha, page):
+    """``colour`` at ``alpha`` composited over an opaque page colour."""
+    mixed = [
+        round(alpha * int(colour[i:i + 2], 16) + (1 - alpha) * int(page[i:i + 2], 16))
+        for i in (1, 3, 5)
+    ]
+    return "#%02x%02x%02x" % tuple(mixed)
+
+
+def _run_frames(overlay, count=12):
+    """Advance the overlay's animation by ``count`` frames of 40 ms without waiting."""
+    import time
+
+    for _ in range(count):
+        overlay._last_frame = time.monotonic() - 0.04
+        overlay._on_frame()
+        if overlay._leaving:
+            overlay._last_leave_frame = time.monotonic() - 0.04
+            overlay._on_leave_frame()
+
+
 # ------------------------------------------------------------- contrast / look
 
 
 class TestLookAndAccessibility:
-    def test_pill_and_label_colours_meet_wcag_aa_contrast(self):
+    def test_text_stays_readable_on_the_translucent_capsule_over_any_page(self):
         from desktop_app.autopilot_overlay import (
-            LABEL_BG_COLOUR,
             LABEL_TEXT_COLOUR,
             LEVEL_TEXT_COLOUR,
             PHASE_TEXT_COLOUR,
-            STOP_BG_COLOUR,
-            STOP_HOVER_COLOUR,
-            STOP_TEXT_COLOUR,
+            SURFACE_ALPHA,
             SURFACE_COLOUR,
             contrast_ratio,
         )
 
-        pairs = [
-            ("level", LEVEL_TEXT_COLOUR, SURFACE_COLOUR),
-            ("phase", PHASE_TEXT_COLOUR, SURFACE_COLOUR),
-            ("stop", STOP_TEXT_COLOUR, STOP_BG_COLOUR),
-            ("stop_hover", STOP_TEXT_COLOUR, STOP_HOVER_COLOUR),
-            ("label", LABEL_TEXT_COLOUR, LABEL_BG_COLOUR),
-        ]
-        for name, fg, bg in pairs:
-            assert contrast_ratio(fg, bg) >= 4.5, f"{name} contrast below 4.5:1"
+        assert SURFACE_ALPHA < 1.0
+        for page in ("#ffffff", "#000000"):
+            surface = _over(SURFACE_COLOUR, SURFACE_ALPHA, page)
+            for name, colour in (
+                ("status", PHASE_TEXT_COLOUR),
+                ("level", LEVEL_TEXT_COLOUR),
+                ("label", LABEL_TEXT_COLOUR),
+            ):
+                assert contrast_ratio(colour, surface) >= 4.5, f"{name} contrast below 4.5:1 over {page}"
 
-    def test_control_colours_meet_wcag_aa_contrast(self):
+    def test_stop_glyph_stands_out_on_the_button(self):
         from desktop_app.autopilot_overlay import (
-            CONTROL_LABEL_BORDER_COLOUR,
-            CONTROL_LEVEL_TEXT_COLOUR,
-            LABEL_BG_COLOUR,
-            LABEL_TEXT_COLOUR,
-            PHASE_TEXT_COLOUR,
             STOP_BG_COLOUR,
+            STOP_GLYPH_COLOUR,
             STOP_HOVER_COLOUR,
-            STOP_TEXT_COLOUR,
-            SURFACE_COLOUR,
             contrast_ratio,
         )
 
-        pairs = [
-            ("control_level", CONTROL_LEVEL_TEXT_COLOUR, SURFACE_COLOUR),
-            ("control_phase", PHASE_TEXT_COLOUR, SURFACE_COLOUR),
-            ("control_stop", STOP_TEXT_COLOUR, STOP_BG_COLOUR),
-            ("control_stop_hover", STOP_TEXT_COLOUR, STOP_HOVER_COLOUR),
-            ("control_label", LABEL_TEXT_COLOUR, LABEL_BG_COLOUR),
-            ("control_label_border", CONTROL_LABEL_BORDER_COLOUR, LABEL_BG_COLOUR),
-        ]
-        for name, fg, bg in pairs:
-            assert contrast_ratio(fg, bg) >= 4.5, f"{name} contrast below 4.5:1"
+        for surface in (STOP_BG_COLOUR, STOP_HOVER_COLOUR):
+            assert contrast_ratio(STOP_GLYPH_COLOUR, surface) >= 4.5
 
-    def test_control_border_hue_is_distinct_from_guide_and_wake_effect(self):
-        from PyQt6.QtGui import QColor
-
-        from desktop_app.autopilot_overlay import BORDER_COLOUR, CONTROL_BORDER_COLOUR
+    def test_guide_takes_its_tones_from_the_chosen_orb_colour(self):
+        from desktop_app.autopilot_overlay import level_tones
         from desktop_app.orb_widget import OrbState, state_colours
 
-        def hue_diff(hex_a: str, hex_b: str) -> int:
-            ha, hb = QColor(hex_a).hsvHue(), QColor(hex_b).hsvHue()
-            return min(abs(ha - hb), 360 - abs(ha - hb))
+        for name in _ORB_CHOICES:
+            assert level_tones("guide", name) == state_colours(OrbState.IDLE, name)
 
-        assert hue_diff(CONTROL_BORDER_COLOUR, BORDER_COLOUR) >= 30
-        for state in (OrbState.LISTENING, OrbState.THINKING, OrbState.SPEAKING):
-            for wake_hex in state_colours(state):
-                assert hue_diff(CONTROL_BORDER_COLOUR, wake_hex) >= 90, (
-                    f"control border too close to wake hue ({state})"
-                )
-
-    def test_border_hue_is_clearly_distinct_from_wake_effect(self):
+    def test_control_is_a_warm_tone_clearly_distinct_from_every_orb_colour(self):
         from PyQt6.QtGui import QColor
 
-        from desktop_app.autopilot_overlay import BORDER_COLOUR
-        from desktop_app.orb_widget import OrbState, state_colours
+        from desktop_app.autopilot_overlay import level_tones
 
-        border_hue = QColor(BORDER_COLOUR).hsvHue()
-        for state in (OrbState.LISTENING, OrbState.THINKING, OrbState.SPEAKING):
-            for wake_hex in state_colours(state):
-                wake_hue = QColor(wake_hex).hsvHue()
-                diff = min(abs(border_hue - wake_hue), 360 - abs(border_hue - wake_hue))
-                assert diff >= 90, f"border hue {border_hue} too close to wake hue {wake_hue} ({state})"
+        control = QColor(level_tones("control")[0]).hsvHue()
+        assert 10 <= control <= 45, "Control should read as soft warm orange, not as a red alarm"
+        for name in _ORB_CHOICES:
+            for tone in level_tones("guide", name):
+                hue = QColor(tone).hsvHue()
+                assert min(abs(control - hue), 360 - abs(control - hue)) >= 90, f"Control too close to {name}"
 
     def test_typography_and_stop_target_meet_minimums(self):
-        from desktop_app.autopilot_overlay import FONT_POINT_SIZE, STOP_MIN_HEIGHT
+        from desktop_app.autopilot_overlay import FONT_POINT_SIZE, SECONDARY_POINT_SIZE, STOP_SIZE
 
         assert FONT_POINT_SIZE >= 12.0
-        assert STOP_MIN_HEIGHT >= 28
+        assert 9.0 <= SECONDARY_POINT_SIZE < FONT_POINT_SIZE
+        assert STOP_SIZE >= 28
 
 
 # --------------------------------------------------------------- mixed-DPI math
@@ -593,12 +590,12 @@ class TestAutopilotOverlayController:
         assert phase == "Listening"
         stop_btn = overlay._pill.findChild(QPushButton)
         assert stop_btn is not None
-        assert stop_btn.text() == "Stop"
-        assert stop_btn.height() >= 28
-        assert bool(stop_btn.accessibleName())
-        assert overlay._pill_level_label.font().pointSizeF() >= 12.0
+        assert stop_btn.text() == ""
+        assert stop_btn.width() == stop_btn.height() >= 28
+        assert stop_btn.accessibleName() == "Stop Guide"
         assert overlay._pill_phase_label.font().pointSizeF() >= 12.0
-        assert stop_btn.font().pointSizeF() >= 12.0
+        assert overlay._pill_level_label.font().pointSizeF() >= 9.0
+        assert overlay._pill_level_label.isVisible()
 
         # Pill sits top-centre inside the primary screen's available geometry.
         assert _contains(_two_screens()[0].available, overlay._pill.geometry().getRect())
@@ -657,16 +654,303 @@ class TestAutopilotOverlayController:
             assert _contains(_two_screens()[0].available, overlay._pill.geometry().getRect())
         overlay.shutdown()
 
-    def test_live_words_are_plain_text_and_clear_on_the_next_phase(self, qapp, monkeypatch):
+    def test_live_words_show_under_the_capsule_as_plain_text_and_clear_on_the_next_phase(self, qapp, monkeypatch):
         from PyQt6.QtCore import Qt
 
         overlay, _ = self._make(qapp, monkeypatch)
         self._open_and_expose(qapp, overlay, 2)
+        assert not overlay._caption_window.isVisible()
         overlay.handle({"type": "phase", "session": 2, "phase": "listening", "detail": "<b>open</b>"})
-        assert overlay._pill_phase_label.textFormat() == Qt.TextFormat.PlainText
-        assert "<b>open</b>" in overlay._pill_phase_label.text()
+        assert overlay._pill_detail_label.textFormat() == Qt.TextFormat.PlainText
+        assert overlay._pill_detail_label.text() == "<b>open</b>"
+        assert overlay._pill_phase_label.text() == "Listening"
+        assert overlay._caption_window.isVisible()
+        assert overlay._caption_window.y() >= overlay._pill.geometry().bottom()
         overlay.handle({"type": "phase", "session": 2, "phase": "acting"})
         assert overlay._pill_phase_label.text() == "Working"
+        assert overlay._pill_detail_label.text() == ""
+        assert not overlay._caption_window.isVisible()
+        overlay.shutdown()
+
+    def test_long_live_words_are_elided_inside_the_screen(self, qapp, monkeypatch):
+        from desktop_app.autopilot_overlay import CAPTION_MAX_WIDTH
+
+        overlay, _ = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        words = "first " + "middle " * 14 + "newest"
+        overlay.handle({"type": "phase", "session": 2, "phase": "listening", "detail": words})
+        heard = overlay._pill_detail_label.shown_text()
+        assert heard.endswith("newest") and heard.startswith("\u2026"), "the newest words stay in view"
+        assert overlay._caption_window.width() <= CAPTION_MAX_WIDTH
+        assert _contains(_two_screens()[0].available, overlay._caption_window.geometry().getRect())
+
+        overlay.handle({"type": "phase", "session": 2, "phase": "thinking", "detail": words})
+        reason = overlay._pill_detail_label.shown_text()
+        assert reason.startswith("first") and reason.endswith("\u2026")
+        overlay.shutdown()
+
+    def test_capsule_and_stop_stay_put_while_status_and_live_words_change(self, qapp, monkeypatch):
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtWidgets import QPushButton
+
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, overlay, 2)
+        stop = overlay._pill.findChild(QPushButton)
+        capsule = overlay._pill.geometry()
+        button = stop.mapToGlobal(QPoint(0, 0))
+        for phase in ("listening", "looking", "thinking", "showing", "acting", "paused", "asking"):
+            for detail in ("", "a few words", "word " * 24):
+                overlay.handle({"type": "phase", "session": 2, "phase": phase, "detail": detail})
+                qapp.processEvents()
+                assert overlay._pill.geometry() == capsule
+                assert stop.mapToGlobal(QPoint(0, 0)) == button
+        overlay.shutdown()
+
+    def test_status_text_crossfades_only_when_animations_are_on(self, qapp, monkeypatch):
+        overlay, _ = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        _run_frames(overlay)
+        overlay.handle({"type": "phase", "session": 2, "phase": "thinking"})
+        assert overlay._pill_phase_label.is_fading()
+        _run_frames(overlay)
+        assert not overlay._pill_phase_label.is_fading()
+        overlay.shutdown()
+
+        still, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, still, 3)
+        still.handle({"type": "phase", "session": 3, "phase": "thinking"})
+        assert not still._pill_phase_label.is_fading()
+        still.shutdown()
+
+    def test_stop_button_is_a_round_white_button_with_a_dark_square(self, qapp, monkeypatch):
+        from PyQt6.QtWidgets import QPushButton
+
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, overlay, 2)
+        stop = overlay._pill.findChild(QPushButton)
+        image = overlay._pill.grab().toImage()
+        box = stop.geometry()
+        middle = box.center()
+        assert image.pixelColor(middle.x(), middle.y()).lightness() < 80, "dark square glyph"
+        assert image.pixelColor(middle.x(), box.top() + 3).lightness() > 200, "white disc"
+        assert image.pixelColor(box.left() + 1, box.top() + 1).lightness() < 80, "round: the capsule shows at its corners"
+        overlay.shutdown()
+
+    def test_the_orb_never_holds_up_the_session(self, qapp, monkeypatch):
+        """Starting the GPU for the first orb takes about a second, longer than a session may wait to be shown."""
+        overlay, _ = self._make(qapp, monkeypatch)
+        orb_on_screen = []
+        overlay.request.connect(lambda _request: orb_on_screen.append(overlay._orb_window.isVisible()))
+        self._open_and_expose(qapp, overlay, 2)
+        assert orb_on_screen == [False]
+        _run_frames(overlay, 20)
+        assert overlay._orb_window.isVisible()
+        assert overlay._orb_window.windowOpacity() == pytest.approx(1.0, abs=0.01)
+        overlay.shutdown()
+
+        still, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, still, 3)
+        assert still._orb_window.isVisible()
+        still.shutdown()
+
+    def test_orb_reflects_the_phase(self, qapp, monkeypatch):
+        from desktop_app.orb_widget import OrbState
+
+        overlay, _ = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        _run_frames(overlay, 20)
+        orb = overlay._orb_window.orb
+        assert overlay._orb_window.isVisible()
+        assert 56 <= round(orb.width() * 0.8) <= 64
+        assert orb.orb_state is OrbState.LISTENING
+        expected = {
+            "looking": OrbState.THINKING,
+            "thinking": OrbState.THINKING,
+            "showing": OrbState.SPEAKING,
+            "acting": OrbState.SPEAKING,
+            "paused": OrbState.IDLE,
+            "asking": OrbState.LISTENING,
+        }
+        for phase, state in expected.items():
+            overlay.handle({"type": "phase", "session": 2, "phase": phase})
+            assert orb.orb_state is state, phase
+        # The orb overlaps the top of the capsule.
+        circle_bottom = overlay._orb_window.geometry().center().y() + orb.width() * 0.4
+        assert overlay._pill.y() < circle_bottom < overlay._pill.y() + 20
+        overlay.shutdown()
+
+    def test_only_the_capsule_takes_the_mouse(self, qapp, monkeypatch):
+        from PyQt6.QtCore import Qt
+
+        overlay, _ = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        overlay.handle({"type": "phase", "session": 2, "phase": "listening", "detail": "open the menu"})
+        for window in (overlay._orb_window, overlay._caption_window):
+            flags = window.windowFlags()
+            assert flags & Qt.WindowType.WindowTransparentForInput
+            assert flags & Qt.WindowType.WindowDoesNotAcceptFocus
+            assert flags & Qt.WindowType.WindowStaysOnTopHint
+            assert window.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        overlay.shutdown()
+
+    @pytest.mark.parametrize("window", ["_OrbWindow", "_CaptionWindow"])
+    def test_a_failing_decoration_never_stops_the_session_or_hides_stop(self, qapp, monkeypatch, window):
+        from PyQt6.QtWidgets import QPushButton
+
+        import desktop_app.autopilot_overlay as mod
+
+        overlay, emitted = self._make(qapp, monkeypatch)
+        logs = []
+        monkeypatch.setattr(mod, "debug_log", lambda msg, cat="": logs.append(msg))
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("decoration-secret")
+
+        monkeypatch.setattr(mod, window, boom)
+        self._open_and_expose(qapp, overlay, 2)
+        overlay.handle({"type": "phase", "session": 2, "phase": "acting", "detail": "words"})
+        assert emitted == [{"type": "shown", "session": 2}]
+        assert overlay.session() == 2
+        stop = overlay._pill.findChild(QPushButton)
+        assert stop.isVisible()
+        assert all("decoration-secret" not in message for message in logs)
+        stop.click()
+        assert emitted[-1] == {"type": "stop"}
+
+    def test_an_orb_that_cannot_paint_falls_back_to_a_plain_disc(self, qapp, monkeypatch):
+        overlay, emitted = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        orb = overlay._orb_window.orb
+
+        def boom(*_args, **_kwargs):
+            raise ValueError("no picture")
+
+        monkeypatch.setattr(orb.renderer, "draw", boom)
+        image = orb.grab().toImage()
+        assert image.pixelColor(image.width() // 2, image.height() // 2).alpha() > 200
+        assert overlay.session() == 2
+        assert emitted == [{"type": "shown", "session": 2}]
+        overlay.shutdown()
+
+    def test_eases_in_with_a_small_move(self, qapp, monkeypatch):
+        from desktop_app.autopilot_overlay import PILL_TOP_MARGIN
+
+        overlay, _ = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        rest = _two_screens()[0].available[1] + PILL_TOP_MARGIN
+        assert overlay._pill.windowOpacity() < 0.5
+        assert overlay._pill.y() < rest
+        _run_frames(overlay, 20)
+        assert overlay._pill.windowOpacity() == pytest.approx(1.0, abs=0.01)
+        assert overlay._orb_window.windowOpacity() == pytest.approx(1.0, abs=0.01)
+        assert overlay._pill.y() == rest
+        overlay.shutdown()
+
+        still, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, still, 3)
+        assert still._pill.windowOpacity() == pytest.approx(1.0, abs=0.01)
+        assert still._pill.y() == rest
+        still.shutdown()
+
+    def test_close_fades_out_while_stop_shutdown_and_a_new_session_clear_at_once(self, qapp, monkeypatch):
+        from PyQt6.QtWidgets import QPushButton
+
+        overlay, emitted = self._make(qapp, monkeypatch)
+        self._open_and_expose(qapp, overlay, 2)
+        _run_frames(overlay, 20)
+        capsule = overlay._pill
+        overlay.handle({"type": "close", "session": 2})
+        assert overlay.session() is None and overlay._pill is None
+        assert capsule.isVisible(), "still fading"
+        assert not capsule.findChild(QPushButton).isEnabled()
+        _run_frames(overlay)
+        assert overlay._leaving == []
+        assert not overlay._leave_timer.isActive()
+
+        for ending in ("shutdown", "open"):
+            self._open_and_expose(qapp, overlay, 3)
+            overlay.handle({"type": "close", "session": 3})
+            fading = list(overlay._leaving)
+            assert fading
+            if ending == "shutdown":
+                overlay.shutdown()
+            else:
+                overlay.handle({"type": "open", "session": 4, "level": "guide"})
+            assert overlay._leaving == []
+            assert not any(window.isVisible() for window in fading)
+            overlay.shutdown()
+
+        self._open_and_expose(qapp, overlay, 5)
+        windows = [overlay._pill, overlay._orb_window, *overlay._border_windows]
+        overlay._pill.findChild(QPushButton).click()
+        assert overlay._leaving == []
+        assert not any(window.isVisible() for window in windows)
+
+        still, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, still, 6)
+        still.handle({"type": "close", "session": 6})
+        assert still._leaving == []
+
+    def test_frame_is_a_thin_soft_inward_glow(self, qapp, monkeypatch):
+        from desktop_app.autopilot_overlay import BORDER_STRIP
+
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, overlay, 2)
+        image = overlay._border_windows[0].grab().toImage()
+        fade = [image.pixelColor(200, y).alpha() for y in range(BORDER_STRIP)]
+        assert fade[0] > 180, "noticeable at the edge"
+        assert all(a >= b for a, b in zip(fade, fade[1:])), "only fades inwards"
+        assert fade[8] < fade[0] / 2, "thin"
+        assert fade[-1] < 12, "no hard inner edge"
+        overlay.shutdown()
+
+    def test_guide_frame_follows_a_change_of_orb_colour(self, qapp, monkeypatch):
+        from desktop_app.orb_widget import orb_colour
+
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        monkeypatch.setattr(orb_colour(), "name", "blue")
+        self._open_and_expose(qapp, overlay, 2)
+        blue = overlay._border_windows[0].grab().toImage().pixelColor(200, 1)
+        monkeypatch.setattr(orb_colour(), "name", "emerald")
+        green = overlay._border_windows[0].grab().toImage().pixelColor(200, 1)
+        assert blue.blue() > blue.green() and green.green() > green.blue()
+        overlay.shutdown()
+
+    def test_cursor_is_a_dark_triangle_with_a_white_outline_at_the_hotspot(self, qapp, monkeypatch):
+        from desktop_app.autopilot_overlay import CURSOR_HOTSPOT_X, CURSOR_HOTSPOT_Y
+
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, overlay, 2)
+        overlay.handle({"type": "cursor", "session": 2, "x": 200, "y": 200, "action": "move"})
+        image = overlay._cursor_window.grab().toImage()
+        near = [
+            (x, y, image.pixelColor(x, y))
+            for x in range(CURSOR_HOTSPOT_X - 6, CURSOR_HOTSPOT_X + 28)
+            for y in range(CURSOR_HOTSPOT_Y - 6, CURSOR_HOTSPOT_Y + 28)
+        ]
+        dark = [(x, y) for x, y, c in near if c.alpha() > 230 and c.lightness() < 60]
+        white = [(x, y) for x, y, c in near if c.alpha() > 230 and c.lightness() > 220]
+        assert len(dark) > 40 and len(white) > 30
+        assert abs(min(x for x, _ in white) - CURSOR_HOTSPOT_X) <= 3
+        assert abs(min(y for _, y in white) - CURSOR_HOTSPOT_Y) <= 3
+        overlay.shutdown()
+
+    def test_mark_labels_are_dark_capsules_without_a_coloured_border(self, qapp, monkeypatch):
+        overlay, _ = self._make(qapp, monkeypatch, animations=False)
+        self._open_and_expose(qapp, overlay, 2)
+        overlay.handle({
+            "type": "marks",
+            "session": 2,
+            "marks": [{"shape": "box", "rect": [300, 200, 400, 240], "label": "Save"}],
+        })
+        window = overlay._mark_windows[0]
+        label = window.placed[0].label_rect
+        image = window.grab().toImage()
+        x, y = label[0] - window.x(), label[1] - window.y() + label[3] // 2
+        for offset in (0, 2, 4):
+            pixel = image.pixelColor(x + offset, y)
+            assert max(pixel.red(), pixel.green(), pixel.blue()) < 100
         overlay.shutdown()
 
     def test_open_control_with_brain_updates_pill_disclosure_and_accessible_text(self, qapp, monkeypatch):
@@ -891,8 +1175,6 @@ class TestAutopilotOverlayController:
         overlay.shutdown()
 
     def test_control_frame_and_marks_paint_different_colour_from_guide(self, qapp, monkeypatch):
-        from desktop_app.autopilot_overlay import BORDER_COLOUR, CONTROL_BORDER_COLOUR
-
         overlay, _ = self._make(qapp, monkeypatch, animations=False)
         overlay.handle({"type": "open", "session": 30, "level": "guide"})
         qapp.processEvents()
@@ -905,9 +1187,8 @@ class TestAutopilotOverlayController:
         guide_px = guide_img.pixelColor(20, 1)
         control_px = control_img.pixelColor(20, 1)
         assert guide_px.alpha() > 0 and control_px.alpha() > 0
-        assert guide_px.red() >= guide_px.green()
-        assert control_px.red() > control_px.green() + 80
-        assert BORDER_COLOUR != CONTROL_BORDER_COLOUR
+        assert guide_px.blue() > guide_px.red() + 80, "the default orb colour is blue"
+        assert control_px.red() > control_px.blue() + 80, "warm while Jarvis may click"
         overlay.shutdown()
 
     def test_demo_parses_control_flag(self):
@@ -1007,7 +1288,10 @@ class TestAutopilotOverlayController:
         overlay, emitted = self._make(qapp, monkeypatch, animations=False)
         self._open_and_expose(qapp, overlay, 6)
         assert emitted == [{"type": "shown", "session": 6}]
+        overlay.handle({"type": "phase", "session": 6, "phase": "thinking", "detail": "words"})
         assert not overlay._frame_timer.isActive()
+        assert not overlay._leave_timer.isActive()
+        assert not overlay._orb_window.orb.is_animating()
         assert overlay._model.presence == 1.0
         overlay.shutdown()
 
@@ -1074,6 +1358,7 @@ class TestAutopilotOverlayController:
         })
         assert len(overlay._mark_windows) == 1
         assert len(overlay._border_windows) == 8
+        overlay.handle({"type": "phase", "session": 11, "phase": "asking", "detail": "which one?"})
 
         # Simulate removing the second monitor.
         monkeypatch.setattr(mod, "_current_screens", lambda: [screens[0]])
@@ -1082,6 +1367,9 @@ class TestAutopilotOverlayController:
         assert len(overlay._border_windows) == 4
         assert overlay._mark_windows == []
         assert overlay._pill is not None and overlay._pill.isVisible()
+        assert overlay._pill_phase_label.text() == "Waiting for your answer"
+        assert overlay._pill_detail_label.text() == "which one?"
+        assert overlay._orb_window.isVisible() and overlay._caption_window.isVisible()
         # No extra "shown" emitted on rebuild.
         assert emitted == [{"type": "shown", "session": 11}]
         overlay.shutdown()
@@ -1111,8 +1399,11 @@ class TestAutopilotOverlayController:
             "marks": [{"shape": "box", "rect": [100, 100, 240, 150], "label": secret}],
         })
         qapp.processEvents()
+        overlay.handle({"type": "phase", "session": 13, "phase": "listening", "detail": secret})
+        qapp.processEvents()
         assert all(secret not in m for m in logs)
-        for w in [*overlay._border_windows, overlay._pill, *overlay._mark_windows]:
+        for w in [*overlay._border_windows, overlay._pill, overlay._orb_window, overlay._caption_window,
+                  *overlay._mark_windows]:
             assert secret not in w.windowTitle()
         overlay.shutdown()
 

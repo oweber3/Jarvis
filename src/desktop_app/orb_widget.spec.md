@@ -1,6 +1,6 @@
 # Floating voice orb
 
-The desktop face (`face_widget.FaceWindow`) and startup splash (`splash_screen.SplashScreen`) host one `OrbWidget` each. Their shared `OrbWindow` is a frameless transparent tool window. The light floats directly over the desktop. There is no panel, text, badge, logo or particle layer. The state is in the tooltip and accessible name. The splash exposes progress through its accessible description.
+The desktop face (`face_widget.FaceWindow`) and startup splash (`splash_screen.SplashScreen`) host one `OrbWidget` each. Their shared `OrbWindow` is a frameless transparent tool window. The light floats directly over the desktop. There is no panel, text, badge, logo or particle layer. The state is in the tooltip and accessible name. The splash exposes progress through its accessible description. The Autopilot overlay also hosts one, driven by the session's phase (see `autopilot_overlay.spec.md`).
 
 ## Light and motion
 
