@@ -279,16 +279,48 @@ class _Node:
         return 'value' in self.patterns and not self.readonly
 
 
-def cached_password(element) -> bool:
-    """Autopilot requires explicit IsPassword=False. UIA's default for an unsupported property is also False.
+_NON_ENTRY_TYPES = frozenset({'button', 'checkbox', 'menuitem', 'radiobutton', 'splitbutton', 'tabitem', 'treeitem'})
+_ROLE_SYSTEM_OUTLINEITEM = 0x24
+_STATE_SYSTEM_PROTECTED = 0x20000000
+PASSWORD_PROPERTIES = {
+    'password': 30019, 'can_expand': 30028, 'can_select': 30036, 'has_text': 30040, 'has_value': 30043,
+    'legacy_role': 30095, 'legacy_state': 30096,
+}
 
-    Only a window may leave it unanswered: Chromium answers for every control but not for the frame around them, and
-    a frame holds no typed text itself."""
+
+def cached_password(client, element, *, for_text: bool = False) -> bool:
+    """Only recognised non-entry controls may leave IsPassword unsupported. Writes always need explicit False."""
     try:
-        value = element.GetCachedPropertyValueEx(30019, True)
+        # Ignore UIA's default False so that an unsupported property returns its sentinel.
+        props = PASSWORD_PROPERTIES
+        value = element.GetCachedPropertyValueEx(props['password'], True)
         if isinstance(value, bool):
             return value
-        return CONTROL_TYPES.get(int(element.CachedControlType)) != 'window'
+        if for_text or not client.uia.CheckNotSupported(value):
+            return True
+        kind = CONTROL_TYPES.get(element.CachedControlType)
+        if kind == 'window':
+            return False
+        cached = element.GetCachedPropertyValue
+        if kind not in _NON_ENTRY_TYPES or cached(props['has_text']) is not False:
+            return True
+        state = element.GetCachedPropertyValueEx(props['legacy_state'], True)
+        if type(state) is int:
+            if state < 0 or state & _STATE_SYSTEM_PROTECTED:
+                return True
+        elif not client.uia.CheckNotSupported(state):
+            return True
+        has_value = cached(props['has_value'])
+        if has_value is False:
+            return False
+        # Explorer exposes ValuePattern for renaming. Require both tree behaviours and independent
+        # legacy accessibility evidence of an unprotected outline item. Never request its value.
+        if kind != 'treeitem' or has_value is not True or type(state) is not int:
+            return True
+        if cached(props['can_expand']) is not True or cached(props['can_select']) is not True:
+            return True
+        role = element.GetCachedPropertyValueEx(props['legacy_role'], True)
+        return role != _ROLE_SYSTEM_OUTLINEITEM
     except Exception:
         return True
 

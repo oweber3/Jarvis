@@ -11,7 +11,7 @@ from ...debug import debug_log
 from . import displays, ui_automation as uia, visible_controls
 from ._bounded import ActionOutcomeUnknown, WorkerUnavailable
 
-# BoundingRectangle, ControlType, Name, IsEnabled, AutomationId, IsPassword, NativeWindowHandle.
+# Share the list's password checks, plus RuntimeId, ClassName and NativeWindowHandle.
 _PROPERTIES = (*visible_controls._CACHED.values(), 30000, 30012, 30020)
 _SLOTS = threading.BoundedSemaphore(8)
 _TIMEOUT = 3.0
@@ -108,7 +108,7 @@ def _inspect(client, point):
     chain = []
     for index, node in enumerate(nodes):
         box = node.CachedBoundingRectangle
-        password = uia.cached_password(node)
+        password = uia.cached_password(client, node)
         chain.append(Element(kinds[index], '' if password else str(uia._cached(node, 30005, '')),
                              (box.left, box.top, box.right, box.bottom), password,
                              bool(uia._cached(node, 30010, False)), str(uia._cached(node, 30011, '')),
@@ -143,6 +143,8 @@ def _perform(client, hit, nodes, expected, kind, name, action, text, send):
                 return send(obj.Select)
             return send(obj.Collapse if obj.CurrentExpandCollapseState in (1, 2) else obj.Expand)
     elif action in ('set_text', 'fill_empty'):
+        if uia.cached_password(client, node, for_text=True):
+            raise ValueError('Text requires an explicit non-password field.')
         if not isinstance(text, str):
             raise ValueError('Text is required.')
         value = client.pattern(node, 'value')
